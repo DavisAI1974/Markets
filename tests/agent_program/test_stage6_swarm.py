@@ -642,7 +642,9 @@ def test_a_run_over_files_holds_its_budget_and_records_each_call(real, root, wor
     res = RUN.run_plan(plan, M.FileCaller(folder, poll_s=0.01, timeout_s=2), sc)
     assert res["completed_events"] == [EVENT] and res["unresolved"] == {} and res["stopped_because"] is None
     assert res["refute_wave_events"] == [EVENT] and len(sc.nodes("Evaluation")) == len(refute_read["checks"])
-    runs = [n for n in sc.nodes("AgentRun") if n["attrs"].get("plan")]      # the real runs of the record carry no plan
+    # the record is added to all day, and the agents' own runs (scout, builder, reviewer, auditor) carry a plan too:
+    # only the runs of THIS check's plan are the swarm's own calls, so the check asserts on those and on nothing else
+    runs = [n for n in sc.nodes("AgentRun") if n["attrs"].get("plan") == "check-run"]
     assert {r["attrs"]["role"] for r in runs} == {"swarm worker", "swarm refuter"} and len(runs) == 2
     for r in runs:
         a = r["attrs"]
