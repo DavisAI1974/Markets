@@ -88,10 +88,15 @@ def test_decider_v1_has_its_last_commit_and_the_four_required_attrs(world):
 
 def test_a_builders_outcome_text_names_the_author(world):
     # record: run 87 (role "builder, as the writer") has outcome "finished. Markets 04f4378, 073f43d. 4 checks passed ..."
+    # change: decider_v1.py and decider_v1.md no longer show an author taken from an outcome text. Their last commits are now
+    # 9173ca4 and c00a448, both made by builder run 407, whose newest line carries `commits` with ten "Markets:<sha>" entries
+    # (markets-data 7f6bab33), so the author is run:0407 on a basis that opens "field:". It was run:0087 on the basis "outcome
+    # text of a builder ... not from a field" ([figure deleted], run 407). What this check was written to hold, that the outcome
+    # text of a builder names the author when no field does, is held below on run 88 (loop_decider.py, `authorship` of 131a9dc).
     for f in ("decider_v1.py", "decider_v1.md"):
         a = _node(world, "Markets", f"tools/decider/programs/{f}")["attrs"]
-        assert a["authoring_run"] == "run:0087", f
-        assert a["authoring_basis"].startswith("outcome text of a builder") and "not from a field" in a["authoring_basis"]
+        assert a["authoring_run"] == "run:0407", f
+        assert a["authoring_basis"].startswith("field:"), f
     # record: run 88 (builder) outcome names Markets 6fdd4e1, ad57e2b, 131a9dc, 1e9a7c5
     assert _node(world, "Markets", "tools/decider/programs/loop_decider.py")["attrs"]["authoring_run"] == "run:0088"
     # platform_decider.md was added by 131a9dc (run 88) and changed since (904506f, point 9 of ticket 39, which the newest
@@ -103,7 +108,10 @@ def test_a_builders_outcome_text_names_the_author(world):
     got = ingest_artifacts.authorship("Markets", added, world["snap"]["runs"], {}, {})
     assert got["authoring_run"] == "run:0088" and got["authoring_basis"].startswith("outcome text of a builder")
     mine = [e["src"] for e in world["store"].edges("PRODUCED") if e["dst"] == "artifact:Markets:tools/decider/programs/decider_v1.py"]
-    assert sorted(mine) == ["commit:Markets:04f4378612", "run:0087"]
+    # change: the edges into decider_v1.py were ["commit:Markets:04f4378612", "run:0087"] (run 87 and its own commit, the last
+    # commit then). They are now those two, still true as run 87's work, and the last commit 9173ca4 and run 407 beside them
+    # ([figure deleted], run 407).
+    assert sorted(mine) == ["commit:Markets:04f4378612", "commit:Markets:9173ca4078", "run:0087", "run:0407"]
 
 
 def test_a_builders_text_must_claim_a_commit_not_merely_name_it(world):
@@ -339,7 +347,12 @@ def test_main_prints_the_counts_by_basis_and_the_listing(tmp_path):
                                       "--markets", str(MARKETS), "--platform", str(PLATFORM)])
     text = out.getvalue()
     assert code == 0 and "artifacts by authoring basis:" in text and "runs skipped" in text and "store wrote:" in text
-    assert "artifact:Markets:tools/decider/programs/decider_v1.py [outcome text of a builder] run:0087" in text
+    # change: the printed list holds only artifacts whose basis is not a field; decider_v1.py is no longer one of them (its
+    # author, run:0407, comes from a field: the `commits` of run 407's newest line), so its line is not printed. It was
+    # "decider_v1.py [outcome text of a builder] run:0087" ([figure deleted], run 407). The listing is held on run 88's
+    # loop_decider.py, whose author still comes from an outcome text, and decider_v1.py is held out of it.
+    assert "artifact:Markets:tools/decider/programs/loop_decider.py [outcome text of a builder] run:0088" in text
+    assert "artifact:Markets:tools/decider/programs/decider_v1.py" not in text
     assert "[field]" not in text
 
 
@@ -427,7 +440,9 @@ def test_current_versions_block_is_held_to_a_tenth_and_says_what_it_cut(world):
         _held_to_a_tenth_or_says_it_is_not(lines, budget)
     full = ingest_artifacts.current_versions_lines(world["store"], 400000)
     assert not any("not shown" in l for l in full)
-    assert any("decider_v1.py" in l and "04f4378" in l and "run:0087" in l for l in full)
+    # change: the line for decider_v1.py named version 04f4378 and run:0087; it now names version 9173ca4 and run:0407 and
+    # the basis [field] ([figure deleted], run 407)
+    assert any("decider_v1.py" in l and "9173ca4" in l and "run:0407" in l and "[field]" in l for l in full)
     assert any("32 rule files" in l and "agent files" in l for l in full)
 
 
