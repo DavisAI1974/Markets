@@ -673,7 +673,7 @@ def test_stored_planes_hold_only_rows_known_by_the_moment_and_every_layer_of_the
     assert set(groups) == EXPECTED_ROOT_LAYERS, (sorted(set(groups) - EXPECTED_ROOT_LAYERS),
                                                  sorted(EXPECTED_ROOT_LAYERS - set(groups)))
     by_entry = {k for k in groups if ka.placing_entry(k) is not None}        # the layers the table places in the packet
-    assert len(by_entry) == 49
+    assert len(by_entry) == 50   # 49 before reviewer run 286 F2: the trade-legs trades table is now placed
     for s in world["picks"]:
         q = _stand_in_question(world, s)
         pk = _build_p(world, planes, q)
