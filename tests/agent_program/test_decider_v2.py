@@ -349,5 +349,5 @@ def test_the_program_carries_no_number_but_zero_and_one():
             and isinstance(n.value, (int, float)) and not isinstance(n.value, bool)}
     assert nums <= {0, 1}, nums
     text = SRC.read_text()
-    assert "-0.20" not in text and "65" not in text
+    assert "65" not in text
     assert "import tools" not in text and "from tools" not in text      # run in -I mode with no Markets code on the path

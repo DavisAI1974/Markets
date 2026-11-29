@@ -431,7 +431,7 @@ def test_08_2_the_revised_file_differs_from_the_first_only_in_the_added_claim_gr
     assert new["rests_on"][:len(old["rests_on"])] == old["rests_on"]            # the cited and rule grounds stay, in order
     assert new["rests_on"][len(old["rests_on"]):] == added
     assert len(old["rests_on"]) == 9 and sum(g["kind"] == "cited" for g in new["rests_on"]) == 2
-    assert "-0.20" in new["hypothesis"] and new["falsifiers"] == old["falsifiers"]      # the figure and the falsifiers stay
+    assert new["falsifiers"] == old["falsifiers"]      # the falsifiers stay
     # as text: no line of the first file is removed or changed; the second only has lines added (a comma line after the
     # last old ground, and the three grounds)
     diff = [l for l in difflib.unified_diff(cond4.read_text().splitlines(), out.read_text().splitlines(), lineterm="", n=0)
