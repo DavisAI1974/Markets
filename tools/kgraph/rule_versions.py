@@ -145,6 +145,7 @@ def check(store: GraphStore, dirs: dict | None, reviewer: str, run: str | None, 
     rvs = [e for e in store.nodes("Entity") if e["attrs"].get("entity_kind") == "rule version"]
     have = {e["id"] for e in store.nodes("Evaluation")}
     out = {"checked": len(rvs), "need_evidence": 0, "evaluations_written": 0, "each": []}
+    own_ids = {e["id"] for e in rvs if e["attrs"].get("platform") == "own paper platform"}
     for rv in sorted(rvs, key=lambda n: n["id"]):
         r = grounding.check_node(store, rv["id"], dirs)
         out["need_evidence"] += r["decision"] == "revise"
@@ -154,6 +155,12 @@ def check(store: GraphStore, dirs: dict | None, reviewer: str, run: str | None, 
             eid = grounding.record(store, r, reviewer=reviewer, run=run)
             out["evaluations_written"] += eid not in have
             have.add(eid)
+    # The two counts of the done-line, the own platform's apart from the old runner's (ticket 07 point 6): the old
+    # runner's rule versions stay asking; the own platform's are the ones the ties are made for.
+    for name, keep in (("own_platform", True), ("old_runner", False)):
+        rows = [e for e in out["each"] if (e["rule_version"] in own_ids) == keep]
+        need = sum(e["decision"] == "revise" for e in rows)
+        out[name] = {"checked": len(rows), "need_evidence": need, "have_a_path": len(rows) - need}
     return out
 
 

@@ -3,7 +3,8 @@
 PROPOSED, NOT YET READ BY THE REVIEWER. One rule (Greg, 2026-11-29: "If we don't have a good signal we should skip",
 then "Do what is best"): the rule's own signal is the ground to take. It skips, and says what, when something in the
 packet speaks against the signal (seven cases). It skips when the packet does not hold what it needs to read at the
-signal's tick (no signal line, no state at the tick, a packet it cannot read), saying what was missing: it cannot read,
+signal's tick (no signal line, no state at the tick, a state whose own time is not the signal's tick, a signal with no buy or
+sell side, a packet it cannot read), saying what was missing: it cannot read,
 so it does not trade. With the state there and nothing against, the signal stands and the answer is take. It never
 raises. It decides take or skip only; the hold and the exit are not its business. Nothing here has been tried on the tape, nothing is claimed about it being good,
 and nothing compares it with decider_v1.
@@ -15,7 +16,11 @@ number is invented.
 
 It reads, from the packet at the signal's own tick, the lines `state:exhaustion` (the 20-second line), `state:before`
 (`exhaustion_before`) and `state:book:bid:1`, `state:book:ask:1` (when a level is cut from the text it reads the same
-level from `packet["state"]`). Each answer's `rests_on` names the ids it read. It also reads `state:dipole` (the 60-second line), for condition 7.
+level from `packet["state"]`; the dipole and exhaustion values from `packet["flow_lines"]`). Each answer's `rests_on` names the ids of the
+lines it read and only those that are in the packet; a value read from a field of the packet instead of a line is named in the answer's
+`why` by its field (the door takes ids of lines only). It also reads `state:dipole` (the 60-second line), for condition 7.
+A state counts only at the signal's tick: every `state:` line's `known_at_ns` and the packet state's `known_at_tape_ns` must be the
+signal line's `known_at_ns`; one that is not, or that holds no time, is the cannot-read skip.
 
 ## The seven skips
 
@@ -26,15 +31,17 @@ not new claims here.
 1. **Suspended additions** (`[suspended-additions]`), as v1's page, item 1 (CX13, CX14).
 2. **Same run again** (`[same-run]`), as v1's page, item 2 (CL16).
 3. **Crossed quote** (`[crossed-quote]`), as v1's page, item 3 (CL06).
-4. **Divergence at the tick** (`[divergence-at-tick]`). For CL01, CL03, CL06, CL13, CL15 and CL16, skip when the
+4. **Divergence at the tick** (`[divergence-at-tick]`). For CL01, CL03, CL06, CL10, CL13, CL15 and CL16, skip when the
    20-second line AT THE SIGNAL'S OWN TICK (`state:exhaustion`, width 20, value not empty) is on the other side of
    zero from the trade (a buy with a value below zero, a sell with a value above zero). Rests on CLAUDE.md line 391:
    "DIVERGENCE -- `aligned_flow = imb_level x sign(price_drift)`", line 389-390: "markets are follow-the-leader (a
    trend = a flow) until the leader exhausts -> new leader, usually opposite", and the rules' SIDE lines (the same
-   grounds as v1's condition 4, less CL10). It replaces v1's reading of the flow carried on an older dipole event.
+   grounds as v1's condition 4, with CL10 added: its SIDE line reads "(With the price.)"). It replaces v1's reading of the flow carried on an older dipole event.
 5. **The leader weakening** (`[leader-weakening]`). For the same rules, skip when the 20-second line is on the trade's
    own side of zero, has moved toward zero since its earlier read (`state:before`, `exhaustion_before`: the line just
-   before this tick's trade), and has not crossed zero. Rests on CLAUDE.md lines 392-394: "EXHAUSTION -- the dipole
+   before this tick's trade), and has not crossed zero. The earlier read counts only if it is of the 20-second line (every
+   width the packet gives for the exhaustion flow says 20 seconds) and its time is not later than the signal's tick; one that is
+   not is treated as no earlier read. Rests on CLAUDE.md lines 392-394: "EXHAUSTION -- the dipole
    COLLAPSING toward 0.5 (leader weakening; the MOVE toward balance, NOT the discrete crossing, which is a coin flip)".
    A line that has crossed is condition 4's.
 6. **The book leans against the trade** (`[book-against]`). For the same rules, skip a buy when the size resting at
@@ -44,7 +51,7 @@ not new claims here.
    netting and no entry rule (inferences 6a and 6b).
 7. **The 60-second dipole line stands against the trade** (`[dipole-against]`). For the same rules, skip a buy when
    the 60-second line at the tick (`state:dipole`, width 60, value not empty) is below zero and a sell when it is
-   above zero (strictly; zero or empty is no ground). Rests on CL11's text (platform rules, `CL11.json`, BEHIND IT):
+   above zero (strictly; zero or empty is no ground). CL10 is not read here: its trigger is the dipole on the other side. Rests on CL11's text (platform rules, `CL11.json`, BEHIND IT):
    "runs with the dipole against them took a second step" (the rest of its sentence, "somewhat less often in twelve
    of sixteen cells", is not carried), and on CX01 and CX02, whose entries need the dipole line on the trade's
    own side: "Both stay positive, the print and the bid rise" (CX01, buy), "Both stay negative" (CX02, sell).
@@ -57,8 +64,9 @@ not new claims here.
   say which of its lines `imb_level` is; the page of v1 carried the 20-second flow too, and its challenge raised it).
 - 4b: that any aligned flow below zero stands for the research's "strong" (the number is not carried, so the skip
   fires on any negative value, which is a wider set than the research's).
-- 4c: that the six rules are the "with the move" rules (v1's list without CL10, whose own trigger is "the dipole line
-  stands on the OTHER side"; CL05, CL07, CL08 read the lines themselves and are left out).
+- 4c: that the seven rules are the "with the move" rules for conditions 4, 5 and 6 (v1's list with CL10 added, whose own SIDE
+  line says "(With the price.)"; CL05, CL07, CL08 read the lines themselves and are left out). Condition 7 reads six of them, not CL10,
+  whose own trigger is "the dipole line stands on the OTHER side".
 - 5a: that "toward 0.5" on the research's scale is "toward 0" on ours (both lines are bought minus sold over bought plus
   sold, between -1 and 1), and that the line's value just before this tick's trade is the earlier read of a "move".
 - 5b: that a with-the-move entry on a weakening leader is a ground to skip (the research gives a reversal share for
@@ -72,7 +80,7 @@ not new claims here.
 - 7c: that a sign is enough (the sentence counts cells; no figure is carried), so the skip fires on any value against
   the trade.
 - 8: that the rule's own signal is the ground to take; that a packet which does not hold what is needed to read at the
-  signal's tick (no signal line, no state at the tick) gives skip with what was missing; and that with the state there
+  signal's tick (no signal line, no state at the tick, a state whose time is not the tick, no buy or sell side) gives skip with what was missing; and that with the state there
   and nothing against, the answer is take (Greg's word of 2026-11-29 and the main session's choice on it).
 
 ## What it cannot know
@@ -85,7 +93,7 @@ the 20-second line is the research's `imb_level`. Natural gas has no measured th
 
 - **`dipole_before` and CL07/CL08's dipole-at-a-hump read.** Their texts are about an exhaustion hump's birth, not
   about an entry made by a quote's run.
-- **CL10 itself and CL11 itself.** CL10 enters with the price while the dipole is on the other side by design.
+- **CL10 in condition 7, and CL11 itself.** CL10 enters with the price while the dipole is on the other side by design.
 - **A skip on a strong divergence by a number** (the research's figure) and **its reversal share**: crypto numbers.
 - **`exhaustion_prior_read`** (the platform's `claude_rules.py` reads its sign): no quoted ground for it here.
 - **Deeper levels, or the sum of the book.** The sentence names none; any choice would be an invented cut.
