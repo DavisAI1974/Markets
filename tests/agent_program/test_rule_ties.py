@@ -611,3 +611,40 @@ def test_page_beside_no_page_in_the_folder_at_the_commit_is_no_page_and_no_headi
     assert rule_ties.page_beside(d, {"repo": "markets-data", "commit": CX_COMMIT, "path": "nothing-here/EVIDENCE.md"}) is None
     page = rule_ties.page_beside(d, {"repo": "markets-data", "commit": CX_COMMIT, "path": EVIDENCE_CX})
     assert page[0] == VERSIONS_CX and rule_ties.sections(page[1], "CX99") == []     # a rule the page has no heading for
+
+
+# ---- the command run by the main session: --session in place of --run (reviewer 426, point 7) -------------------------
+
+SESSION = "session_017eY1WQLVjVycxk3Y7SBxSZ"
+
+
+def _tie_cli(dirs, graph, *who):
+    return rule_ties.main(["tie", *who, "--data", str(dirs["markets-data"]),
+                           "--platform", str(dirs["paper-trading-platform"]), "--graph-dir", str(graph)])
+
+
+def test_session_the_tie_carries_made_by_the_main_session_and_no_run_and_the_writer_stays_the_codes_stamp(given, dirs, tmp_path, capsys):
+    dst = tmp_path / "graph"
+    shutil.copytree(GIVEN, dst)
+    assert _tie_cli(dirs, dst, "--session", SESSION) == 0
+    capsys.readouterr()
+    ties = [e for e in GraphStore(dirs["markets-data"], graph_dir=dst).edges("DERIVED_FROM")
+            if e["src"].startswith(RV) and e["id"].startswith("e:") and e["attrs"].get("what", "").startswith("the claim's quote stands")]
+    assert len(ties) == 503
+    for e in ties:
+        assert e["attrs"]["made_by"] == f"the main session, {SESSION}" and "run" not in e["attrs"]
+        assert e["written_by"].startswith("code:tools.kgraph.rule_ties@")
+
+
+def test_session_run_stays_for_an_agent_run_and_exactly_one_of_the_two_is_required(given, dirs, tmp_path, capsys):
+    dst = tmp_path / "graph"
+    shutil.copytree(GIVEN, dst)
+    for who in ((), ("--run", "run:0430", "--session", SESSION)):
+        with pytest.raises(SystemExit) as x:
+            _tie_cli(dirs, dst, *who)
+        assert x.value.code == 2
+    assert _tie_cli(dirs, dst, "--run", "run:0430") == 0
+    capsys.readouterr()
+    ties = [e for e in GraphStore(dirs["markets-data"], graph_dir=dst).edges("DERIVED_FROM")
+            if e["attrs"].get("what", "").startswith("the claim's quote stands")]
+    assert len(ties) == 503 and all(e["attrs"]["run"] == "run:0430" and "made_by" not in e["attrs"] for e in ties)

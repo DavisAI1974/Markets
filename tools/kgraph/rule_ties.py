@@ -1,6 +1,6 @@
 """Tickets 07 and 08: the ties between a rule version and the claims read from the document it points at.
 
-  python3 -m tools.kgraph.rule_ties tie --run run:NNNN [--data] [--platform] [--graph-dir]
+  python3 -m tools.kgraph.rule_ties tie (--run run:NNNN | --session <session id>) [--data] [--platform] [--graph-dir]
   python3 -m tools.kgraph.rule_ties cited-claims --claim-file <file> [--graph-dir]
 
 tie    For each rule version of the own platform, by code only: the document it points at (the url of its own
@@ -191,10 +191,15 @@ def plan_version(store, dirs, rv_id: str) -> dict:
     return out
 
 
-def tie(store, dirs, run: str, written_by: str, only: list[str] | None = None) -> dict:
+def tie(store, dirs, run: str | None, written_by: str, only: list[str] | None = None, session: str | None = None) -> dict:
     """Tie each rule version of the own platform (ticket 07): one DERIVED_FROM link from the rule version to each claim
-    whose quote stands in a section of its document that names it. Nothing existing is changed or removed."""
+    whose quote stands in a section of its document that names it. Nothing existing is changed or removed.
+    Made by an agent run (`run`), the link carries `run`; made by the main session (`session`), it carries `made_by`
+    = "the main session, <session id>" and no run. Exactly one of the two."""
     from .sources import link
+    if (run is None) == (session is None):
+        raise ValueError("exactly one of run and session names who made the ties")
+    who = {"run": run} if run is not None else {"made_by": f"the main session, {session}"}
     rvs = sorted(e["id"] for e in store.nodes("Entity") if e["id"].startswith("rulever:platform:"))
     plans = [plan_version(store, dirs, rv) for rv in rvs if only is None or rv in only]
     standing = {e["id"] for e in store.edges("DERIVED_FROM")}
@@ -206,7 +211,7 @@ def tie(store, dirs, run: str, written_by: str, only: list[str] | None = None) -
                           "found again in the text at the commit the rule names",
                      document=p["source"], rule_commit=p["document"]["commit"], heading_line=t["section_line"],
                      heading_text=t["heading"], quote_lines=t["quote_lines"], also_in_sections=t["also_in_sections"],
-                     claim_read_at=t["read_at"], run=run)
+                     claim_read_at=t["read_at"], **who)
             edges.append(_through(e, dict(p["through"], points_at=p["points_at"])) if p["through"] else e)
     for p in plans:
         p["new_ties"] = sum(edge_id("DERIVED_FROM", p["rv"], t["claim"], "rule section") not in standing for t in p["tied"])
@@ -318,7 +323,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="verb", required=True)
     t = sub.add_parser("tie", parents=[common])
-    t.add_argument("--run", required=True)
+    who = t.add_mutually_exclusive_group(required=True)
+    who.add_argument("--run", help="the agent run that executes the command, as run:NNNN")
+    who.add_argument("--session", help="the main session's id: the ties then carry made_by = 'the main session, <id>' and no run")
     c = sub.add_parser("cited-claims", parents=[common])
     c.add_argument("--claim-file", required=True)
     c.add_argument("--write-revised", help="write the claim file as its next revision (the claim grounds added) here")
@@ -350,10 +357,13 @@ def main(argv=None) -> int:
     if "paper-trading-platform" not in dirs:
         print("no paper-trading-platform checkout: pass --platform", file=sys.stderr)
         return 2
-    if not a.run.startswith("run:"):
+    if a.run is not None and not a.run.startswith("run:"):
         print("--run names the run as run:NNNN", file=sys.stderr)
         return 2
-    res = tie(store, dirs, a.run, code_stamp("tools.kgraph.rule_ties"))
+    if a.session is not None and not a.session.strip():
+        print("--session names the session by its id", file=sys.stderr)
+        return 2
+    res = tie(store, dirs, a.run, code_stamp("tools.kgraph.rule_ties"), session=a.session)
     for p in res["plans"]:
         print(version_line(p))
     print(json.dumps(summary(res), indent=1))
