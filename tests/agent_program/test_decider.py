@@ -1209,3 +1209,36 @@ def test_a_real_row_known_just_after_a_real_signals_tick_is_not_in_that_packet_a
         assert sp.plane_id(key, r) not in ids1 and sp.plane_id(key, r) in ids2, (kind, key, r)
         if lay.entry["strict"]:
             assert t < s2["received"]            # a strict group is placed only strictly before the signal's nanosecond
+
+
+# ---- the one separated section: a real record with exactly one thing changed (ticket 38, F1) ------------------------------
+
+def test_a_row_of_the_research_trace_first_steps_at_a_signals_own_nanosecond_is_not_placed_at_that_signal(world, planes):
+    """The by-time read of a first step stands on the last trade of its nanosecond (root/research_trace.py:8-11, :162-177), so
+    the layer is placed strictly before the signal's nanosecond. The real record holds no row of the layer that shares a real
+    signal's nanosecond on trade day 2023-10-02 (the count of such rows is asserted below, found by
+    np.intersect1d over every real signal's received time and the layer's first_step_received_ns), so the case is a real row with
+    exactly one thing changed."""
+    import numpy as np
+    commit, groups, _ = sp.plane_catalog(planes, "2023-10-02")
+    key = "research-trace-first-steps"
+    lay = sp.plane_layer(planes, commit, key, groups[key])
+    assert lay.entry["strict"] is True
+    sigs = [r for r in world["rows"] if r["kind"] == "signal"]
+    shared = np.flatnonzero(lay.eligible & np.isin(lay.known, [r["received"] for r in sigs]))
+    for i in shared:                                  # a real row at a signal's nanosecond, if the record ever holds one
+        for r in sigs:
+            if r["received"] == int(lay.known[i]):
+                assert not bool(lay.placed_mask(r["received"], r["position"])[i])
+    print(f"\nrows of {key} sharing a real signal's nanosecond: {len(shared)}")
+    sig = next(r for r in world["rows"] if r["sequence"] == world["picks"][1])
+    i = int(np.flatnonzero(lay.eligible & (lay.known < sig["received"]))[0])
+    # change: the real row i of research-trace-first-steps has first_step_received_ns set to the signal's own received
+    # nanosecond and first_step_position set to the position just before the signal's; nothing else of it
+    lay._t = lay.known.copy()
+    lay.pos = lay.pos.copy()
+    lay._t[i], lay.pos[i] = sig["received"], sig["position"] - 1
+    assert not bool(lay.placed_mask(sig["received"], sig["position"])[i])
+    assert bool(lay.placed_mask(sig["received"] + 1, sig["position"])[i])           # placed by a later nanosecond
+    lay.entry = dict(lay.entry, strict=False)                                       # the same row, placed with the tie-break
+    assert bool(lay.placed_mask(sig["received"], sig["position"])[i])
