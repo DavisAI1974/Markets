@@ -780,3 +780,21 @@ def test_append_of_a_transcript_with_no_model_reply_and_no_plan_is_refused(scrat
     assert main(_append_args(scratch, t, 179, "--corrects", "x")) == 2
     assert "no model reply" in capsys.readouterr().err
     assert (scratch / PAPER / "agent-runs.jsonl").read_text() == before
+
+
+# ---- a correcting line takes its session and its unstated fields from the line it corrects (ticket 19) ---
+def _lines_of(path, run):
+    return [json.loads(l) for l in path.read_text().splitlines() if l.strip() and json.loads(l)["run"] == run]
+
+
+def test_a_correcting_line_of_a_run_with_no_plan_takes_the_session_of_the_line_it_corrects(scratch, paper):
+    """Run 107 has no plan: the recorder took the transcript's harness id (the fault of markets-data 090116cc)."""
+    assert not (paper / "run-plans/run-0107.json").exists()
+    t = paper / "transcripts/run-0107.jsonl.gz"
+    first = _lines_of(scratch / PAPER / "agent-runs.jsonl", 107)[0]
+    raw = gzip.decompress(t.read_bytes()).decode().splitlines()
+    harness_id = next(json.loads(l)["sessionId"] for l in raw if "sessionId" in json.loads(l))
+    assert main(_append_args(scratch, t, 107, "--corrects", "x")) == 0
+    new = _newest(scratch / PAPER / "agent-runs.jsonl", 107)
+    assert new["session"] == first["session"], f"first line {first['session']!r}, new line {new['session']!r}, transcript's own {harness_id!r}"
+    assert new["session"] != harness_id, f"the transcript's own harness id is {harness_id!r}"

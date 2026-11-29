@@ -268,7 +268,9 @@ def cmd_append(a):
         tokens_reported = a.tokens_reported
         tokens_note = ("the harness's total for the run when it ended (input and output together)" if a.tokens_reported is not None
                        else "the harness's total was not given")
-    line = {"run": a.run, "agent_id": a.agent_id, "session": (plan or {}).get("session") or (f["_lines"][0].get("sessionId") if f["_lines"] else None),
+    # a correcting line is of the session of the line it corrects; only a first line takes its plan's or the harness's
+    session = (earlier or {}).get("session") or (plan or {}).get("session") or (f["_lines"][0].get("sessionId") if f["_lines"] else None)
+    line = {"run": a.run, "agent_id": a.agent_id, "session": session,
             "stage": a.stage, "role": a.role,
             "model": model,
             "task": a.task}
