@@ -314,10 +314,26 @@ def test_07_6_tie_prints_each_rule_versions_own_line_and_the_counts_beside_each_
     assert set(summary) >= {"rule_versions", "with_ties", "without_ties", "ties", "written", "not_found", "outside_every_section_total"}
 
 
-def test_07_6_the_grounding_check_gives_the_two_counts_of_the_own_platform_apart_from_the_old_runner(dirs, tied_copy):
+CLAUDE_DIR = "tasks/family-research-20261022/research-union-current/strategy-20261123-claude"
+
+
+@pytest.fixture(scope="module")
+def dirs_at(dirs, tmp_path_factory):
+    """`dirs` with markets-data standing for the documents AT GRAPH_AT, not the working tree: grounding reads the file as
+    it stands now, so the check names the commit its two documents are read at (94d4f788: the graph's own commit)."""
+    if os.environ.get("RULE_TIES_GRAPH"):
+        return dirs                                   # the override names a scratch graph, with no commit to read at
+    work = tmp_path_factory.mktemp("docsat")
+    arc = subprocess.run(["git", "-C", str(dirs["markets-data"]), "archive", GRAPH_AT, CLAUDE_DIR],
+                         capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", str(work)], input=arc.stdout, check=True)
+    return {**dirs, "markets-data": work}
+
+
+def test_07_6_the_grounding_check_gives_the_two_counts_of_the_own_platform_apart_from_the_old_runner(dirs, dirs_at, tied_copy):
     dst, _, _ = tied_copy
     store = GraphStore(dirs["markets-data"], graph_dir=dst)
-    out = rule_versions.check(store, dirs, "run:0368", "run:0368", record=False)
+    out = rule_versions.check(store, dirs_at, "run:0368", "run:0368", record=False)
     own, old = out["own_platform"], out["old_runner"]
     assert own["checked"] == 30 and old["checked"] == 30 == out["checked"] - own["checked"]
     assert own["need_evidence"] + own["have_a_path"] == own["checked"]
@@ -494,3 +510,31 @@ def test_07_5_a_claim_standing_in_two_sections_that_name_the_rule_carries_every_
         assert e["attrs"]["also_in_sections"] == [{"line": 206, "heading": heads[206]}] and e["attrs"]["heading_line"] == 103
     one = next(e for e in store.edges("DERIVED_FROM") if e["src"].startswith(RV + "CL01") and e["dst"].startswith("claim:"))
     assert one["attrs"]["also_in_sections"] == []
+
+
+def test_07_6_the_asks_follow_the_document_as_it_stands_one_changed_word_makes_a_version_ask(dirs, dirs_at, tied_copy, tmp_path):
+    dst, first, _ = tied_copy
+    store = GraphStore(dirs["markets-data"], graph_dir=dst)
+    plan = next(p for p in first["plans"] if p["rule"] == "CL15")
+    t = plan["tied"][0]
+    # change: a COPY of the two documents at 94d4f788 (never the working tree) in which ONE word, the first word of the
+    # quote of CL15's first tied claim, is replaced by XQZ on the line the quote starts on; nothing else is changed
+    arc = subprocess.run(["git", "-C", str(dirs["markets-data"]), "archive", GRAPH_AT, CLAUDE_DIR], capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", str(tmp_path)], input=arc.stdout, check=True)
+    f = tmp_path / EVIDENCE_CL
+    lines = f.read_text().splitlines(keepends=True)
+    word = _toks(store.node(t["claim"])["attrs"]["quote"])[0]
+    n = extract.locate_quote(store.node(t["claim"])["attrs"]["quote"], [l.rstrip("\n") for l in lines], 1, len(lines))[0] - 1
+    # (the line is looked for again in the document as it stands at 94d4f788: the rule's commit 46199c5f numbers it differently)
+    lines[n] = _re.sub(rf"\b{_re.escape(word)}\b", "XQZ", lines[n], count=1)
+    f.write_text("".join(lines))
+    out = rule_versions.check(store, {**dirs, "markets-data": tmp_path}, "run:0368", "run:0368", record=False)
+    base = rule_versions.check(store, dirs_at, "run:0368", "run:0368", record=False)
+    ask = lambda o: {e["rule_version"] for e in o["each"] if e["decision"] == "revise"}
+    new = ask(out) - ask(base)
+    assert base["own_platform"]["need_evidence"] == 20 and RV + "CL15@1757145fa7" in new
+    # every version that newly asks has a tied claim whose quote stands on the changed line
+    plain = [l.rstrip("\n") for l in (dirs_at["markets-data"] / EVIDENCE_CL).read_text().splitlines(keepends=True)]
+    on_line = {p["rv"] for p in first["plans"] for x in p["tied"]
+               if (w := extract.locate_quote(store.node(x["claim"])["attrs"]["quote"], plain, n + 1, n + 1))}
+    assert new <= on_line and out["own_platform"]["need_evidence"] == 20 + len(new)
