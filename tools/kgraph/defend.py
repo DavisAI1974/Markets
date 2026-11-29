@@ -869,7 +869,7 @@ def undefended(store: GraphStore) -> list[str]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("verb", choices=("register", "challenge-brief", "challenge", "show", "undefended"))
+    ap.add_argument("verb", choices=("register", "challenge-brief", "challenge", "show", "undefended", "check", "unchecked"))
     for f in ("--claim-file", "--claim", "--file", "--brief", "--out", "--run", "--data", "--graph-dir"):
         ap.add_argument(f)
     a = ap.parse_args(argv)
@@ -884,6 +884,12 @@ def main(argv=None) -> int:
             print(json.dumps(challenge(store, a.claim, a.file, a.run, a.brief)))
         elif a.verb == "show":
             print(show(store, a.claim, a.run))
+        elif a.verb == "check":
+            from . import verify        # (here, not at the top: verify.py imports this module)
+            print(json.dumps(verify.check(store, a.claim, a.file, a.run)))
+        elif a.verb == "unchecked":
+            from . import verify
+            print("\n".join(verify.unchecked(store)))
         else:
             print("\n".join(undefended(store)))
     except NotRetained as e:

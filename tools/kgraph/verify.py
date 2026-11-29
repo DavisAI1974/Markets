@@ -1,0 +1,157 @@
+"""Tickets 05 and 06 of the 44: a check is written after a trial (`defend check`), evidence against a claim is a CONTRADICTS
+link (`defend withdraw-link`, `defend conflicts`), and a person's reading of the record is written as a disposition
+(`defend disposition`). The verbs are reached through `python3 -m tools.kgraph.defend <verb>`; the code is here so that
+defend.py (which outcome.py imports) does not grow a second job.
+
+Nothing here adds up, averages, ranks, caps or calls anything passed or failed. No agent states a confidence.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+from . import defend, outcome, schema
+from .extract import repo_dirs
+from .sources import code_stamp, git, link
+from .store import GraphStore, sha
+
+FALSIFIER_RUBRIC = ("falsifier check v1: a reviewer with an independent challenge of the revision on record says, for ONE "
+                    "registered falsifier, what was looked at, what was observed in each event and what stays open; "
+                    "the inputs are hashed by code and no yes or no is given for the falsifier as a whole")
+CHECK_TYPES = ("deterministic", "model-assisted")
+FILE_KEYS = {"claim_revision", "inputs", "checks"}
+INPUT_KEYS = {"what", "repo", "path", "commit", "outcome_record"}
+ENTRY_KEYS = {"falsifier", "check_type", "method", "method_version", "location", "scope", "what_was_checked",
+              "what_was_observed", "what_remains_open", "reproducibility", "exceptions"}
+
+
+def _rev_line(store: GraphStore, claim_id: str, rev: int) -> dict:
+    for l in store.history(claim_id):
+        if l["rev"] == rev:
+            return l
+    raise schema.Refused(f"claim_revision: {claim_id} has no revision {rev}")
+
+
+def checks_of(store: GraphStore, claim_id: str) -> list[dict]:
+    return [e for e in (store.node(x["src"]) for x in store.edges("EVALUATES") if x["dst"] == claim_id)
+            if e and e["attrs"].get("rubric") == FALSIFIER_RUBRIC]
+
+
+def _inputs(store: GraphStore, d: dict, dirs: dict) -> list[dict]:
+    v = d.get("inputs")
+    if not isinstance(v, list) or not v:
+        raise schema.Refused("check file: inputs needs at least one entry")
+    out = []
+    for i, x in enumerate(v):
+        w = f"inputs[{i}]"
+        if not isinstance(x, dict):
+            raise schema.Refused(f"{w}: not an object")
+        defend._unknown(x, INPUT_KEYS, w)
+        what, repo, path, ref = (defend._text(x, k, w) for k in ("what", "repo", "path", "commit"))
+        if repo not in dirs:
+            raise schema.Refused(f"{w}: repo {repo!r} has no local checkout")
+        try:
+            full = git(dirs[repo], "rev-parse", "--verify", ref + "^{commit}")
+            raw = defend._blob(dirs[repo], full, path)
+        except RuntimeError:
+            raise schema.Refused(f"{w}: {repo}:{path} at {ref} is not in the checkout") from None
+        rec = {"what": what, "repo": repo, "path": path, "commit": full, "sha256": hashlib.sha256(raw).hexdigest(),
+               "bytes": len(raw)}
+        if "outcome_record" in x:
+            if not isinstance(x["outcome_record"], bool):
+                raise schema.Refused(f"{w}: outcome_record must be true or false")
+            rec["outcome_record"] = x["outcome_record"]
+        out.append(rec)
+    return out
+
+
+def check(store: GraphStore, claim_id: str, check_file, run: str, dirs: dict | None = None) -> dict:
+    try:
+        return _check(store, claim_id, check_file, run, dirs)
+    except defend.NotRetained:
+        raise
+    except schema.Refused as e:
+        defend._retain(store, "check", run, str(e), {"claim": claim_id, "check_file": defend._content_of(check_file)})
+        raise
+
+
+def _check(store: GraphStore, claim_id: str, check_file, run: str, dirs: dict | None) -> dict:
+    c = defend._registered(store, claim_id)
+    d = defend._load_json(check_file)
+    defend._independent(store, claim_id, run)              # a reviewer, and not the run that registered or grounded the claim
+    w = "check file"
+    defend._unknown(d, FILE_KEYS, w)
+    rev = c["rev"]
+    if not any(e["attrs"].get("claim_revision") == rev for e in defend.challenges_of(store, claim_id)):
+        raise schema.Refused(f"claim: no independent challenge of {claim_id} revision {rev} is on record; a check is "
+                             "written after the challenge")
+    falsifiers = _rev_line(store, claim_id, rev)["attrs"]["falsifiers"]
+    dirs = dirs or repo_dirs(store.data_root, None, None)
+    inputs = _inputs(store, d, dirs)
+    entries = d.get("checks")
+    if not isinstance(entries, list) or not entries:
+        raise schema.Refused(f"{w}: checks needs one entry for each falsifier")
+    by_text = {}
+    for i, e in enumerate(entries):
+        if not isinstance(e, dict):
+            raise schema.Refused(f"checks[{i}]: not an object")
+        defend._unknown(e, ENTRY_KEYS, f"checks[{i}]")
+        t = defend._text(e, "falsifier", f"checks[{i}]")
+        if t in by_text:
+            raise schema.Refused(f"checks[{i}]: the falsifier is entered twice: {t[:80]}")
+        by_text[t] = e
+    want = [f["observation"] for f in falsifiers]
+    if set(by_text) - set(want):
+        raise schema.Refused(f"{w}: an entry names a falsifier that is not one of revision {rev}: "
+                             f"{sorted(set(by_text) - set(want))[0][:80]}")
+    if set(want) - set(by_text):
+        raise schema.Refused(f"{w}: no entry for the falsifier {sorted(set(want) - set(by_text))[0][:80]!r}; one entry for "
+                             "EACH falsifier of the revision")
+    parsed = []
+    for i, f in enumerate(falsifiers):
+        e, wh = by_text[f["observation"]], f"checks[{want.index(f['observation'])}]"
+        ct = defend._text(e, "check_type", wh)
+        if ct not in CHECK_TYPES:
+            raise schema.Refused(f"{wh}: check_type {ct!r} is not one of {CHECK_TYPES}")
+        parsed.append({
+            "falsifier": f["observation"], "falsifier_record": f["record"], "falsifier_index": i, "check_type": ct,
+            "method": defend._text(e, "method", wh), "method_version": defend._text(e, "method_version", wh),
+            "location": defend._text(e, "location", wh), "scope": defend._text(e, "scope", wh),
+            "what_was_checked": defend._list_of_text(e, "what_was_checked", wh),
+            "what_was_observed": defend._list_of_text(e, "what_was_observed", wh),
+            "what_remains_open": defend._list_of_text(e, "what_remains_open", wh),
+            "reproducibility": defend._text(e, "reproducibility", wh),
+            "exceptions": defend._list_of_text(e, "exceptions", wh, at_least_one=False)})
+    defend._labels(d, w)
+    raw = Path(check_file).read_bytes()
+    fh = hashlib.sha256(raw).hexdigest()
+    ih = sha([i["sha256"] for i in inputs], 16)
+    nodes, edges, ids = [], [], []
+    for p in parsed:
+        eid = "eval:" + sha([claim_id, rev, FALSIFIER_RUBRIC, run, p["falsifier"], fh])
+        attrs = {"rubric": FALSIFIER_RUBRIC, **{k: p[k] for k in (
+                    "what_was_checked", "what_was_observed", "what_remains_open", "check_type", "method", "method_version",
+                    "location", "scope", "reproducibility", "exceptions")},
+                 "claim_revision": rev, "input_hash": ih, "inputs": inputs, "expected_observation": p["falsifier"],
+                 "falsifier": p["falsifier"], "falsifier_record": p["falsifier_record"],
+                 "falsifier_index": p["falsifier_index"], "reviewer": run, "check_file_sha256": fh}
+        nodes.append({"id": eid, "type": "Evaluation", "attrs": attrs})
+        edges += [link("EVALUATES", eid, claim_id), link("PRODUCED", run, eid)]
+        ids.append(eid)
+    res = store.write(nodes, edges, written_by=run)
+    res["claim"], res["evaluations"] = claim_id, ids
+    return res
+
+
+def unchecked(store: GraphStore) -> list[str]:
+    out = []
+    for c in sorted(store.nodes("Claim"), key=lambda n: n["id"]):
+        if c["attrs"].get("registration") != defend.REGISTRATION:
+            continue
+        done = {(e["attrs"]["claim_revision"], e["attrs"]["falsifier"]) for e in checks_of(store, c["id"])}
+        for i, f in enumerate(c["attrs"]["falsifiers"]):
+            if (c["rev"], f["observation"]) not in done:
+                out.append(f"{c['id']}  revision {c['rev']}  falsifier {i}: {f['observation']}")
+    return out
