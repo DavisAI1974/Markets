@@ -91,7 +91,7 @@ def test_a_builders_outcome_text_names_the_author(world):
     # change: decider_v1.py and decider_v1.md no longer show an author taken from an outcome text. Their last commits are now
     # 9173ca4 and c00a448, both made by builder run 407, whose newest line carries `commits` with ten "Markets:<sha>" entries
     # (markets-data 7f6bab33), so the author is run:0407 on a basis that opens "field:". It was run:0087 on the basis "outcome
-    # text of a builder ... not from a field" ([figure deleted], run 407). What this check was written to hold, that the outcome
+    # text of a builder ... not from a field" (ticket 49, run 407). What this check was written to hold, that the outcome
     # text of a builder names the author when no field does, is held below on run 88 (loop_decider.py, `authorship` of 131a9dc).
     for f in ("decider_v1.py", "decider_v1.md"):
         a = _node(world, "Markets", f"tools/decider/programs/{f}")["attrs"]
@@ -110,7 +110,7 @@ def test_a_builders_outcome_text_names_the_author(world):
     mine = [e["src"] for e in world["store"].edges("PRODUCED") if e["dst"] == "artifact:Markets:tools/decider/programs/decider_v1.py"]
     # change: the edges into decider_v1.py were ["commit:Markets:04f4378612", "run:0087"] (run 87 and its own commit, the last
     # commit then). They are now those two, still true as run 87's work, and the last commit 9173ca4 and run 407 beside them
-    # ([figure deleted], run 407).
+    # (ticket 49, run 407).
     assert sorted(mine) == ["commit:Markets:04f4378612", "commit:Markets:9173ca4078", "run:0087", "run:0407"]
 
 
@@ -349,7 +349,7 @@ def test_main_prints_the_counts_by_basis_and_the_listing(tmp_path):
     assert code == 0 and "artifacts by authoring basis:" in text and "runs skipped" in text and "store wrote:" in text
     # change: the printed list holds only artifacts whose basis is not a field; decider_v1.py is no longer one of them (its
     # author, run:0407, comes from a field: the `commits` of run 407's newest line), so its line is not printed. It was
-    # "decider_v1.py [outcome text of a builder] run:0087" ([figure deleted], run 407). The listing is held on run 88's
+    # "decider_v1.py [outcome text of a builder] run:0087" (ticket 49, run 407). The listing is held on run 88's
     # loop_decider.py, whose author still comes from an outcome text, and decider_v1.py is held out of it.
     assert "artifact:Markets:tools/decider/programs/loop_decider.py [outcome text of a builder] run:0088" in text
     assert "artifact:Markets:tools/decider/programs/decider_v1.py" not in text
@@ -441,7 +441,7 @@ def test_current_versions_block_is_held_to_a_tenth_and_says_what_it_cut(world):
     full = ingest_artifacts.current_versions_lines(world["store"], 400000)
     assert not any("not shown" in l for l in full)
     # change: the line for decider_v1.py named version 04f4378 and run:0087; it now names version 9173ca4 and run:0407 and
-    # the basis [field] ([figure deleted], run 407)
+    # the basis [field] (ticket 49, run 407)
     assert any("decider_v1.py" in l and "9173ca4" in l and "run:0407" in l and "[field]" in l for l in full)
     assert any("32 rule files" in l and "agent files" in l for l in full)
 
