@@ -379,3 +379,26 @@ def test_a_model_assisted_check_writes_no_link_and_its_seen_observations_wait_fo
     waiting = verify.waiting(s)
     assert len(waiting) == 1 and waiting[0]["claim"] == cid and waiting[0]["observation"]["seen"] is True
     assert "SUPPORTED_WITHIN_SCOPE" in waiting[0]["observation"]["observed_at"]["quote"]
+
+
+# ---- [18]: an objection stays an unresolved objection on the challenge; it writes no CONTRADICTS link ----------------
+def test_an_objection_in_a_challenge_stays_on_the_challenge_and_writes_no_contradicts_link(w):
+    cid = reg(w)
+    s = fresh(w)
+    w["n"] += 1
+    b, f = w["tmp"] / f"b{w['n']}.md", w["tmp"] / f"c{w['n']}.json"
+    b.write_text(defend.brief(s, cid), encoding="utf-8")
+    objection = "the program's skip may not look at the trade id, which the condition says it does"
+    f.write_text(json.dumps({
+        "alternatives": ["the program reads differently than the condition says"],
+        "falsifiers": [{"observation": "a line of the program that does the opposite", "record": "the program file"}],
+        "distinguishing_observation": "the line of the program the condition is about",
+        "what_was_checked": ["the artifact in the brief"], "what_was_observed": ["the lines named stand in the file"],
+        "what_remains_open": ["how it behaves on the tape"], "objections": [objection],
+        "saw_proposer_reasoning": False, "what_i_opened": ["the brief only"]}), encoding="utf-8")
+    contra, claims = len(s.edges("CONTRADICTS", withdrawn=True)), len(s.nodes("Claim"))
+    eid = defend.challenge(s, cid, f, REVIEWER, b)["evaluation"]
+    s = fresh(w)
+    assert s.node(eid)["attrs"]["objections"] == [objection]                      # kept, unresolved, on the challenge's record
+    assert objection in defend.show(s, cid, REVIEWER)
+    assert len(s.edges("CONTRADICTS", withdrawn=True)) == contra and len(s.nodes("Claim")) == claims
