@@ -9,7 +9,9 @@ tie    For each rule version of the own platform, by code only: the document it 
        that document; the sections of the document, AT THE COMMIT THE RULE NAMES, whose heading names the rule as a
        whole word; and one DERIVED_FROM link from the rule version to every claim whose quote stands inside one of
        those sections. Every claim of the sections is tied: nothing ranked, capped, sampled or averaged. The second
-       run writes nothing new. Nothing existing is changed or removed.
+       run writes nothing new. Nothing existing is changed or removed. One fixed rule more (Greg, 2026-11-29, D1):
+       where the document a rule points at names no rule in a heading, the VERSIONS.md beside it at the same commit
+       is used; the tie says in its own fields the document the rule points at and the page it was tied through.
 cited-claims   For each `cited` ground of a claim file: the claims of the graph read from the cited document whose
        quote stands inside the cited lines at the cited commit, or holds the cited quote.
 """
@@ -132,28 +134,60 @@ def place_claims(claims: list[dict], lines: list[str], secs: list[dict]) -> tupl
     return tied, outside, not_found
 
 
+PAGE_BESIDE = "VERSIONS.md"
+
+
+def page_beside(dirs, doc: dict):
+    """The VERSIONS.md in the same folder of the same repository at the commit the rule names (Greg, 2026-11-29, D1):
+    (its path, its lines), or None when no such page stands there."""
+    path = str(Path(doc["path"]).parent / PAGE_BESIDE)
+    try:
+        return path, document_lines(dirs, doc["repo"], doc["commit"], path)
+    except RuntimeError:
+        return None
+
+
 def plan_version(store, dirs, rv_id: str) -> dict:
     """What one rule version of the own platform is tied to, and why not when it is tied to nothing."""
     rv = store.node(rv_id)
     doc = document_of(store, rv_id, dirs["paper-trading-platform"])
     sid = source_id(doc["repo"], doc["path"])
     claims = sorted((c for c in store.nodes("Claim") if c["attrs"].get("source") == sid), key=lambda c: c["id"])
-    out = {"rv": rv_id, "rule": rv["attrs"]["rule"], "document": doc, "source": sid,
-           "document_claims": len(claims), "sections": [], "tied": [], "outside_every_section": [],
+    out = {"rv": rv_id, "rule": rv["attrs"]["rule"], "document": doc, "source": sid, "points_at": sid,
+           "through": None, "document_claims": len(claims), "sections": [], "tied": [], "outside_every_section": [],
            "not_found": [], "closed_scope": [], "reason": None}
     if not claims:
         out["reason"] = NOT_READ
         return out
     lines = document_lines(dirs, doc["repo"], doc["commit"], doc["path"])
     out["sections"] = sections(lines, out["rule"])
+    if not out["sections"]:
+        # the one added rule: the page it points at names no rule in a heading, so the VERSIONS.md beside it at the
+        # same commit is used; if there is none, or no heading of it names the rule, no tie, and the reason says so
+        page = page_beside(dirs, doc)
+        if page is None:
+            out["reason"] = f"{NO_HEADING}, and no {PAGE_BESIDE} stands beside it at that commit"
+            return out
+        psecs = sections(page[1], out["rule"])
+        if not psecs:
+            out["reason"] = f"{NO_HEADING}, and no heading of the {PAGE_BESIDE} beside it names the rule"
+            return out
+        psid = source_id(doc["repo"], page[0])
+        claims = sorted((c for c in store.nodes("Claim") if c["attrs"].get("source") == psid), key=lambda c: c["id"])
+        if not claims:
+            out["reason"] = f"{NO_HEADING}, and the {PAGE_BESIDE} beside it is not read into claims"
+            return out
+        name = doc["path"].rsplit("/", 1)[-1]
+        out["through"] = {"path": page[0], "source": psid, "commit": doc["commit"],
+                          "words": f"the rule points at {name}, which names no rule in a heading; tied through the "
+                                   f"{PAGE_BESIDE} beside it at the same commit {doc['commit'][:8]}"}
+        out["source"], out["document_claims"], lines, out["sections"] = psid, len(claims), page[1], psecs
     standing, out["outside_every_section"], out["not_found"] = place_claims(claims, lines, out["sections"])
     # Nothing new may rest on a claim in a closed scope (the store refuses it): such a claim is set aside, with its id,
     # its section and the scope's name, and counted; it is not tied and it is not dropped.
     closed = store.closed_scope_members()
     out["tied"] = [t for t in standing if t["claim"] not in closed]
     out["closed_scope"] = [dict(t, scope=closed[t["claim"]]) for t in standing if t["claim"] in closed]
-    if not out["sections"]:
-        out["reason"] = NO_HEADING
     return out
 
 
@@ -164,15 +198,26 @@ def tie(store, dirs, run: str, written_by: str, only: list[str] | None = None) -
     rvs = sorted(e["id"] for e in store.nodes("Entity") if e["id"].startswith("rulever:platform:"))
     plans = [plan_version(store, dirs, rv) for rv in rvs if only is None or rv in only]
     standing = {e["id"] for e in store.edges("DERIVED_FROM")}
-    edges = [link("DERIVED_FROM", p["rv"], t["claim"], key="rule section",
-                  what="the claim's quote stands inside a section of the rule's document whose heading names the rule, "
-                       "found again in the text at the commit the rule names",
-                  document=p["source"], rule_commit=p["document"]["commit"], heading_line=t["section_line"],
-                  heading_text=t["heading"], quote_lines=t["quote_lines"], also_in_sections=t["also_in_sections"], claim_read_at=t["read_at"], run=run)
-             for p in plans for t in p["tied"]]
+    edges = []
+    for p in plans:
+        for t in p["tied"]:
+            e = link("DERIVED_FROM", p["rv"], t["claim"], key="rule section",
+                     what="the claim's quote stands inside a section of the rule's document whose heading names the rule, "
+                          "found again in the text at the commit the rule names",
+                     document=p["source"], rule_commit=p["document"]["commit"], heading_line=t["section_line"],
+                     heading_text=t["heading"], quote_lines=t["quote_lines"], also_in_sections=t["also_in_sections"],
+                     claim_read_at=t["read_at"], run=run)
+            edges.append(_through(e, dict(p["through"], points_at=p["points_at"])) if p["through"] else e)
     for p in plans:
         p["new_ties"] = sum(edge_id("DERIVED_FROM", p["rv"], t["claim"], "rule section") not in standing for t in p["tied"])
     return {"plans": plans, "written": store.write(edges=edges, written_by=written_by)}
+
+
+def _through(edge: dict, through: dict) -> dict:
+    """The tie made through the page beside the document: its own fields say the document the rule points at AND the page."""
+    edge["attrs"].update(points_at=through["points_at"], tied_through=through["source"],
+                         tied_through_words=through["words"])
+    return edge
 
 
 def version_line(p: dict) -> str:
@@ -182,11 +227,12 @@ def version_line(p: dict) -> str:
         return name + "no tie: " + p["reason"] + (f" ({p['document']['path']} at {p['document']['commit'][:8]})"
                                                   if p["reason"] != NOT_READ else "") 
     n = len(p["tied"])
+    via = f"; {p['through']['words']}" if p["through"] else ""
     said = f"; {p['document']['said']}" if p["document"]["differs"] else ""
-    return (name + f"{n} ties ({p['new_ties']} new) to claims of {p['document']['path'].rsplit('/', 1)[-1]} at "
+    return (name + f"{n} ties ({p['new_ties']} new) to claims of {(p['through'] or p['document'])['path'].rsplit('/', 1)[-1]} at "
             f"{p['document']['commit'][:8]}, sections at lines {[s['line'] for s in p['sections']]}; of the document's "
             f"{p['document_claims']} claims: in the sections {n}, outside every section {len(p['outside_every_section'])}, "
-            f"not found at the rule's commit {len(p['not_found'])}, set aside (closed scope) {len(p['closed_scope'])}" + said)
+            f"not found at the rule's commit {len(p['not_found'])}, set aside (closed scope) {len(p['closed_scope'])}" + via + said)
 
 
 def summary(res: dict) -> dict:
