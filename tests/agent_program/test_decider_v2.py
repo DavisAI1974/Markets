@@ -209,7 +209,28 @@ def test_a_book_level_cut_from_the_text_is_read_from_the_packets_structure(world
     cut = copy.deepcopy(pk)
     cut["lines"] = [l for l in cut["lines"] if not l["source"].startswith("state:book")]
     a = decide(cut)
-    assert a["action"] == "skip" and a["why"].startswith("[book-against]") and "state:book:ask:1" in a["rests_on"]
+    _valid(a, cut)       # rests_on names only ids that are in the packet: the cut lines are not
+    assert a["action"] == "skip" and a["why"].startswith("[book-against]") and "state:book:ask:1" not in a["rests_on"]
+    assert "state.book" in a["why"]       # the field the sizes were read from is named in the why
+
+
+def test_a_value_read_from_a_field_and_not_a_line_names_that_field_and_no_line_that_is_not_in_the_packet(world):
+    # change: the real packet's `state:` lines (dipole, exhaustion, both book levels) are cut out of its `lines`, so the values are read
+    # from `flow_lines` and `state.book`; the stand-in values are those of the case; nothing else is changed.
+    for kw, start, field in ((dict(now=-0.5), "[divergence-at-tick]", "flow_lines"), (dict(dip=-0.5), "[dipole-against]", "flow_lines"),
+                             (dict(bid_size=5, ask_size=7), "[book-against]", "state.book")):
+        pk = case(world, "CL03", "buy", **kw)
+        cut = copy.deepcopy(pk)
+        cut["lines"] = [l for l in cut["lines"] if not l["source"].startswith(("state:dipole", "state:exhaustion", "state:book"))]
+        a = decide(cut)
+        _valid(a, cut)
+        assert a["action"] == "skip" and a["why"].startswith(start) and field in a["why"], a
+        assert not any(i.startswith("state:") and i not in {l["source"] for l in cut["lines"]} for i in a["rests_on"])
+    cut = copy.deepcopy(case(world, "CL03", "buy", now=0.4, dip=0.3, bid_size=7, ask_size=5))
+    cut["lines"] = [l for l in cut["lines"] if not l["source"].startswith(("state:dipole", "state:exhaustion", "state:book"))]
+    a = decide(cut)
+    _valid(a, cut)
+    assert a["action"] == "take" and not {"state:dipole", "state:exhaustion", "state:book:bid:1", "state:book:ask:1"} & set(a["rests_on"])
 
 
 def test_the_two_no_ground_cases_are_two_named_things_and_a_signal_with_its_state_and_nothing_against_is_take(world):

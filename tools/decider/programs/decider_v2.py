@@ -80,16 +80,23 @@ def _order(line):
 
 def _cannot_read(missing, ids):
     """The packet does not hold what is needed to read at the signal's tick: skip, saying exactly what was missing."""
-    return {"action": CANNOT_READ_ACTION, "why": f"{SKIP_WHY_CANNOT_READ} ({missing})", "rests_on": list(dict.fromkeys(ids))}
+    return {"action": CANNOT_READ_ACTION, "why": f"{SKIP_WHY_CANNOT_READ} ({missing})", "rests_on": list(dict.fromkeys(i for i in ids if i))}
+
+
+def _via(*fields):
+    """What a `why` says when a value was read from a field of the packet and not from a line: the field, by name. (`rests_on` takes
+    only ids of lines that are in the packet, tools/decider/serve.py, so a field is named here and not there.)"""
+    fields = [f for f in fields if f]
+    return f" (read from the packet's own {' and '.join(fields)}, there being no such state line)" if fields else ""
 
 
 def _stands(ids):
     """The state is there and no condition speaks against the signal: the rule's own signal stands."""
-    return {"action": STANDS_ACTION, "why": TAKE_WHY, "rests_on": list(dict.fromkeys(ids))}
+    return {"action": STANDS_ACTION, "why": TAKE_WHY, "rests_on": list(dict.fromkeys(i for i in ids if i))}
 
 
 def _skip(why, ids):
-    return {"action": "skip", "why": why, "rests_on": list(dict.fromkeys(ids))}
+    return {"action": "skip", "why": why, "rests_on": list(dict.fromkeys(i for i in ids if i))}
 
 
 def decide(packet):
@@ -171,7 +178,7 @@ def _decide(packet):
     eligible = rule in WITH_THE_MOVE
 
     # The 20-second line at this tick: from its line, else from the packet's structure.
-    now, now_id = _exhaustion_now(packet, by_id)
+    now, now_id, now_field = _exhaustion_now(packet, by_id)
     if now_id:
         read.append(now_id)
     before, before_id = _exhaustion_before(packet, by_id)
@@ -189,7 +196,7 @@ def _decide(packet):
         aligned = now * sgn
         if aligned < 0:
             return _skip(f"[divergence-at-tick] {rule} goes {side} with the move while the 20-second line at this tick "
-                         f"({now}) is on the other side (aligned flow {aligned:.4g}).", [sig_id, now_id])
+                         f"({now}) is on the other side (aligned flow {aligned:.4g}){_via(now_field)}.", [sig_id, now_id])
 
     # CONDITION 5 (new), THE LEADER WEAKENING. Rests on the same bullet: "EXHAUSTION -- the dipole COLLAPSING toward
     # 0.5 (leader weakening; the MOVE toward balance, NOT the discrete crossing, which is a coin flip)". A trade made
@@ -200,7 +207,7 @@ def _decide(packet):
         a, b = now * sgn, before * sgn
         if b > 0 and 0 <= a < b:
             return _skip(f"[leader-weakening] {rule} goes {side} with the move on the 20-second line's own side, and "
-                         f"that line moved toward balance from {before} to {now} since its earlier read.",
+                         f"that line moved toward balance from {before} to {now} since its earlier read{_via(now_field)}.",
                          [sig_id, now_id, before_id])
 
     # CONDITION 7 (new), THE 60-SECOND DIPOLE LINE STANDS AGAINST THE TRADE, by sign. Rests on CL11's text: "runs with the
@@ -209,12 +216,12 @@ def _decide(packet):
     # A buy with the 60-second line below zero, a sell with it above zero. INFERENCES: that the sentence about a run's
     # first step carries to the entry of these six rules, and that the line at the tick is the dipole line those texts
     # name. CL10, which enters by design while the dipole is on the other side, is not in the list.
-    dip, dip_id = _dipole_now(packet, by_id)
+    dip, dip_id, dip_field = _dipole_now(packet, by_id)
     if dip_id:
         read.append(dip_id)
     if eligible and dip is not None and dip * sgn < 0:
         return _skip(f"[dipole-against] {rule} goes {side} with the move while the 60-second dipole line at this tick "
-                     f"({dip}) stands on the other side.", [sig_id, dip_id])
+                     f"({dip}) stands on the other side{_via(dip_field)}.", [sig_id, dip_id])
 
     # CONDITION 6 (new), THE BOOK LEANS AGAINST THE TRADE, by sign. Rests on Markets CLAUDE.md "The merged signal
     # architecture": "book imbalance + flow + exhaustion = direction + magnitude". The first level of each side is
@@ -222,8 +229,8 @@ def _decide(packet):
     # INFERENCES: that the imbalance the sentence names is the first level's size of one side against the other, and
     # that its direction is a ground to set aside a trade the other way.
     if eligible:
-        bsz, bid_id = _book_size(packet, by_id, "bid")
-        asz, ask_id = _book_size(packet, by_id, "ask")
+        bsz, bid_id, bid_field = _book_size(packet, by_id, "bid")
+        asz, ask_id, ask_field = _book_size(packet, by_id, "ask")
         if bid_id:
             read.append(bid_id)
         if ask_id:
@@ -232,7 +239,7 @@ def _decide(packet):
             against = asz > bsz if side == "buy" else bsz > asz
             if against:
                 return _skip(f"[book-against] {rule} goes {side} while the first level holds {bsz} at the bid and "
-                             f"{asz} at the offer, which leans against it.", [sig_id, bid_id, ask_id])
+                             f"{asz} at the offer, which leans against it{_via(bid_field, ask_field)}.", [sig_id, bid_id, ask_id])
 
     rule_line = next((l["source"] for l in lines if l.get("section") == "rule"), None)
     return _stands(read + ([rule_line] if rule_line else []))
@@ -242,24 +249,24 @@ def _exhaustion_now(packet, by_id):
     ln = by_id.get("state:exhaustion")
     if ln is not None:
         g = _fields(ln["text"])
-        return (_num(g.get("value")) if g.get("width_s") == EXHAUSTION_WIDTH_S else None), "state:exhaustion"
+        return (_num(g.get("value")) if g.get("width_s") == EXHAUSTION_WIDTH_S else None), "state:exhaustion", None
     fl = (packet.get("flow_lines") or {}).get("exhaustion")
     if isinstance(fl, dict) and str(fl.get("width_s")) == EXHAUSTION_WIDTH_S and isinstance(fl.get("value"), (int, float)) \
             and not isinstance(fl.get("value"), bool) and math.isfinite(fl["value"]):
-        return float(fl["value"]), "state:exhaustion"
-    return None, None
+        return float(fl["value"]), None, "flow_lines.exhaustion"
+    return None, None, None
 
 
 def _dipole_now(packet, by_id):
     ln = by_id.get("state:dipole")
     if ln is not None:
         g = _fields(ln["text"])
-        return (_num(g.get("value")) if g.get("width_s") == DIPOLE_WIDTH_S else None), "state:dipole"
+        return (_num(g.get("value")) if g.get("width_s") == DIPOLE_WIDTH_S else None), "state:dipole", None
     fl = (packet.get("flow_lines") or {}).get("dipole")
     if isinstance(fl, dict) and str(fl.get("width_s")) == DIPOLE_WIDTH_S and isinstance(fl.get("value"), (int, float)) \
             and not isinstance(fl.get("value"), bool) and math.isfinite(fl["value"]):
-        return float(fl["value"]), "state:dipole"
-    return None, None
+        return float(fl["value"]), None, "flow_lines.dipole"
+    return None, None, None
 
 
 def _exhaustion_before(packet, by_id):
@@ -273,11 +280,11 @@ def _book_size(packet, by_id, side):
     sid = f"state:book:{side}:1"
     ln = by_id.get(sid)
     if ln is not None:
-        return _num(_fields(ln["text"]).get("size")), sid
+        return _num(_fields(ln["text"]).get("size")), sid, None
     book = (packet.get("state") or {}).get("book") if isinstance(packet.get("state"), dict) else None
     lv = book.get(side) if isinstance(book, dict) else None
     if isinstance(lv, list) and lv and isinstance(lv[0], dict):
         s = lv[0].get("size")
         if isinstance(s, (int, float)) and not isinstance(s, bool):
-            return float(s), sid
-    return None, None
+            return float(s), None, f"state.book.{side}[0].size"
+    return None, None, None
