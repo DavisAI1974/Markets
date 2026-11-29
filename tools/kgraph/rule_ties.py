@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 import subprocess
 
+from .extract import locate_quote
+
 _URL = re.compile(r"^https://github\.com/[^/]+/(?P<repo>[^/]+)/blob/(?P<commit>[0-9a-f]{40})/(?P<path>.+)$")
 
 
@@ -106,6 +108,27 @@ def sections(lines: list[str], rule: str) -> list[dict]:
     return out
 
 
+def place_claims(claims: list[dict], lines: list[str], secs: list[dict]) -> tuple[list, list, list]:
+    """Each claim of the document, by the reader's own locate_quote on the text AT THE RULE'S COMMIT (the claim's own
+    line numbers are of the commit it was read at and are not trusted): (tied, outside every section, not found in the
+    text at all). Every claim is in exactly one of the three; none is dropped."""
+    tied, outside, not_found = [], [], []
+    for c in claims:
+        a = c["attrs"]
+        found = [(s, locate_quote(a["quote"], lines, s["line"], s["end"])) for s in secs]
+        found = [(s, at) for s, at in found if at]
+        if found:
+            s, at = found[0]
+            tied.append({"claim": c["id"], "section_line": s["line"], "heading": s["heading"],
+                         "quote_lines": list(at), "read_at": a.get("source_commit"),
+                         "also_in_sections": [t["line"] for t, _ in found[1:]]})
+        elif locate_quote(a["quote"], lines, 1, len(lines)):
+            outside.append(c["id"])
+        else:
+            not_found.append(c["id"])
+    return tied, outside, not_found
+
+
 def plan_version(store, dirs, rv_id: str) -> dict:
     """What one rule version of the own platform is tied to, and why not when it is tied to nothing."""
     rv = store.node(rv_id)
@@ -119,6 +142,7 @@ def plan_version(store, dirs, rv_id: str) -> dict:
         return out
     lines = document_lines(dirs, doc["repo"], doc["commit"], doc["path"])
     out["sections"] = sections(lines, out["rule"])
+    out["tied"], out["outside_every_section"], out["not_found"] = place_claims(claims, lines, out["sections"])
     if not out["sections"]:
         out["reason"] = NO_HEADING
     return out

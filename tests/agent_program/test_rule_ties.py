@@ -136,3 +136,83 @@ def test_07_3_no_heading_names_the_rule_no_tie_and_the_reason(dirs):
     # change: the rule id asked for is CL16, which EVIDENCE.md at 46199c5f has no heading for; nothing else is changed
     assert rule_ties.sections(lines, "CL16") == []
     assert rule_ties.NO_HEADING == "no heading of the document names the rule"
+
+
+# ---- 07 [4]: the claims whose quote stands inside the rule's sections ---------------------------------------------------
+
+import re as _re
+
+
+def _toks(text):
+    return _re.findall(r"\w+", text)
+
+
+def _stands_in(quote, section_lines):
+    """The check's own reading of 'the quote stands in the section': the quote's words as whole words in a row, found by
+    string search on the section's space-joined words (not by extract.locate_quote)."""
+    return (" " + " ".join(_toks(quote)) + " ") in (" " + " ".join(_toks("\n".join(section_lines))) + " ")
+
+
+@pytest.fixture(scope="module")
+def plans(given, dirs):
+    return {e["attrs"]["rule"]: rule_ties.plan_version(given, dirs, e["id"])
+            for e in _platform_versions(given) if e["attrs"]["rule"].startswith("CL")}
+
+
+def test_07_4_each_cl_version_is_tied_to_exactly_the_claims_whose_quote_stands_in_a_section_that_names_it(given, dirs, plans):
+    assert sorted(plans) == [f"CL{n:02d}" for n in range(1, 18)]
+    for rule, p in plans.items():
+        doc = p["document"]
+        lines = rule_ties.document_lines(dirs, doc["repo"], doc["commit"], doc["path"])
+        assert doc["commit"][:8] == ("af2a0efa" if rule in ("CL16", "CL17") else "46199c5f")      # the commit the rule names
+        heads = [h for h in (_re.findall(r"^(#+ .*)$", "\n".join(lines), _re.M)) if _re.search(rf"\b{rule}\b", h)]
+        assert len(heads) == len(p["sections"]) >= 1, rule                                   # a heading names it
+        claims = [c for c in given.nodes("Claim") if c["attrs"].get("source") == p["source"]]
+        want = set()
+        for s in p["sections"]:
+            want |= {c["id"] for c in claims if _stands_in(c["attrs"]["quote"], lines[s["line"] - 1:s["end"]])}
+        assert {t["claim"] for t in p["tied"]} == want and len(p["tied"]) == len(want) > 0, rule
+        for t in p["tied"]:                                 # the lines the quote stands on, at the rule's commit
+            a, b = t["quote_lines"]
+            sec = next(s for s in p["sections"] if s["line"] == t["section_line"])
+            assert sec["line"] <= a <= b <= sec["end"]
+            assert _stands_in(given.node(t["claim"])["attrs"]["quote"], lines[a - 1:b])
+
+
+def test_07_4_a_claim_of_the_document_outside_every_such_section_is_not_tied(given, dirs, plans):
+    # the real claims of VERSIONS.md that stand in "What holds for all fifteen" (lines 28-60 at af2a0efa) name no rule
+    p = plans["CL16"]
+    doc = p["document"]
+    lines = rule_ties.document_lines(dirs, doc["repo"], doc["commit"], doc["path"])
+    general = [c["id"] for c in given.nodes("Claim") if c["attrs"].get("source") == p["source"]
+               and _stands_in(c["attrs"]["quote"], lines[27:60])
+               and not any(_stands_in(c["attrs"]["quote"], lines[s["line"] - 1:s["end"]]) for s in p["sections"])]
+    assert len(general) > 0
+    for rule in ("CL16", "CL17"):
+        tied = {t["claim"] for t in plans[rule]["tied"]}
+        assert not tied & set(general)
+        assert set(general) <= set(plans[rule]["outside_every_section"])
+
+
+def test_07_4_the_real_record_holds_no_claim_whose_quote_is_not_in_the_text_at_the_rules_commit(plans):
+    # said, not assumed: the counts of the real record (the case that needs a changed claim is in the last section)
+    assert {r: len(p["not_found"]) for r, p in plans.items()} == {r: 0 for r in plans}
+
+
+# ---- the changed-record cases (each a real record with exactly the named thing changed) -----------------------------------
+
+def test_07_4_changed_a_claim_whose_quote_is_not_in_the_text_at_the_rules_commit_is_counted_and_not_tied(given, dirs, plans):
+    p = plans["CL01"]
+    doc = p["document"]
+    lines = rule_ties.document_lines(dirs, doc["repo"], doc["commit"], doc["path"])
+    real = given.node(p["tied"][0]["claim"])
+    # change: ONE real claim of EVIDENCE.md (the first one CL01 is tied to), a deep copy of the node, with ONLY its
+    # `quote` replaced by the real quote of a claim of Markets CLAUDE.md (another document); id, source, lines unchanged
+    other = next(c for c in given.nodes("Claim") if c["attrs"].get("source") == "src:Markets:CLAUDE.md")
+    changed = json.loads(json.dumps(real))
+    changed["attrs"]["quote"] = other["attrs"]["quote"]
+    secs = rule_ties.sections(lines, "CL01")
+    tied, outside, not_found = rule_ties.place_claims([changed], lines, secs)
+    assert tied == [] and outside == [] and not_found == [real["id"]]
+    tied, outside, not_found = rule_ties.place_claims([real], lines, secs)          # the unchanged real claim is tied
+    assert [t["claim"] for t in tied] == [real["id"]] and outside == [] and not_found == []
