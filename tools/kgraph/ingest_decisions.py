@@ -12,6 +12,10 @@ THE TIE TO THE CLAIM: `Decision -DERIVED_FROM-> Claim` for each REGISTERED claim
 answered (the program's name is on the line, `by`) and whose text names the reason tag the line's `why` carries (a take
 carries the program's no-ground words). A decision that matches none is loaded all the same and says
 `bears_on: none registered`, with `looked_for` (the program and the tag). No tie is guessed from any other words.
+THE AFTER-THE-FACT NODE (`--afterwards`): `Afterwards -DERIVED_FROM-> Decision`, the line held whole, `known_only_afterwards:
+true`. It is loaded ONLY for a decision whose every claim has an outcome release on record for its CURRENT revision that
+names a record of this run (`outcome.releases_of`); a decision that bears on no registered claim has its Afterwards held
+too. A held line is printed with its reason and nothing is dropped: a later load, after the release, adds it.
 Only added to: a second load of the same file writes nothing new. No model, no run of the platform, no tape.
 """
 
@@ -23,7 +27,7 @@ import json
 import re
 from pathlib import Path
 
-from . import defend
+from . import defend, outcome
 from .sources import code_stamp, link
 from .store import GraphStore
 
@@ -78,6 +82,63 @@ def _claims_for(store: GraphStore, looked: dict) -> list[str]:
                   and looked["tag"] in str(c["attrs"].get("text", "")))
 
 
+def _unreleased(store: GraphStore, run: str, claims: list[str]) -> list[str]:
+    """For each claim, why no release of its CURRENT revision names a record of this paper run (a released record whose path
+    holds the run id); empty when every claim has one. A claim's outcome is released by `outcome release`, one rule."""
+    out = []
+    for cid in claims:
+        rev = store.node(cid)["rev"]
+        rel = [r for r in outcome.releases_of(store, cid) if r["attrs"].get("claim_revision") == rev]
+        if not rel:
+            out.append(f"{cid} revision {rev} has no outcome release on record")
+        elif not any(run in x["path"] for r in rel for x in r["attrs"]["records"]):
+            out.append(f"{cid} revision {rev}: its outcome release names no record of the run {run}")
+    return out
+
+
+def _afterwards_node(run: str, line: dict, n: int, sha: str, fname: str) -> dict:
+    return {"id": f"afterwards:{run}:{line['sequence']}", "type": "Afterwards",
+            "attrs": {"run": run, "sequence": line["sequence"], "known_only_afterwards": True, "line": line,
+                      "line_number": n, "file_sha256": sha, "afterwards_file": fname}}
+
+
+def _load_afterwards(store: GraphStore, run: str, path, written: dict, by: str) -> tuple[int, list[dict]]:
+    """Each line of the after-the-fact file is loaded ONLY for a decision of this run that is loaded, that bears on at least
+    one registered claim, and whose every claim has its outcome released (`_unreleased`). Every other line is HELD, with
+    its reason; none is dropped. The header line (`header: true`) is no decision's and is not a line to hold."""
+    raw = Path(path).read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    loaded, held = 0, []
+    for n, text in enumerate(raw.decode("utf8").splitlines(), 1):
+        if not text.strip():
+            continue
+        try:
+            line = json.loads(text)
+        except ValueError as e:
+            held.append({"line_number": n, "sequence": None, "reason": f"the line is not JSON ({e})"})
+            continue
+        if not isinstance(line, dict) or line.get("header") is True:
+            continue
+        seq = line.get("sequence")
+        d = store.node(f"decision:{run}:{seq}") if type(seq) is int else None
+        if d is None:
+            held.append({"line_number": n, "sequence": seq, "reason": "no decision of this sequence is loaded for the run"})
+            continue
+        bears = d["attrs"].get("bears_on")
+        if not isinstance(bears, list):
+            held.append({"line_number": n, "sequence": seq, "reason": f"{d['id']} bears on no registered claim, so no outcome release can name it"})
+            continue
+        why = _unreleased(store, run, bears)
+        if why:
+            held.append({"line_number": n, "sequence": seq, "reason": "no outcome release for: " + "; ".join(why)})
+            continue
+        node = _afterwards_node(run, line, n, sha, Path(path).name)
+        for k, v in store.write([node], [link("DERIVED_FROM", node["id"], d["id"])], written_by=by).items():
+            written[k] += v
+        loaded += 1
+    return loaded, held
+
+
 def load(store: GraphStore, run: str, decisions, afterwards=None) -> dict:
     raw = Path(decisions).read_bytes()
     sha = hashlib.sha256(raw).hexdigest()
@@ -99,7 +160,10 @@ def load(store: GraphStore, run: str, decisions, afterwards=None) -> dict:
         for k, v in store.write([node], edges, written_by=by).items():
             written[k] += v
         ids.append(node["id"])
-    return {"decisions": len(ids), "invalid": invalid, "written": written, "ids": ids}
+    res = {"decisions": len(ids), "invalid": invalid, "written": written, "ids": ids}
+    if afterwards is not None:
+        res["afterwards_loaded"], res["afterwards_held"] = _load_afterwards(store, run, afterwards, written, by)
+    return res
 
 
 def main(argv=None) -> int:
@@ -112,7 +176,10 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     store = GraphStore(a.data, graph_dir=a.graph_dir)
     res = load(store, a.run, a.decisions, a.afterwards)
-    print(json.dumps({k: v for k, v in res.items() if k != "ids"}, indent=1, sort_keys=True))
+    for h in res.get("afterwards_held", []):
+        print(f"HELD afterwards line {h['line_number']} (sequence {h['sequence']}): {h['reason']}")
+    print(json.dumps({k: v for k, v in res.items() if k not in ("ids", "afterwards_held")} |
+                     {"afterwards_held": len(res.get("afterwards_held", []))}, indent=1, sort_keys=True))
     return 0
 
 

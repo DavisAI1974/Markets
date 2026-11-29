@@ -209,3 +209,66 @@ def test_a_take_bears_on_the_programs_no_ground_claim_when_one_is_registered(wor
     take = store.node(f"decision:{R0}:{world['rows'][0]['sequence']}")
     assert take["attrs"]["bears_on"] == ["claim:reg-noground-case"]
     assert [e["dst"] for e in store.edges("DERIVED_FROM") if e["src"] == take["id"]] == ["claim:reg-noground-case"]
+
+
+# ---- [4]: an Afterwards node goes through the one rule: only for a decision whose claims have a release on record --------
+REVIEWER = "run:0307"          # the real reviewer run that made the ten real challenges of decider_v1 (on the graph at GRAPH_COMMIT)
+
+
+def _release(world, store, tmp_path, claim, spec=None, name="out"):
+    from tools.kgraph import outcome
+    spec = spec or f"markets-data:paper-trading/{R0}/events.jsonl@origin/paper-runs/{R0}"
+    return outcome.release(store, claim, REVIEWER, [spec], tmp_path / name)
+
+
+def _afterwards(store):
+    return {n["attrs"]["sequence"]: n for n in store.nodes("Afterwards")}
+
+
+def test_with_no_release_on_record_the_decisions_are_loaded_and_every_afterwards_line_is_held_and_named(world, store):
+    from tools.kgraph import ingest_decisions as ing
+    res = ing.load(store, R0, world["decisions"], world["after"])
+    assert len(store.nodes("Decision")) == len(world["rows"]) and not store.nodes("Afterwards")
+    after = [json.loads(t) for t in world["after"].read_text(encoding="utf8").splitlines()][1:]
+    held = {h["sequence"]: h["reason"] for h in res["afterwards_held"]}
+    assert sorted(held) == sorted(l["sequence"] for l in after)            # every line is accounted for, none dropped
+    assert "outcome release" in held[1671] and "6d8dc1215509" in held[1671]
+    assert "bears on no registered claim" in held[world["rows"][0]["sequence"]]
+    assert "no decision" in held[after[-1]["sequence"]]                    # a line of a sequence that has no decision loaded
+    assert res["afterwards_loaded"] == 0
+
+
+def test_afterwards_is_loaded_when_every_claim_the_decision_bears_on_has_a_release_naming_the_run_and_added_by_a_later_load(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing
+    first = ing.load(store, R0, world["decisions"], world["after"])
+    ties = sorted(store.node(f"decision:{R0}:1671")["attrs"]["bears_on"])
+    _release(world, store, tmp_path, ties[0])
+    mid = ing.load(store, R0, world["decisions"], world["after"])
+    why = [h for h in mid["afterwards_held"] if h["sequence"] == 1671][0]["reason"]
+    assert mid["afterwards_loaded"] == 0 and ties[1] in why and ties[0] not in why
+    assert not store.nodes("Afterwards")                                   # one of the two claims is released: still held
+    _release(world, store, tmp_path, ties[1], name="out2")
+    before = {n["id"]: n["rev"] for n in store.nodes("Decision")}
+    last = ing.load(store, R0, world["decisions"], world["after"])
+    nodes = _afterwards(store)
+    assert list(nodes) == [1671] and last["afterwards_loaded"] == 1
+    n = nodes[1671]
+    after = {l["sequence"]: l for l in (json.loads(t) for t in world["after"].read_text(encoding="utf8").splitlines()[1:])}
+    assert n["id"] == f"afterwards:{R0}:1671" and n["attrs"]["line"] == after[1671] and n["attrs"]["known_only_afterwards"] is True
+    assert [(e["src"], e["dst"]) for e in store.edges("DERIVED_FROM") if e["src"] == n["id"]] == [(n["id"], f"decision:{R0}:1671")]
+    assert {n["id"]: n["rev"] for n in store.nodes("Decision")} == before   # the decisions were not rewritten
+    assert last["written"]["new"] >= 2 and first["afterwards_loaded"] == 0
+
+
+def test_a_release_of_other_records_or_of_another_revision_does_not_release_the_afterwards(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing
+    import subprocess as sp
+    ing.load(store, R0, world["decisions"])
+    ties = store.node(f"decision:{R0}:1671")["attrs"]["bears_on"]
+    from .realrecords import PAPER
+    c = sp.run(["git", "-C", str(world["root"]), "log", "-1", "--format=%H", "--", f"{PAPER}/agent-runs.jsonl"], capture_output=True, text=True).stdout.strip()
+    for i, t in enumerate(ties):                       # each claim is handed a record that is not of this run
+        _release(world, store, tmp_path, t, f"markets-data:{PAPER}/agent-runs.jsonl@{c}", f"o{i}")
+    res = ing.load(store, R0, world["decisions"], world["after"])
+    assert not store.nodes("Afterwards") and res["afterwards_loaded"] == 0
+    assert all("names no record of the run" in h["reason"] for h in res["afterwards_held"] if h["sequence"] == 1671)
