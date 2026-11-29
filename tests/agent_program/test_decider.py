@@ -874,8 +874,8 @@ def test_the_door_refuses_a_question_whose_planes_since_file_breaks_its_own_chec
     # (a real row, one number changed); nothing else
     real = sp.plane_since
 
-    def since(src, day, prev, moment, ps):
-        res = real(src, day, prev, moment, ps)
+    def since(src, day, prev, moment, ps, **kw):
+        res = real(src, day, prev, moment, ps, **kw)
         k = next(k for k, v in res.items() if v)
         res[k][0] = dict(res[k][0], known_at_ns=moment + 1)
         return res
@@ -1007,3 +1007,34 @@ def test_a_program_is_handed_each_plane_by_count_and_head_never_its_rows_or_path
     text = json.dumps(handed)
     paths = [x for v in pk["plane_source"]["layers"].values() for x in v["paths"]]
     assert paths and not any(x in text for x in paths) and "root-rows" not in text and pk["plane_source"]["commit"] not in text
+
+
+# ---- B2: the signal's own tick (ticket 38): the time first, the tape position to break a tie ------------------------------
+
+def test_a_tick_of_the_signals_own_nanosecond_is_placed_only_at_or_before_the_signals_tape_position(world, planes):
+    """Real stored rows of the trade day 2023-10-02: the first two ticks that share one received nanosecond (found in the
+    rows plane's own received_time_ns). With the first tick's own place as the signal's tick, the first is placed and the
+    second, of the same nanosecond and a later position, is not; with the second's place as the signal's, both are. And the
+    three real opening signals carry their own place on the tape in the packet, which places the row at that very place."""
+    import numpy as np
+    commit, groups, _ = sp.plane_catalog(planes, "2023-10-02")
+    lay = sp.plane_layer(planes, commit, "rows", groups["rows"])
+    i = int(np.nonzero(np.diff(lay.known) == 0)[0][0])
+    t, p0, p1 = int(lay.known[i]), int(lay.pos[i]), int(lay.pos[i + 1])
+    assert int(lay.known[i + 1]) == t and p1 > p0
+    print(f"\nthe ticks at row {i} and {i + 1} of the rows plane share the nanosecond {t}; their positions are {p0} and {p1}")
+    m = lay.placed_mask(t, p0)
+    assert bool(m[i]) and not bool(m[i + 1])
+    m = lay.placed_mask(t, p1)
+    assert bool(m[i]) and bool(m[i + 1])
+    assert bool(lay.placed_mask(t)[i + 1])            # by the nanosecond alone (no position given) the later tick of that nanosecond is placed: why the position is carried
+    assert not lay.placed_mask(t - 1, p1)[i]
+    for s in world["picks"]:
+        q = _stand_in_question(world, s)
+        pk = _build_p(world, planes, q)
+        sig = next(r for r in world["rows"] if r["sequence"] == s)
+        assert pk["moment_position"] == sig["position"] and pk["moment_ns"] == sig["received"]
+        assert int(lay.known[sig["position"]]) == sig["received"] and int(lay.pos[sig["position"]]) == sig["position"]
+        m = lay.placed_mask(sig["received"], sig["position"])
+        assert bool(m[sig["position"]]) and not bool(m[sig["position"] + 1:].any())
+        assert pk["plane_ids"]["rows"]["count"] == int(m.sum())

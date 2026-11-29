@@ -588,14 +588,26 @@ class PlaneLayer:
                 a = np.where(valid, a, -1)
                 known = a if known is None else np.maximum(known, a)
         self.known = known                              # int64 nanoseconds; -1 where no instant is held
+        self.pos = None                                 # the tape position of each row, where the layer carries one
+        if "position_on_tape" in names and str(self.table.column("position_on_tape").type) == "int64":
+            self.pos = self.table.column("position_on_tape").fill_null(-1).to_numpy()
         self.has_time = known is not None
         self.out_columns = [c for c in names if any(x in c for x in PLANE_COLUMNS_OUT)]
         self.columns = [c for c in names if c not in self.out_columns]
         self.no_time_rows = int((self.known < 0).sum()) if self.has_time else self.n
         self.has_time = self.has_time and self.no_time_rows == 0     # a layer is placed only when EVERY row has a time
 
-    def placed_mask(self, moment):
-        return (self.known >= 0) & (self.known <= int(moment))
+    def placed_mask(self, moment, position=None):
+        """The rows at or before the signal's own tick: the time first, the tape position breaking a tie (the rule the stored
+        reads use, root/research_threads.py:157-169). `position` is the signal's own place on the tape; with it a row of the
+        signal's own nanosecond is placed only when its position is at or before it, and a row that has no position is
+        placed only when strictly earlier. Without it (position None) the time alone: at or before the moment."""
+        t, m = self.known, int(moment)
+        if position is None:
+            return (t >= 0) & (t <= m)
+        if self.pos is None:
+            return (t >= 0) & (t < m)
+        return (t >= 0) & ((t < m) | ((t == m) & (self.pos >= 0) & (self.pos <= int(position))))
 
     def row(self, i):
         import math
@@ -657,7 +669,7 @@ def plane_layer(src, commit, key, paths):
     return _PLANES[ck]
 
 
-def plane_state(src: PlaneSource, day: str, moment: int):
+def plane_state(src: PlaneSource, day: str, moment: int, position: int | None = None):
     """What the planes hold for one moment: {"commit", "layers": {key: info}, "not_placed": [(key, rows, reason)],
     "receipts": n}. Each placed layer's info: count (rows placed), prefix (the placed rows are
     rows 0..count-1), rows (the placed row numbers when they are not a prefix), newest (the row of latest known-at),
@@ -685,7 +697,7 @@ def plane_state(src: PlaneSource, day: str, moment: int):
             not_placed.append((key, lay.n, f"{what}: the rows carry no time of their own, so none can be placed and no "
                                            "time is guessed; kept whole in the afterwards file's references"))
             continue
-        mask = lay.placed_mask(moment)
+        mask = lay.placed_mask(moment, position)
         count = int(mask.sum())
         head = int(np.argmin(mask)) if count < lay.n else lay.n
         prefix = not mask[head:].any()
@@ -767,7 +779,7 @@ def plane_id_ok(planes, id_):
     return n < info["count"] if info.get("prefix") else n in set(info.get("rows") or ())
 
 
-def plane_since(src, day, prev_moment, moment, ps, only=None):
+def plane_since(src, day, prev_moment, moment, ps, only=None, position=None, prev_position=None):
     """{layer key: [{"id", "known_at_ns", "row"}]}: the placed rows made known after `prev_moment` and at or before
     `moment` (all of them when prev_moment is None). The one function that writes plane rows to a question's folder."""
     import numpy as np
@@ -776,16 +788,16 @@ def plane_since(src, day, prev_moment, moment, ps, only=None):
         if only and key not in only:
             continue
         lay = plane_layer(src, ps["commit"], key, info["paths"])
-        mask = lay.placed_mask(moment)
+        mask = lay.placed_mask(moment, position)
         if prev_moment is not None:
-            mask &= lay.known > prev_moment
+            mask &= ~lay.placed_mask(prev_moment, prev_position) if prev_position is not None else lay.known > prev_moment
         idx = np.nonzero(mask)[0]
         idx = idx[np.lexsort((idx, lay.known[idx]))]
         out[key] = [{"id": plane_id(key, int(i)), "known_at_ns": int(lay.known[i]), "row": lay.row(int(i))} for i in idx]
     return out
 
 
-def plane_afterwards(src, day, moment, ps):
+def plane_afterwards(src, day, moment, ps, position=None):
     """For the afterwards file: per layer the rows later than the moment (or not yet known whole), by reference to the
     stored file (commit, paths, sha256) and by row number, each id `afterwards:plane:<layer>:<n>`; per-tick files and
     the layers named out by rule are listed whole by reference. No decider reads this."""
@@ -793,7 +805,7 @@ def plane_afterwards(src, day, moment, ps):
     out = {}
     for key, info in ps["layers"].items():
         lay = plane_layer(src, ps["commit"], key, info["paths"])
-        mask = lay.placed_mask(moment)
+        mask = lay.placed_mask(moment, position)
         after = np.nonzero(~mask)[0]
         rng = bool(len(after)) and _is_range(after)
         out[key] = {"id_prefix": f"afterwards:plane:{key}:", "rows_after": int(len(after)),
@@ -905,6 +917,7 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
     if sig is None or sig["kind"] != "signal" or sig.get("action") != "open":
         raise ValueError(f"journal sequence {sequence} is not an opening signal")
     moment, run, rule = sig["received"], sig["run"], sig["rule"]
+    moment_position = sig.get("position") if isinstance(sig.get("position"), int) else None   # the signal's own place on the tape
     day = trade_day_of(moment)
     first_recorded = min((r["recorded_ns"] for r in prior + [sig] if r.get("recorded_ns") is not None), default=None)
 
@@ -951,7 +964,7 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
             for name, value in state_layer_list(st):
                 slayers.append({"name": f"state.{name}", "key": name, "value": value,
                                 "count": sum(1 for _ in _leaves(value))})
-        ps = plane_state(planes, day, moment) if use_planes else None
+        ps = plane_state(planes, day, moment, moment_position) if use_planes else None
         if use_planes and ps is None:
             use_planes = False
             raise ValueError(f"the planes source holds no record branch root-rows-{day.replace('-', '')}")
@@ -1188,7 +1201,7 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
         order = {L["name"]: i for i, L in enumerate(slayers)}
         lines["state_layers"].sort(key=lambda l: order[l["layer"]])
     pk = {"path": PATH_NAME, "run": run, "sequence": sequence, "rule": rule, "trade_day": day,
-          "moment_ns": moment, "budget_tokens": budget, "head": head, "lines": [l for s in sections for l in lines[s]],
+          "moment_ns": moment, "moment_position": moment_position, "budget_tokens": budget, "head": head, "lines": [l for s in sections for l in lines[s]],
           "foot": foot(cut), "cut": cut,
           "lines_in": {s: len(lines[s]) for s in sections}}
     if question is not None:
@@ -1251,12 +1264,12 @@ def plane_leak(pk, src) -> list[str]:
         lay = plane_layer(src, source["commit"], key, source["layers"][key]["paths"])
         if lay.sha256 != source["layers"][key]["sha256"]:
             out.append(f"{key}: the stored file is not the one the packet was built on")
-        real = int(((lay.known >= 0) & (lay.known <= moment)).sum())
+        real = int(lay.placed_mask(moment, pk.get("moment_position")).sum())
         if real != info["count"]:
             out.append(f"{key}: the packet counts {info['count']} placed rows, the stored file has {real} at or before {moment}")
         if n is None:
             continue
-        if not (0 <= n < lay.n) or not (0 <= lay.known[n] <= moment):
+        if not (0 <= n < lay.n) or not bool(lay.placed_mask(moment, pk.get("moment_position"))[n]):
             out.append(f"{ln['source']}: row {n} of {key} is known at {lay.known[n] if 0 <= n < lay.n else None}, after the "
                        f"moment {moment}")
             continue
@@ -1282,7 +1295,8 @@ def plane_since_check(doc, moment, src=None, source=None) -> list[str]:
             who = r.get("id")
             if r.get("known_at_ns") is None or r["known_at_ns"] > moment:
                 out.append(f"{who}: known at {r.get('known_at_ns')}, after the moment {moment}")
-            if prev is not None and r.get("known_at_ns") is not None and r["known_at_ns"] <= prev:
+            if prev is not None and r.get("known_at_ns") is not None and (
+                    r["known_at_ns"] < prev or (r["known_at_ns"] == prev and doc.get("since_position") is None)):
                 out.append(f"{who}: known at {r['known_at_ns']}, not after the previous question's moment {prev}")
             late = [c for c, v in (r.get("row") or {}).items()
                     if isinstance(v, (int, float)) and EPOCH_LO <= v < EPOCH_HI and v > moment]
@@ -1293,8 +1307,14 @@ def plane_since_check(doc, moment, src=None, source=None) -> list[str]:
                 out.append(f"{who}: not an id of layer {key}")
             elif src is not None and source is not None and key in source["layers"]:
                 lay = plane_layer(src, source["commit"], key, source["layers"][key]["paths"])
-                if lay.row(int(m.group(2))) != r["row"] or int(lay.known[int(m.group(2))]) != r["known_at_ns"]:
+                n = int(m.group(2))
+                if lay.row(n) != r["row"] or int(lay.known[n]) != r["known_at_ns"]:
                     out.append(f"{who}: not the stored row")
+                if not bool(lay.placed_mask(moment, doc.get("moment_position"))[n]):
+                    out.append(f"{who}: not at or before the signal's own tick (time {moment}, position {doc.get('moment_position')})")
+                if prev is not None and doc.get("since_position") is not None and bool(
+                        lay.placed_mask(prev, doc["since_position"])[n]):
+                    out.append(f"{who}: at or before the previous question's own tick (time {prev}, position {doc['since_position']})")
     return out
 
 
