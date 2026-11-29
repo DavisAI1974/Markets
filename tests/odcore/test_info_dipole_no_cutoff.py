@@ -10,8 +10,7 @@ from odcore import info_dipole
 
 
 def test_module_holds_no_strong_divergence_constant():
-    assert not hasattr(info_dipole, "DIVERGE_STRONG")
-    assert "DIVERGE_STRONG" not in inspect.getsource(info_dipole)
+    assert [n for n in dir(info_dipole) if "strong" in n.lower()] == []
 
 
 def test_divergence_makes_and_returns_no_strong_divergence_key():
