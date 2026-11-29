@@ -57,12 +57,12 @@ def _plain(world, rule, side):
     pytest.skip(f"no real open signal of {rule} {side} that is not already skipped")
 
 
-def _state(m, now, before, bid_size, ask_size, width=20):
+def _state(m, now, before, bid_size, ask_size, width=20, dip=None, dip_width=60):
     flow = {"width": width * 10**9, "trades": [], "size": [0, 0], "value": now}
-    return {"inputs": {"strategy_inputs": {"dipole": {"width": 60 * 10**9, "trades": [], "size": [0, 0], "value": None},
+    return {"inputs": {"strategy_inputs": {"dipole": {"width": dip_width * 10**9, "trades": [], "size": [0, 0], "value": dip},
                                            "exhaustion": flow},
                        "tick": {"received": m, "bid": 10, "ask": 11, "trade": True, "price": 10, "aggressor": "B",
-                                "dipole": None, "exhaustion": now, "dipole_before": None, "exhaustion_before": before,
+                                "dipole": dip, "exhaustion": now, "dipole_before": None, "exhaustion_before": before,
                                 "exhaustion_prior_read": None, "settlement": False, "quote_facts": [], "leg": None},
                        "previous_trade_tick": {}},
             "book": {"bid": [dict(price=10, size=bid_size, orders=1, queue=[])] if bid_size is not None else [],
@@ -70,16 +70,16 @@ def _state(m, now, before, bid_size, ask_size, width=20):
             "left_out": [], "known_at_tape_ns": m}
 
 
-def case(world, rule, side, now=None, before=None, bid_size=5, ask_size=5, width=20, nth=0):
+def case(world, rule, side, now=None, before=None, bid_size=5, ask_size=5, width=20, dip=None, dip_width=60):
     # change: the real signal row's question gets `state` (a stand-in: exhaustion value `now`, its value just before `before`, first-level
-    # sizes `bid_size` and `ask_size`, the line's width `width`) and `lines` (the same exhaustion value); every one of these values is
+    # sizes `bid_size` and `ask_size`, the line's width `width`, the 60-second line's value `dip` and width `dip_width`) and `lines` (the same two values); every one of these values is
     # named by the case and is not market data. Nothing else of the question or the journal is changed.
     s, sig = _plain(world, rule, side)
     m = sig["received"]
     q = dict(sequence=s, rule=rule, side=side, trade_id=sig["trade_id"], tape_received_ns=m, exchange_ns=m - 5,
              journal=str(world["journal"]),
-             lines={"dipole": {"value": None, "width_s": 60}, "exhaustion": {"value": now, "width_s": width}},
-             state=_state(m, now, before, bid_size, ask_size, width))
+             lines={"dipole": {"value": dip, "width_s": dip_width}, "exhaustion": {"value": now, "width_s": width}},
+             state=_state(m, now, before, bid_size, ask_size, width, dip, dip_width))
     pk = sp.build(world["rows"], s, 6000, store=world["store"], platform_dir=PLATFORM, question=q)
     assert sp.leakage_check(pk, store=world["store"], journal_rows=world["rows"]) == []
     return pk
@@ -148,6 +148,27 @@ def test_the_leader_weakening_is_a_move_toward_balance_on_the_trades_own_side_no
     assert crossed["why"].startswith("[divergence-at-tick]")
 
 
+def test_the_dipole_line_against_the_trade_is_a_sign_of_the_60_second_line(world):
+    for rule, side, against, with_it in (("CL03", "buy", -0.1, 0.1), ("CL03", "sell", 0.1, -0.1), ("CL16", "buy", -0.9, 0.9),
+                                         ("CL01", "sell", 0.4, -0.4)):
+        pk = case(world, rule, side, dip=against)
+        a = decide(pk)
+        _valid(a, pk)
+        assert a["action"] == "skip" and a["why"].startswith("[dipole-against]") and "state:dipole" in a["rests_on"]
+        assert decide(case(world, rule, side, dip=with_it))["action"] == "take"
+    assert decide(case(world, "CL03", "buy", dip=-1e-9))["why"].startswith("[dipole-against]")      # no threshold
+    assert decide(case(world, "CL03", "buy", dip=0.0))["action"] == "take"
+    assert decide(case(world, "CL03", "buy", dip=None))["action"] == "take"
+    assert decide(case(world, "CL03", "buy", dip=-0.5, dip_width=20))["action"] == "take"          # not the 60-second line
+
+
+def test_the_dipole_condition_is_for_the_with_the_move_rules_and_the_20_second_divergence_comes_first(world):
+    for rule, side in (("CL10", "buy"), ("CL04", "buy"), ("CL05", "sell"), ("CL17", "buy")):
+        assert not decide(case(world, rule, side, dip=-0.5 if side == "buy" else 0.5))["why"].startswith("[dipole-against]")
+    both = decide(case(world, "CL03", "buy", now=-0.2, dip=-0.5))
+    assert both["why"].startswith("[divergence-at-tick]")
+
+
 def test_the_book_leaning_against_the_trade_is_a_sign_of_the_first_levels(world):
     for rule, side, bid, ask in (("CL03", "buy", 5, 7), ("CL03", "sell", 7, 5), ("CL15", "sell", 2, 1)):
         pk = case(world, rule, side, bid_size=bid, ask_size=ask)
@@ -179,8 +200,9 @@ def test_the_answer_with_nothing_to_go_on_is_one_named_constant(world, monkeypat
 
 
 def test_a_take_names_every_line_it_read(world):
-    a = decide(case(world, "CL03", "buy", now=0.4, before=0.4, bid_size=7, ask_size=5))
-    assert a["action"] == "take" and {"state:exhaustion", "state:before", "state:book:bid:1", "state:book:ask:1"} <= set(a["rests_on"])
+    a = decide(case(world, "CL03", "buy", now=0.4, before=0.4, bid_size=7, ask_size=5, dip=0.3))
+    assert a["action"] == "take" and {"state:exhaustion", "state:before", "state:dipole", "state:book:bid:1",
+                                                      "state:book:ask:1"} <= set(a["rests_on"])
 
 
 def test_pure_and_never_raises(world):

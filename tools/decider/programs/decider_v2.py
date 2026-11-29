@@ -2,7 +2,7 @@
 
 Pure: standard library only, no file, no clock, no store (a program is run in a fresh interpreter with no Markets
 code on its path, so the first decider's three conditions that need no state are carried here, read the same way).
-It never raises. Every skip names its ground, one of six conditions below, each with what it rests on written
+It never raises. Every skip names its ground, one of seven conditions below, each with what it rests on written
 directly above it. The hold and the exit are not decided here. Nothing here was scored, nothing was tried.
 
 NO CRYPTO NUMBER IS A THRESHOLD HERE (Greg, 2026-11-23, Markets CLAUDE.md: "The crypto work gives the FORMULAS and
@@ -27,6 +27,7 @@ SKIP_WHY_NO_GROUND = "no ground in the packet to take; the rule's own signal is 
 # what the first decider's challenge raised. CL05, CL07, CL08 read the lines themselves and are left out as in v1.
 WITH_THE_MOVE = ("CL01", "CL03", "CL06", "CL13", "CL15", "CL16")
 
+DIPOLE_WIDTH_S = "60"              # the identity of the dipole line (Markets CLAUDE.md: the DIPOLE line is the last 60 seconds)
 EXHAUSTION_WIDTH_S = "20"          # the identity of the line (Markets CLAUDE.md: the EXHAUSTION line is the last 20 seconds)
 
 _FIELD = re.compile(r"(?:^|; )(\w+)=")
@@ -172,6 +173,19 @@ def _decide(packet):
                          f"that line moved toward balance from {before} to {now} since its earlier read.",
                          [sig_id, now_id, before_id])
 
+    # CONDITION 7 (new), THE 60-SECOND DIPOLE LINE STANDS AGAINST THE TRADE, by sign. Rests on CL11's text: "runs with the
+    # dipole against them took a second step somewhat less often" (its figure of cells is not carried), and on CX01 and
+    # CX02, whose entries need the dipole line on the trade's own side ("Both stay positive", "Both stay negative").
+    # A buy with the 60-second line below zero, a sell with it above zero. INFERENCES: that the sentence about a run's
+    # first step carries to the entry of these six rules, and that the line at the tick is the dipole line those texts
+    # name. CL10, which enters by design while the dipole is on the other side, is not in the list.
+    dip, dip_id = _dipole_now(packet, by_id)
+    if dip_id:
+        read.append(dip_id)
+    if eligible and dip is not None and dip * sgn < 0:
+        return _skip(f"[dipole-against] {rule} goes {side} with the move while the 60-second dipole line at this tick "
+                     f"({dip}) stands on the other side.", [sig_id, dip_id])
+
     # CONDITION 6 (new), THE BOOK LEANS AGAINST THE TRADE, by sign. Rests on Markets CLAUDE.md "The merged signal
     # architecture": "book imbalance + flow + exhaustion = direction + magnitude". The first level of each side is
     # read: a BUY with more size resting at the offer than at the bid, a SELL with more at the bid than at the offer.
@@ -203,6 +217,18 @@ def _exhaustion_now(packet, by_id):
     if isinstance(fl, dict) and str(fl.get("width_s")) == EXHAUSTION_WIDTH_S and isinstance(fl.get("value"), (int, float)) \
             and not isinstance(fl.get("value"), bool) and math.isfinite(fl["value"]):
         return float(fl["value"]), "state:exhaustion"
+    return None, None
+
+
+def _dipole_now(packet, by_id):
+    ln = by_id.get("state:dipole")
+    if ln is not None:
+        g = _fields(ln["text"])
+        return (_num(g.get("value")) if g.get("width_s") == DIPOLE_WIDTH_S else None), "state:dipole"
+    fl = (packet.get("flow_lines") or {}).get("dipole")
+    if isinstance(fl, dict) and str(fl.get("width_s")) == DIPOLE_WIDTH_S and isinstance(fl.get("value"), (int, float)) \
+            and not isinstance(fl.get("value"), bool) and math.isfinite(fl["value"]):
+        return float(fl["value"]), "state:dipole"
     return None, None
 
 
