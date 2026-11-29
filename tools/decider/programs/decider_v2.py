@@ -162,9 +162,13 @@ def _decide(packet):
                 "the state's time " + ", ".join(f"{t} ({i or 'the packet state'})" for i, t in wrong) + f" is not the signal's tick {tick}")
         return _cannot_read(what, [sig_id] + [i for i, _ in wrong if i])
 
+    # A signal that names no buy or sell side cannot be read against a line's sign: the cannot-read skip, not a take.
+    if side not in ("buy", "sell"):
+        return _cannot_read(f"the signal line holds no buy or sell side (side={side})", [sig_id])
+
     read = [sig_id]
-    sgn = 1 if side == "buy" else -1 if side == "sell" else None
-    eligible = rule in WITH_THE_MOVE and sgn is not None
+    sgn = 1 if side == "buy" else -1
+    eligible = rule in WITH_THE_MOVE
 
     # The 20-second line at this tick: from its line, else from the packet's structure.
     now, now_id = _exhaustion_now(packet, by_id)

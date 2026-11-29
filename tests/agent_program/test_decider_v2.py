@@ -260,6 +260,21 @@ def test_a_state_whose_time_is_not_the_signals_tick_is_not_read_the_cannot_read_
     assert decide(pk)["why"].startswith(decider_v2.SKIP_WHY_CANNOT_READ)
 
 
+def test_a_signal_with_no_buy_or_sell_side_cannot_be_read_the_cannot_read_skip(world):
+    base = case(world, "CL03", "buy")
+    assert decide(base)["action"] == "take"
+    # change: the real signal line's text loses its `side=buy` field (once cut out whole, once set to `side=empty`, once to a word
+    # that is neither buy nor sell); nothing else of the packet is changed.
+    for repl in ("", "side=empty; ", "side=hold; "):
+        pk = copy.deepcopy(base)
+        sig = next(l for l in pk["lines"] if l.get("section") == "signal")
+        assert "side=buy; " in sig["text"]
+        sig["text"] = sig["text"].replace("side=buy; ", repl)
+        a = decide(pk)
+        _valid(a, pk)
+        assert a["action"] == "skip" and a["why"].startswith(decider_v2.SKIP_WHY_CANNOT_READ) and "side" in a["why"], a
+
+
 def test_pure_and_never_raises(world):
     pk = case(world, "CL03", "buy", now=-0.2)
     before = json.dumps(pk, sort_keys=True)
