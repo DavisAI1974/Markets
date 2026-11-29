@@ -146,6 +146,22 @@ def _decide(packet):
         return _cannot_read("the packet holds no state at the signal's tick",
                             [sig_id] + [l["source"] for l in lines if l.get("section") == "rule"][:1])
 
+    # THE STATE'S OWN TIME IS THE SIGNAL'S TICK. A state line carries its time as `known_at_ns` (the state's own
+    # `known_at_tape_ns`, tools/kgraph/signal_packet.py `state_lines`), and the packet's `state` carries it as `known_at_tape_ns`;
+    # the signal line carries its tick as `known_at_ns`. A state whose time is not that tick is not the state at the tick: the
+    # rule is that a decider skips when the packet does not hold what it needs to read AT THE SIGNAL'S TICK.
+    tick = sig.get("known_at_ns")
+    state_ids = [i for i in by_id if i.startswith("state:")]
+    times = [(i, by_id[i].get("known_at_ns")) for i in state_ids]
+    if isinstance(packet.get("state"), dict):
+        times.append((None, packet["state"].get("known_at_tape_ns")))
+    wrong = [(i, t) for i, t in times if type(t) is not int or t != tick]
+    if type(tick) is not int or not times or wrong:
+        what = ("the signal line holds no tick" if type(tick) is not int else
+                "the state holds no time" if not times else
+                "the state's time " + ", ".join(f"{t} ({i or 'the packet state'})" for i, t in wrong) + f" is not the signal's tick {tick}")
+        return _cannot_read(what, [sig_id] + [i for i, _ in wrong if i])
+
     read = [sig_id]
     sgn = 1 if side == "buy" else -1 if side == "sell" else None
     eligible = rule in WITH_THE_MOVE and sgn is not None
