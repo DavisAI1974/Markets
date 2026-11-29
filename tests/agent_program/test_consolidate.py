@@ -10,6 +10,7 @@ the file."""
 import json
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -31,11 +32,26 @@ APPLIER = "run:0096"                # a real AgentRun of the graph
 HAND_PAIRS = "graph/reads/run-0096-consolidate-pairs.json"
 
 
+GRAPH_COMMIT = "469919a3"   # markets-data: the last commit BEFORE the real consolidation was applied (05f329a9) and its runs loaded (5cecf2d3): every read is "not yet" and the 32 links of the hand pass are the only SUPERSEDES
+
+
+def graph_at(root, tmp_path):
+    """The graph folder as it stood at GRAPH_COMMIT, read from git (never from the working copy), into a scratch folder."""
+    tar = subprocess.run(["git", "-C", str(root), "archive", GRAPH_COMMIT, "graph"], capture_output=True)
+    if tar.returncode:
+        pytest.skip(f"commit {GRAPH_COMMIT} is not in the markets-data checkout {root}")
+    out = tmp_path / "at"
+    out.mkdir()
+    subprocess.run(["tar", "-x", "-C", str(out)], input=tar.stdout, check=True)
+    return out / "graph"
+
+
 @pytest.fixture()
 def scratch(tmp_path):
     root = data_root()
+    src = graph_at(root, tmp_path)
     g = tmp_path / "graph"
-    shutil.copytree(root / "graph", g, ignore=shutil.ignore_patterns("reads", "reviews", "merges", "evaluations", "MANIFEST.json"))
+    shutil.copytree(src, g, ignore=shutil.ignore_patterns("reads", "reviews", "merges", "evaluations", "MANIFEST.json"))
     return root, g
 
 
@@ -316,7 +332,10 @@ NOT_REACHED = [      # (later, earlier) of SUPERSEDES.jsonl: each shares no name
 
 def test_the_narrowed_rule_reaches_the_hand_found_links_it_is_said_to_reach_and_its_foot_adds_up_to_the_present_rule(scratch, capsys, tmp_path):
     root, g = scratch
-    links = [json.loads(ln) for ln in (root / "graph/edges/SUPERSEDES.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    at = subprocess.run(["git", "-C", str(root), "show", f"{GRAPH_COMMIT}:graph/edges/SUPERSEDES.jsonl"], capture_output=True, text=True)
+    if at.returncode:
+        pytest.skip(f"commit {GRAPH_COMMIT} is not in the markets-data checkout {root}")
+    links = [json.loads(ln) for ln in at.stdout.splitlines() if ln.strip()]
     if len(links) != 32:
         pytest.skip("the hand pass of run 96 is not the 32 links of SUPERSEDES.jsonl in this markets-data checkout")
     for e in links:
@@ -462,3 +481,23 @@ def test_a_same_date_pair_with_an_unreadable_commit_time_is_refused_naming_the_r
     left_out = {k: v for k, v in dirs.items() if k != "paper-trading-platform"}
     with pytest.raises(schema.Refused, match="paper-trading-platform"):
         resolve.supersede(GraphStore(root, graph_dir=g), "claim:2689fd7e52d1", "claim:61549a6d6869", "run 96's pair, platform folder left out", "code:test", left_out)
+
+
+# ---- the real graph as it stands in the working copy: a count, from the graph itself ----
+
+def test_the_real_graph_counts_add_up_and_every_consolidation_task_names_its_read_and_its_counts(capsys):
+    root = data_root()
+    if not (root / "graph").is_dir():
+        pytest.skip(f"no graph/ in the markets-data checkout {root}")
+    store = GraphStore(root)
+    lines, c = consolidate.status(store)
+    n = len(store.nodes("Claim"))
+    last = lines[-1]
+    kv = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", last)}
+    assert last.startswith("COUNTS ") and kv["through_the_step"] + kv["not_yet"] == kv["claims"] == n == c["claims"]
+    reads = {r for r in consolidate.reads_of(store) if r}
+    for t in (x for x in store.nodes("Task") if x["id"].startswith(consolidate.TASK_PREFIX)):
+        a = t["attrs"]
+        assert a["read"] in reads or a["read"] is None
+        assert a["claims"] == len(a["claim_ids"]) and a["candidate_pairs"] >= 0
+        assert a["pairs_applied"] >= 0 and a["pairs_refused"] >= 0 and a["read"] in a["text"]
