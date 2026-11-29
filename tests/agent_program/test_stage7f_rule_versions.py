@@ -8,11 +8,16 @@ import subprocess
 import pytest
 
 from tools.exp_dag import ExpDag
-from tools.kgraph import extract, grounding, ingest_agent_runs, ingest_paper, rule_versions
+from tools.kgraph import extract, grounding, ingest_agent_runs, ingest_paper, ingest_platform, rule_versions
 from tools.kgraph.store import GraphStore
 from tools.ratchet import program
 
 from .realrecords import data_root
+
+
+# the four runs of the own platform (as in test_stage7d_platform.py)
+PLATFORM_RUNS = ("036ed57524584afdaeb0bc60be6aaa71", "06ce6b90c0384057997e17a22d7a4624",
+                 "064df1c2b58f46999f0276304c10d49e", "058313bbf2304bb0bb14aaed3315ab0e")
 
 
 def _git(d, *a):
@@ -31,6 +36,11 @@ def made(tmp_path_factory):
     plat = dirs["paper-trading-platform"]
     ingest_agent_runs.paper_runs(dag, store, str(plat))
     ingest_paper.paper(store, str(plat))
+    for r in PLATFORM_RUNS:
+        try:
+            ingest_platform.load_run(store, dag, root, r)
+        except RuntimeError as e:
+            pytest.skip(f"paper-runs/{r} cannot be fetched: {e}")
     report = rule_versions.load(dag, store, plat)
     return store, dag, plat, report
 
@@ -79,6 +89,25 @@ def test_each_edit_of_the_own_platforms_rule_files_is_a_trial_after_the_old_chai
     assert [len(t["environment"]["rule_files_changed"]) for t in mine] == [30, 2]
 
 
+def test_each_graph_rule_version_of_the_own_platform_is_tied_to_its_record_node_or_named_in_a_task(made):
+    store, dag, plat, report = made
+    ents = [e for e in store.nodes("Entity") if e["attrs"].get("entity_kind") == "rule version"
+            and e["attrs"].get("platform") == "own paper platform"]
+    assert len(ents) == 30
+    trials = {t["change"]["commit"]: t for t in dag.log() if (t.get("key") or "").startswith("rule-version:")}
+    tied, untied = {}, []
+    for e in ents:
+        last = _git(plat, "log", "-1", "--format=%H", e["attrs"]["commit"], "--", f"{rule_versions.OWN_RULES_DIR}/{e['attrs']['rule']}.json")
+        (tied.setdefault(last, []) if last in report["own_rule_versions"] else untied).append(e["id"])
+    for c in report["own_rule_versions"]:
+        assert trials[c]["environment"]["graph_rule_versions"] == sorted(tied.get(c, []))
+    tasks = [t for t in store.nodes("Task") if t["id"].startswith("task:rule-version-not-tied:")]
+    assert sorted(t["attrs"]["rule_version"] for t in tasks) == sorted(untied)
+    fig = report["own_platform_rule_versions"]
+    assert fig == {"entities_of_the_own_platform": 30, "tied": sum(map(len, tied.values())), "named_in_a_task": len(untied)}
+    assert fig["tied"] + fig["named_in_a_task"] == fig["entities_of_the_own_platform"]
+
+
 def test_each_paper_run_is_tied_to_the_rule_version_it_ran_under(made):
     store, dag, plat, report = made
     runs = [t for t in dag.log() if (t.get("key") or "").startswith("paper-run:") and t["change"]]
@@ -103,9 +132,12 @@ def test_a_rule_version_rests_on_no_finding_yet_and_the_check_says_so(made):
     store, dag, plat, _ = made
     out = rule_versions.check(store, None, reviewer="code:test", run=None)
     rvs = [e for e in store.nodes("Entity") if e["attrs"].get("entity_kind") == "rule version"]
-    assert out["checked"] == len(rvs) == 30 and out["need_evidence"] == 30
+    # 60 = the figure the scratch graph holds, taken by: len([e for e in store.nodes("Entity") if
+    # e["attrs"].get("entity_kind") == "rule version"]) after ingest_paper (30, no `platform` attr) and the four
+    # ingest_platform.load_run runs (30 with platform == "own paper platform")
+    assert out["checked"] == len(rvs) == 60 and out["need_evidence"] == 60
     evals = store.nodes("Evaluation")
-    assert len(evals) == 30 and {e["dst"] for e in store.edges("EVALUATES")} == {r["id"] for r in rvs}
+    assert len(evals) == 60 and {e["dst"] for e in store.edges("EVALUATES")} == {r["id"] for r in rvs}
     one = evals[0]["attrs"]
     assert one["decision"] == "revise" and any("DERIVED_FROM" in x for x in one["required_evidence"])
     assert rule_versions.check(store, None, reviewer="code:test", run=None)["evaluations_written"] == 0   # one line a check
