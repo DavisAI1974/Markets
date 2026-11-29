@@ -106,6 +106,41 @@ def write_json(path: Path, obj):
     write_whole(path, json.dumps(obj, sort_keys=True, indent=2) + "\n")
 
 
+def read_planes_head(path: Path):
+    """The header of a planes_since.json: the whole file when it is small, else the text before its `"layers"` (the door writes the
+    header first), closed."""
+    try:
+        if path.stat().st_size < 2_000_000:
+            return read_json(path)
+        with open(path, encoding="utf8") as fh:
+            text = fh.read(200_000)
+        i = text.index('}}, "layers": {')          # the header's last key is `source`, a dict of one dict
+        return json.loads(text[:i + 2] + "}"), None
+    except (OSError, ValueError) as e:
+        return None, f"not readable: {type(e).__name__}"
+
+
+def planes_since_rows(path: Path):
+    """Yields (layer, row) for every row of a planes_since.json written by the door, one row in memory at a time (the file of a
+    first question is hundreds of megabytes). Reads only that file's own layout: `"layers": {"<key>": [row, row], ...}`."""
+    dec = json.JSONDecoder()
+    text = Path(path).read_text(encoding="utf8")
+    i = text.index('}}, "layers": {') + len('}}, "layers": {')
+    n = len(text)
+    while i < n and text[i] != "}":
+        while text[i] in ", ":
+            i += 1
+        key, i = dec.raw_decode(text, i)
+        i = text.index("[", i) + 1
+        while text[i] != "]":
+            if text[i] in ", ":
+                i += 1
+                continue
+            row, i = dec.raw_decode(text, i)
+            yield key, row
+        i += 1
+
+
 def read_json(path: Path):
     try:
         return json.loads(path.read_text(encoding="utf8")), None
@@ -284,18 +319,46 @@ class Server:
         write_whole(box / "brief.md", make_brief(q, pk, box))
 
     def earlier_planes_file(self, box, moment, day, commit):
-        """(path, its doc) of the planes_since.json of the latest earlier question of this mailbox of the same trade day
-        and the same source commit, or (None, None)."""
+        """(path, its header) of the planes_since.json of the latest earlier question of this mailbox of the same trade day
+        and the same source commit, or (None, None). Only the header is read (the rows of a large file are not)."""
         best = (None, None, -1)
         for p in question_folders(self.mailbox):
             f = p / "planes_since.json"
             if p == box or not f.exists():
                 continue
-            doc, bad = read_json(f)
+            doc, bad = read_planes_head(f)
             if not bad and isinstance(doc, dict) and isinstance(doc.get("moment_ns"), int) and best[2] < doc["moment_ns"] < moment \
                     and doc.get("trade_day") == day and (doc.get("source") or {}).get("commit") == commit:
                 best = (f, doc, doc["moment_ns"])
         return best[0], best[1]
+
+    def write_planes_since(self, box, pk, ps, prev, prev_file):
+        """planes_since.json, written a chunk of rows at a time (memory holds one chunk), every column of every row made known
+        since the previous question; each chunk is checked as it is written. Returns the breaches."""
+        earlier = [] if prev is None else list(prev.get("earlier_files") or []) + [os.path.relpath(prev_file, box)]
+        head = {"moment_ns": pk["moment_ns"], "moment_position": pk.get("moment_position"), "trade_day": pk["trade_day"],
+                "since_moment_ns": None if prev is None else prev["moment_ns"],
+                "since_position": None if prev is None else prev.get("moment_position"), "earlier_files": earlier,
+                "source": {"commit": ps["commit"], "layers": {k: i["sha256"] for k, i in ps["layers"].items()}}}
+        breach = [f"planes_since.json: {b}" for b in sp.plane_since_header_check(head, pk["moment_ns"])]
+        path = box / "planes_since.json"
+        tmp = path.with_name(path.name + ".part")
+        with open(tmp, "w", encoding="utf8") as fh:
+            fh.write("{" + ", ".join(f"{json.dumps(k)}: {json.dumps(v, sort_keys=True)}" for k, v in head.items()) + ', "layers": {')
+            for n, key in enumerate(ps["layers"]):
+                fh.write(("" if n == 0 else ", ") + json.dumps(key) + ": [")
+                first = True
+                masks = sp.plane_since_masks(key, head, pk["moment_ns"], self.planes, pk["plane_source"])
+                for chunk in sp.plane_since_layer(self.planes, ps, key, head["since_moment_ns"], pk["moment_ns"],
+                                                  pk.get("moment_position"), head["since_position"]):
+                    breach += [f"planes_since.json: {b}" for b in sp.plane_since_rows_check(
+                        key, chunk, head, pk["moment_ns"], self.planes, pk["plane_source"], masks)]
+                    fh.write(("" if first else ", ") + ", ".join(json.dumps(r, sort_keys=True) for r in chunk))
+                    first = False
+                fh.write("]")
+            fh.write("}}\n")
+        os.replace(tmp, path)
+        return breach
 
     def write_layers(self, box, pk):
         """The whole of every layer beside the brief: state.json (the question's state, whole), layers.json (every
@@ -312,19 +375,7 @@ class Server:
             if pk.get("plane_source") and self.planes is not None:
                 ps = sp.plane_state(self.planes, pk["trade_day"], pk["moment_ns"], pk.get("moment_position"))
                 prev_file, prev = self.earlier_planes_file(box, pk["moment_ns"], pk["trade_day"], ps["commit"])
-                earlier = [] if prev is None else list(prev.get("earlier_files") or []) + [
-                    os.path.relpath(prev_file, box)]
-                since_doc = {
-                    "moment_ns": pk["moment_ns"], "moment_position": pk.get("moment_position"), "trade_day": pk["trade_day"],
-                    "since_moment_ns": None if prev is None else prev["moment_ns"],
-                    "since_position": None if prev is None else prev.get("moment_position"), "earlier_files": earlier,
-                    "source": {"commit": ps["commit"], "layers": {k: i["sha256"] for k, i in ps["layers"].items()}},
-                    "layers": sp.plane_since(self.planes, pk["trade_day"], None if prev is None else prev["moment_ns"],
-                                             pk["moment_ns"], ps, position=pk.get("moment_position"),
-                                             prev_position=None if prev is None else prev.get("moment_position"))}
-                write_json(box / "planes_since.json", since_doc)
-                breach += [f"planes_since.json: {b}" for b in sp.plane_since_check(
-                    since_doc, pk["moment_ns"], self.planes, pk["plane_source"])]
+                breach += self.write_planes_since(box, pk, ps, prev, prev_file)
                 plane_after = sp.plane_afterwards(self.planes, pk["trade_day"], pk["moment_ns"], ps, pk.get("moment_position"))
             # the after-the-fact layers, for learning only: never in the brief, never in `pk`, never an id of a decision
             after_doc = sp.afterwards_layers(self.store, pk["trade_day"], pk["moment_ns"],

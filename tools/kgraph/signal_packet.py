@@ -73,6 +73,7 @@ import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from . import known_at as ka
 from . import packet as dp
 from .store import GraphStore
 
@@ -484,41 +485,27 @@ def planes_named(store, day, platform_dir):
 
 
 # ---- ROOT's stored planes, read from the record branch of the trade day -----------------------------------------
-# One layer is one stored file (its parts together). A row is PLACED when every epoch-nanosecond instant it holds is at
-# or before the signal's own tape time: its known-at time is the latest of them (the fact files carry their own
-# `known_received_time_ns`, the spans carry their end). Instants are told from durations by magnitude, never by name.
-# A layer whose rows hold no instant cannot be placed and is named in the foot with that reason; no time is guessed.
-# SIZE (measured, see the report): the day's placed rows are about a million; a question's folder holds only the rows
-# made known since the previous question's moment (`planes_since.json`, chain named in it), the day stored once.
+# One layer is one stored file (its parts together). Each layer is placed as tools/kgraph/known_at.py says (the table of ticket
+# 38, one entry for each group of columns): a row is handed to a decider only when it is of one of the four trade days, from 18:00
+# Eastern the evening before, and at or before the SIGNAL'S OWN TICK: its time first, the tape position breaking a tie (the rule
+# of root/research_threads.py:157-169); a group the table marks strict only when its instant is before the signal's nanosecond.
+# Every column of a layer is read, a part at a time and a batch of columns at a time, so memory never holds more than one part.
+# A layer keyed only by a position on the tape gets its time from the stored rows at that position. The rows of the Sunday
+# start-up and of the 17:00 to 18:00 stretch are named, never handed over. A question's folder holds, for the rows made known
+# since the previous question, every column of the group that goes to the packet (`planes_since.json`); the groups the table sends
+# to the afterwards layer are in the afterwards file; the program's own trades are in neither.
 
 EPOCH_LO, EPOCH_HI = 10**18, 25 * 10**17
 PLANE_ROW_CHARS = 110
-PLANE_NOT_PLACED = (
-    ("book-pictures", "one picture of the whole book at each trade message: the rows carry the position of the picture "
-                      "and the times of the orders in it, no time of the picture; the book at the signal's own tick is "
-                      "state.book"),
-    ("dipoles-pinned", "Native's dipoles with columns made after each one (the 20-second flow right after the birth "
-                       "second): carried by the dipoles section through packet.py's SHOWN, HELD_BACK and AFTERWARDS "
-                       "groups, never raw"),
-    ("dipole-peaks-facts", "Native's dipole facts (recognised time, terminal phase, outcome): the dipoles section's "
-                           "columns by packet.py's SHOWN, HELD_BACK and AFTERWARDS groups, never raw"),
-    ("native-episodes", "Native's own episode lines (recognition and outcome): the dipoles section's columns by "
-                        "packet.py's SHOWN, HELD_BACK and AFTERWARDS groups, never raw"),
-    ("crypto-ng-tick-program-trades", "the crypto and ng program's own trades, prices and maker marks: observation and "
-                                      "verification only (CLAUDE.md, Greg 2026-11-23), not a strategy input unless he says"),
-    ("crypto-ng-tick-turns", "a turn's rows carry no end time, so whether it was still going at the moment cannot be "
-                             "known, and its `program_trade` and `what_became_of_it` are outcomes"),
-    ("trade-renders", "pictures of the program's own trades: observation and verification only"),
-    ("trade-legs-6pm-to-8pm-legs", "a whole leg, whose rows carry the time of its first and last trade but not the time "
-                                   "the leg was known to have ended (a leg ends when the price turns)"),
-)
-# A layer of hundreds of fields on every tick (the stored rows: 408 fields, 820,670 ticks) is read through these columns
-# only, the tape's own fields; its other columns are named in the foot as not copied (the file stays in git, pinned by
-# sha256, and the afterwards file references it).
-PLANE_PROJECT = {"rows": ("position_on_tape", "exchange_time_ns", "received_time_ns", "action", "side", "price", "size",
-                          "order_number", "flags", "row_label")}
-PLANE_COLUMNS_OUT = ("program_trade", "starts_program", "ends_program")
+FOUR_TRADE_DAYS = ("2023-10-02", "2023-10-03", "2023-10-17", "2023-10-18")
+PLANE_OUT_WHY = ("the crypto and ng program's own trades, prices and maker marks: observation and verification only (CLAUDE.md, "
+                 "Greg 2026-11-23), not a strategy input unless he says; in neither the packet nor the afterwards file")
+PLANE_AFTERWARDS_WHY = ("known only afterwards or at no time the row holds (known_at.py, ticket 38): kept whole in the afterwards "
+                        "file, joined to every decision, never in this packet")
+PLANE_STRETCH_WHY = ("rows of the Sunday start-up and of the 17:00 to 18:00 Eastern stretch are named and never handed over (only "
+                     "the four trade days enter, from 18:00 Eastern the evening before to the signal's tick), in these layers")
 PLANE_RECEIPTS = (".json", ".log", ".md", ".png")
+AFTERWARDS_COPY_ROWS = 5000        # a layer of at most this many rows has its afterwards columns copied into the afterwards file
 
 
 def plane_key(path: str) -> str:
@@ -530,7 +517,8 @@ def plane_key(path: str) -> str:
 
 class PlaneSource:
     """A git dir that holds the record branch `root-rows-<yyyymmdd>` of markets-data (a checkout's own .git, or a bare
-    mirror of the branch). Nothing is written to it; a blob is read through `git show` into memory."""
+    mirror of the branch). Nothing is written to it; a blob is read through `git show` into memory. It refuses a branch of
+    any trade day but the four."""
 
     def __init__(self, git_dir):
         self.git_dir = str(git_dir)
@@ -539,6 +527,9 @@ class PlaneSource:
         return subprocess.run(["git", "--git-dir", self.git_dir, *a], capture_output=True)
 
     def commit(self, day):
+        if day not in FOUR_TRADE_DAYS:
+            raise ValueError(f"root-rows-{day.replace('-', '')}: not one of the four trade days {', '.join(FOUR_TRADE_DAYS)}; "
+                             "the plane source reads no other branch")
         ymd = day.replace("-", "")
         for ref in (f"refs/remotes/origin/root-rows-{ymd}", f"refs/heads/root-rows-{ymd}", f"root-rows-{ymd}"):
             r = self._git("rev-parse", "--verify", "-q", ref + "^{commit}")
@@ -557,74 +548,233 @@ class PlaneSource:
 
 
 _PLANES: dict = {}
+_ROWS: dict = {}
+COLUMN_BATCH = 48
+
+
+def _plain(v):
+    """A stored cell as JSON holds it: a not-a-number is the empty cell it stands for."""
+    import math
+    if isinstance(v, float) and math.isnan(v):
+        return None
+    if isinstance(v, (dt.datetime, dt.date)):
+        return v.isoformat()
+    if isinstance(v, (bytes, bytearray)):
+        return v.hex()
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    if isinstance(v, dict):
+        return {str(k): _plain(x) for k, x in v.items()}
+    return v if isinstance(v, (int, float, str, bool)) or v is None else str(v)
+
+
+def _ranges(mask):
+    """[[start, end), ...] of the runs of True in a boolean array."""
+    import numpy as np
+    m = np.concatenate(([False], np.asarray(mask, dtype=bool), [False]))
+    d = np.flatnonzero(m[1:] != m[:-1])
+    return [[int(a), int(b)] for a, b in zip(d[0::2], d[1::2])]
+
+
+def _in_ranges(ranges, n):
+    from bisect import bisect_right
+    i = bisect_right([a for a, _ in ranges], n) - 1
+    return i >= 0 and n < ranges[i][1]
+
+
+class RowsPlane:
+    """The stored rows of the trade day, read for the place and time of every tick only (three columns, a part at a time):
+    what a layer keyed by a position on the tape needs to be placed by that tick, and which ticks are of the trade day."""
+
+    def __init__(self, src, commit, paths):
+        import io
+        import numpy as np
+        import pyarrow.parquet as pq
+        pos, recv, day = [], [], []
+        for p in paths:
+            t = pq.ParquetFile(io.BytesIO(src.blob(commit, p))).read(columns=["position_on_tape", "received_time_ns", "row_label"])
+            pos.append(t.column("position_on_tape").to_numpy())
+            recv.append(t.column("received_time_ns").to_numpy())
+            day.append(np.asarray(t.column("row_label").to_pylist(), dtype=object) == "trade day")
+        self.pos, self.recv, self.in_day = np.concatenate(pos), np.concatenate(recv), np.concatenate(day)
+        self.n = len(self.pos)
+        self.direct = bool((self.pos == np.arange(self.n)).all())
+        first = int(np.argmax(self.in_day))
+        d = dt.date.fromisoformat(trade_day_of(int(self.recv[first])))
+        self.start_ns = int(dt.datetime.combine(d - dt.timedelta(days=1), dt.time(18, 0), ET).timestamp()) * NS
+        self.end_ns = int(dt.datetime.combine(d, dt.time(17, 0), ET).timestamp()) * NS
+
+    def index_of(self, p):
+        """The row number of each tape position (-1 where there is none)."""
+        import numpy as np
+        p = np.asarray(p, dtype=np.int64)
+        if self.direct:
+            return np.where((p >= 0) & (p < self.n), p, -1)
+        j = np.clip(np.searchsorted(self.pos, p), 0, self.n - 1)
+        return np.where(self.pos[j] == p, j, -1)
+
+
+def rows_plane(src, commit):
+    ck = (src.git_dir, commit)
+    if ck not in _ROWS:
+        paths = sorted(p for p in src.names(commit) if p.endswith(".parquet") and plane_key(p) == "rows")
+        _ROWS[ck] = RowsPlane(src, commit, paths)
+    return _ROWS[ck]
 
 
 class PlaneLayer:
-    """One layer of the trade day read whole into memory: rows in stored order, each with its known-at time."""
+    """One stored layer: its placing arrays (the time, the tape position, whether the row is of the trade day) and its footer.
+    The rows' own cells are read on demand (`rows_at`), a part at a time."""
 
-    def __init__(self, key, paths, tables, sha, mode, not_read=()):
+    def __init__(self, src, commit, key, paths, rp):
+        import gzip
+        import hashlib as h
+        import io
         import numpy as np
-        import pyarrow as pa
-        self.key, self.paths, self.sha256, self.mode, self.not_read = key, paths, sha, mode, list(not_read)
-        self.table = pa.concat_tables(tables) if len(tables) > 1 else tables[0]
-        self.n = self.table.num_rows
-        names = self.table.schema.names
-        self.instants, known = [], None
-        for c in names:
-            col = self.table.column(c)
-            kind = str(col.type)
-            if kind == "int64":                        # whole nanoseconds, exact: never through a float
-                valid = col.is_valid().to_numpy(zero_copy_only=False)
-                a = col.fill_null(-1).to_numpy()
-            elif kind == "double":
-                f = col.to_numpy(zero_copy_only=False)
-                valid = ~np.isnan(f)
-                a = np.where(valid, f, -1.0).astype(np.int64)
+        import pyarrow.parquet as pq
+        self.src, self.commit, self.key, self.paths, self.rp = src, commit, key, list(paths), rp
+        digest, names, self.part_rows, self.docs, raws = h.sha256(), None, [], None, []
+        for p in self.paths:
+            raw = src.blob(commit, p)
+            digest.update(p.encode() + h.sha256(raw).digest())
+            if p.endswith(".parquet"):
+                f = pq.ParquetFile(io.BytesIO(raw))
+                cols = list(f.schema_arrow.names)
+                self.part_rows.append(f.metadata.num_rows)
+                raws.append(f)
             else:
-                continue
-            v = a[valid]
-            if len(v) and v.min() >= EPOCH_LO and v.max() < EPOCH_HI:
-                self.instants.append(c)
-                a = np.where(valid, a, -1)
-                known = a if known is None else np.maximum(known, a)
-        self.known = known                              # int64 nanoseconds; -1 where no instant is held
-        self.pos = None                                 # the tape position of each row, where the layer carries one
-        if "position_on_tape" in names and str(self.table.column("position_on_tape").type) == "int64":
-            self.pos = self.table.column("position_on_tape").fill_null(-1).to_numpy()
-        self.has_time = known is not None
-        self.out_columns = [c for c in names if any(x in c for x in PLANE_COLUMNS_OUT)]
-        self.columns = [c for c in names if c not in self.out_columns]
-        self.no_time_rows = int((self.known < 0).sum()) if self.has_time else self.n
-        self.has_time = self.has_time and self.no_time_rows == 0     # a layer is placed only when EVERY row has a time
+                self.docs = (self.docs or []) + [json.loads(l) for l in gzip.decompress(raw).decode().splitlines()]
+                cols = []
+                for d in self.docs:
+                    cols += [k for k in d if k not in cols]
+                self.part_rows = [len(self.docs)]
+            if names is not None and cols != names:
+                raise ValueError(f"{key}: the parts of one layer hold different columns")
+            names = cols
+        self.sha256 = digest.hexdigest()
+        self.all_columns = names
+        self.n = sum(self.part_rows)
+        by = ka.split(key, names)                      # raises, naming the layer and the column, for a column no entry names
+        packet = set(by["tick"] + by["known"] + by["moment"] + by["end"])
+        self.columns = [c for c in names if c in packet]
+        self.columns_afterwards, self.columns_out = by["afterwards"], by["out"]
+        self.entry = ka.placing_entry(key)
+        self._t = self.pos = self.eligible = None
+        self.no_time_rows = self.excluded_rows = 0
+        self._rowcache: dict = {}
+        if self.entry is not None:
+            self._place(raws)
+
+    def _place(self, parts):
+        import numpy as np
+        e, rp = self.entry, self.rp
+        tcols = e["time"] if isinstance(e["time"], tuple) else ((e["time"],) if e["time"] else ())
+        need = list(tcols) + ([e["pos"]] if e["pos"] else [])
+        got = {c: [] for c in need}
+        if self.docs is not None:
+            for c in need:
+                got[c] = [np.array([-1 if d.get(c) is None else int(d[c]) for d in self.docs], dtype=np.int64)]
+        else:
+            for f in parts:
+                t = f.read(columns=need)
+                for c in need:
+                    col = t.column(c)
+                    if str(col.type) != "int64":
+                        raise ValueError(f"{self.key}.{c}: not whole nanoseconds or positions (type {col.type})")
+                    got[c].append(col.fill_null(-1).to_numpy())
+        arr = {c: np.concatenate(v) for c, v in got.items()}
+        pos = arr[e["pos"]] if e["pos"] else None
+        t = None
+        for c in tcols:
+            t = arr[c] if t is None else np.where((t >= 0) & (arr[c] >= 0), np.maximum(t, arr[c]), -1)
+        if pos is not None:
+            self.pos = pos.astype(np.int32) if pos.max(initial=0) < 2**31 else pos
+        if e["via_rows"]:
+            idx = rp.index_of(pos)
+            valid = idx >= 0
+            day = np.where(valid, rp.in_day[np.maximum(idx, 0)], False)
+            self._t = None
+        else:
+            self._t = t
+            valid = t >= 0
+            if pos is not None:
+                idx = rp.index_of(pos)
+                day = np.where(idx >= 0, rp.in_day[np.maximum(idx, 0)], (t >= rp.start_ns) & (t < rp.end_ns))
+            else:
+                day = (t >= rp.start_ns) & (t < rp.end_ns)
+        self.eligible = valid & day
+        self.no_time_rows = int((~valid).sum())
+        self.excluded_rows = int((valid & ~day).sum())
+
+    @property
+    def known(self):
+        """The time each row is placed by (int64 nanoseconds; -1 where the row holds none)."""
+        import numpy as np
+        if self._t is not None:
+            return self._t
+        if getattr(self, "_tvia", None) is None:
+            idx = self.rp.index_of(self.pos)
+            self._tvia = np.where(idx >= 0, self.rp.recv[np.maximum(idx, 0)], -1)
+        return self._tvia
 
     def placed_mask(self, moment, position=None):
         """The rows at or before the signal's own tick: the time first, the tape position breaking a tie (the rule the stored
-        reads use, root/research_threads.py:157-169). `position` is the signal's own place on the tape; with it a row of the
-        signal's own nanosecond is placed only when its position is at or before it, and a row that has no position is
-        placed only when strictly earlier. Without it (position None) the time alone: at or before the moment."""
+        reads use, root/research_threads.py:157-169). A group marked strict is placed only before the signal's nanosecond. With
+        no position given the time alone decides: at or before the moment. A row with no position is placed only when strictly
+        earlier. Only rows of the trade day, from 18:00 Eastern the evening before, are placed."""
+        if self.entry is None:
+            import numpy as np
+            return np.zeros(self.n, dtype=bool)
         t, m = self.known, int(moment)
+        if self.entry["strict"]:
+            return self.eligible & (t < m)
         if position is None:
-            return (t >= 0) & (t <= m)
+            return self.eligible & (t <= m)
         if self.pos is None:
-            return (t >= 0) & (t < m)
-        return (t >= 0) & ((t < m) | ((t == m) & (self.pos >= 0) & (self.pos <= int(position))))
+            return self.eligible & (t < m)
+        return self.eligible & ((t < m) | ((t == m) & (self.pos >= 0) & (self.pos <= int(position))))
+
+    def rows_at(self, idx, columns=None):
+        """The rows with these row numbers, each a dict of the cells of the packet's columns (or of `columns`), read a part at a
+        time and a batch of columns at a time; in the order asked."""
+        import io
+        import numpy as np
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        cols = self.columns if columns is None else list(columns)
+        idx = [int(i) for i in idx]
+        out: list = [None] * len(idx)
+        if self.docs is not None:
+            for k, i in enumerate(idx):
+                out[k] = {c: _plain(self.docs[i][c]) for c in cols if c in self.docs[i]}
+            return out
+        lo = 0
+        for path, rows in zip(self.paths, self.part_rows):
+            sel = [(k, i - lo) for k, i in enumerate(idx) if lo <= i < lo + rows]
+            lo += rows
+            if not sel:
+                continue
+            if getattr(self, "_blobpath", None) != path:       # the part last read is kept: a question's chunks come one after another
+                self._blobbytes, self._blobpath = self.src.blob(self.commit, path), path
+            f = pq.ParquetFile(io.BytesIO(self._blobbytes))
+            loc = pa.array([x for _, x in sel], type=pa.int64())
+            cells = {}
+            for b in range(0, len(cols), COLUMN_BATCH):
+                chunk = cols[b:b + COLUMN_BATCH]
+                taken = f.read(columns=chunk).take(loc)
+                for c in chunk:
+                    cells[c] = taken.column(c).to_pylist()
+            for j, (k, _) in enumerate(sel):
+                out[k] = {c: _plain(cells[c][j]) for c in cols}
+        return out
 
     def row(self, i):
-        import math
-        r = self.table.slice(i, 1).to_pylist()[0]
-        def one(v):
-            if isinstance(v, float) and math.isnan(v):
-                return None                 # a stored not-a-number is written as the empty cell it stands for
-            if isinstance(v, (dt.datetime, dt.date)):
-                return v.isoformat()
-            if isinstance(v, (bytes, bytearray)):
-                return v.hex()
-            if isinstance(v, (list, tuple)):
-                return [one(x) for x in v]
-            if isinstance(v, dict):
-                return {str(k): one(x) for k, x in v.items()}
-            return v if isinstance(v, (int, float, str, bool)) or v is None else str(v)
-        return {c: one(r[c]) for c in self.columns}
+        i = int(i)
+        if i not in self._rowcache:
+            if len(self._rowcache) > 512:
+                self._rowcache.clear()
+            self._rowcache[i] = self.rows_at([i])[0]
+        return self._rowcache[i]
 
 
 RECEIPT_WHY = ("a receipt or a picture of the build (a .json, .log, .md or .png file, or a render), not rows: named by its "
@@ -646,69 +796,60 @@ def plane_catalog(src: PlaneSource, day: str):
 
 
 def plane_layer(src, commit, key, paths):
-    """The layer read once and kept; None for a layer named out by rule (never read)."""
+    """The layer read once and kept; None for a file that is not rows (named, never read)."""
     ck = (src.git_dir, commit, key)
     if ck in _PLANES:
         return _PLANES[ck]
-    import hashlib as h
-    import pyarrow.parquet as pq
-    import io
-    tables, digest, skipped = [], h.sha256(), set()
-    for p in paths:
-        if not p.endswith(".parquet"):
-            _PLANES[ck] = None
-            return None
-        raw = src.blob(commit, p)
-        digest.update(p.encode() + h.sha256(raw).digest())
-        want = PLANE_PROJECT.get(key)
-        f = pq.ParquetFile(io.BytesIO(raw))
-        if want:
-            skipped |= {c for c in f.schema_arrow.names if c not in want}
-        tables.append(f.read(columns=list(want)) if want else f.read())
-    _PLANES[ck] = PlaneLayer(key, paths, tables, digest.hexdigest(), "rows", sorted(skipped))
+    if not all(p.endswith((".parquet", ".jsonl.gz")) for p in paths):
+        _PLANES[ck] = None
+        return None
+    _PLANES[ck] = PlaneLayer(src, commit, key, paths, rows_plane(src, commit))
     return _PLANES[ck]
 
 
+def plane_order(key):
+    """The sheet's order: the stored rows (sections A to E and G), then each calculation, then the lines."""
+    return (0 if key == "rows" else 1 if key.startswith("calc-") else 2, key)
+
+
+def row_sections_text():
+    return ", ".join(f"{sec.split('.')[0]} {len(cols)}" for sec, cols in ka.ROW_SECTIONS.items())
+
+
 def plane_state(src: PlaneSource, day: str, moment: int, position: int | None = None):
-    """What the planes hold for one moment: {"commit", "layers": {key: info}, "not_placed": [(key, rows, reason)],
-    "receipts": n}. Each placed layer's info: count (rows placed), prefix (the placed rows are
-    rows 0..count-1), rows (the placed row numbers when they are not a prefix), newest (the row of latest known-at),
-    the sha256 of the layer's bytes and the paths. Nothing here is a number made from rows."""
+    """What the planes hold for one signal's tick (`moment`, and `position` its place on the tape): {"commit", "layers":
+    {key: info}, "not_placed": [(key, rows, reason)], "receipts": n}. Each placed layer's info: count (rows placed), ranges (the
+    placed row numbers as [start, end) runs), newest (the placed row of latest time), the sha256 of the layer's bytes and
+    paths, the columns of the packet / the afterwards layer / the program's own trades, and the rows named as of the start-up
+    and stretches. Nothing here is a number made from rows."""
     import numpy as np
     commit, groups, other = plane_catalog(src, day)
     if commit is None:
         return None
     layers, not_placed = {}, []
-    for key, paths in sorted(groups.items()):
-        why = next((r for k, r in PLANE_NOT_PLACED if key.startswith(k)), None)
-        if why:
-            not_placed.append((key, None, why))
-            continue
+    for key, paths in sorted(groups.items(), key=lambda kv: plane_order(kv[0])):
         lay = plane_layer(src, commit, key, paths)
         if lay is None:
             not_placed.append((key, None, "not a parquet file of rows (" + ", ".join(sorted({
                 p.rsplit("/", 1)[-1].split(".", 1)[-1] if "." in p.rsplit("/", 1)[-1] else "no extension" for p in paths}))
                 + "): kept as recorded, not read"))
             continue
-        if not lay.has_time:
-            what = ("keyed by its position on the tape, and " if "position_on_tape" in lay.columns else "") + (
-                "no row holds an instant" if lay.no_time_rows == lay.n else
-                f"{lay.no_time_rows} of its {lay.n} rows hold no instant (an instant is set on some rows only)")
-            not_placed.append((key, lay.n, f"{what}: the rows carry no time of their own, so none can be placed and no "
-                                           "time is guessed; kept whole in the afterwards file's references"))
+        if lay.entry is None:
+            not_placed.append((key, lay.n, PLANE_OUT_WHY if lay.columns_out and not lay.columns_afterwards
+                               else PLANE_AFTERWARDS_WHY))
             continue
         mask = lay.placed_mask(moment, position)
         count = int(mask.sum())
-        head = int(np.argmin(mask)) if count < lay.n else lay.n
-        prefix = not mask[head:].any()
-        info = {"count": count, "prefix": prefix, "sha256": lay.sha256, "paths": paths,
-                "instants": lay.instants, "columns_out": lay.out_columns, "not_read": lay.not_read, "no_time_rows": lay.no_time_rows,
-                "rows": None if prefix else [int(i) for i in np.nonzero(mask)[0]]}
+        info = {"count": count, "ranges": _ranges(mask), "sha256": lay.sha256, "paths": paths, "columns": lay.columns,
+                "columns_afterwards": lay.columns_afterwards, "columns_out": lay.columns_out,
+                "excluded_rows": lay.excluded_rows, "no_time_rows": lay.no_time_rows,
+                "placing": {k: lay.entry[k] for k in ("kind", "time", "pos", "strict")}}
         if count:
-            idx = np.nonzero(mask)[0]
-            top = idx[np.lexsort((idx, lay.known[idx]))[-1]]
-            info["newest"] = int(top)
-            info["newest_known_at_ns"] = int(lay.known[top])
+            idx = np.flatnonzero(mask)
+            t = lay.known[idx]
+            order = np.lexsort((lay.pos[idx] if lay.pos is not None else idx, idx, t))
+            top = int(idx[order[-1]])
+            info["newest"], info["newest_known_at_ns"] = top, int(lay.known[top])
         layers[key] = info
     return {"commit": commit, "layers": layers, "not_placed": not_placed, "receipts": len(other), "receipt_paths": sorted(other),
             "n_layers_in_tree": len(groups)}
@@ -747,81 +888,136 @@ def plane_row_text(lay, key, n):
 
 
 def plane_lines(src, day, moment, ps):
-    """One text line a placed layer, newest known row first shown: id, how many rows it holds in all at the moment, the
-    head, and where the rest is. Known at the row's own time."""
+    """One text line a placed layer, in the sheet's order (the stored rows, then each calculation, then the lines): id, how
+    many rows it holds at the moment, the head, and where the rest is. Known at the row's own time."""
     out = []
     for key, info in ps["layers"].items():
         if not info["count"]:
             out.append({"section": "planes", "source": f"plane:{key}", "sequence": None, "run": None,
-                        "known_at_ns": moment, "basis": "no row of this layer at or before the moment", "row_kind": "plane",
-                        "layer": f"plane:{key}", "plane": key, "plane_row": None,
-                        "text": f"plane:{key} | 0 rows at or before the moment"})
+                        "known_at_ns": moment, "basis": "no row of this layer at or before the signal's own tick",
+                        "row_kind": "plane", "layer": f"plane:{key}", "plane": key, "plane_row": None,
+                        "text": f"plane:{key} | 0 rows placed"})
             continue
         lay = plane_layer(src, ps["commit"], key, info["paths"])
         n = info["newest"]
         body = plane_row_text(lay, key, n).split(" | ", 1)[1]
         out.append({"section": "planes", "source": plane_id(key, n), "sequence": None, "run": None,
-                    "known_at_ns": info["newest_known_at_ns"], "basis": "the row's own latest instant",
+                    "known_at_ns": info["newest_known_at_ns"], "basis": "the row's own time (known_at.py)",
                     "row_kind": "plane", "layer": f"plane:{key}", "plane": key, "plane_row": n,
-                    "text": f"{plane_id(key, n)} | {info['count']} rows at or before the moment, ids plane:{key}:0 up; "
-                            f"newest: {body}; rest: planes_since.json"})
+                    "text": f"{plane_id(key, n)} | {info['count']} rows placed; newest: {body}; rest: planes_since.json"})
     return out
 
 
 def plane_id_ok(planes, id_):
-    """True when `id_` is `plane:<layer>:<n>` and row n is one of the placed rows of that layer at the moment."""
+    """True when `id_` is `plane:<layer>:<n>` and row n is one of the placed rows of that layer at the signal's tick."""
     if not isinstance(id_, str) or not id_.startswith("plane:") or not planes:
         return False
     m = re.fullmatch(r"plane:(.+):(\d+)", id_)
     if not m or m.group(1) not in planes:
         return False
-    info, n = planes[m.group(1)], int(m.group(2))
-    return n < info["count"] if info.get("prefix") else n in set(info.get("rows") or ())
+    info = planes[m.group(1)]
+    return _in_ranges(info["ranges"], int(m.group(2)))
+
+
+SINCE_CELLS = 2_000_000
+
+
+def plane_since_layer(src, ps, key, prev_moment, moment, position=None, prev_position=None, chunk=None):
+    """Yields lists of {"id", "known_at_ns", "row"}: the placed rows of one layer made known after the previous question's tick
+    and at or before this one (all of them when prev_moment is None), in time order, `chunk` rows at a time, every column of the
+    layer's packet group. The one function that writes plane rows to a question's folder."""
+    import numpy as np
+    info = ps["layers"][key]
+    lay = plane_layer(src, ps["commit"], key, info["paths"])
+    mask = lay.placed_mask(moment, position)
+    if prev_moment is not None:
+        mask &= ~lay.placed_mask(prev_moment, prev_position) if prev_position is not None else lay.known > prev_moment
+    idx = np.flatnonzero(mask)
+    t = lay.known[idx]
+    idx = idx[np.lexsort((idx, t))]
+    chunk = chunk or max(500, SINCE_CELLS // max(1, len(lay.columns)))          # about two million cells in memory at a time
+    for b in range(0, len(idx), chunk):
+        part = idx[b:b + chunk]
+        rows = lay.rows_at(part)
+        yield [{"id": plane_id(key, int(i)), "known_at_ns": int(lay.known[i]), "row": r} for i, r in zip(part, rows)]
 
 
 def plane_since(src, day, prev_moment, moment, ps, only=None, position=None, prev_position=None):
-    """{layer key: [{"id", "known_at_ns", "row"}]}: the placed rows made known after `prev_moment` and at or before
-    `moment` (all of them when prev_moment is None). The one function that writes plane rows to a question's folder."""
-    import numpy as np
-    out = {}
-    for key, info in ps["layers"].items():
-        if only and key not in only:
-            continue
-        lay = plane_layer(src, ps["commit"], key, info["paths"])
-        mask = lay.placed_mask(moment, position)
-        if prev_moment is not None:
-            mask &= ~lay.placed_mask(prev_moment, prev_position) if prev_position is not None else lay.known > prev_moment
-        idx = np.nonzero(mask)[0]
-        idx = idx[np.lexsort((idx, lay.known[idx]))]
-        out[key] = [{"id": plane_id(key, int(i)), "known_at_ns": int(lay.known[i]), "row": lay.row(int(i))} for i in idx]
-    return out
+    """{layer key: [{"id", "known_at_ns", "row"}]}: `plane_since_layer` for every placed layer, whole in memory (for a question
+    whose rows are few; the door writes them a chunk at a time)."""
+    return {key: [r for ch in plane_since_layer(src, ps, key, prev_moment, moment, position, prev_position) for r in ch]
+            for key in ps["layers"] if not only or key in only}
 
 
 def plane_afterwards(src, day, moment, ps, position=None):
-    """For the afterwards file: per layer the rows later than the moment (or not yet known whole), by reference to the
-    stored file (commit, paths, sha256) and by row number, each id `afterwards:plane:<layer>:<n>`; per-tick files and
-    the layers named out by rule are listed whole by reference. No decider reads this."""
+    """For the afterwards file, one entry for each stored layer that has anything in the afterwards layer, each id
+    `afterwards:plane:<layer>:<n>`: the rows not placed at the signal's tick (later, or with no time, or of the start-up and
+    stretches) as [start, end) runs, the columns of the layer's afterwards group (for EVERY row of the layer), and, where the
+    layer is small, those cells copied; where copying would be large, the branch, the stored file and the rows by position
+    instead, and it says so. The program's own trades are in no entry: they are named in the foot."""
     import numpy as np
     out = {}
+
+    def reference(lay, why):
+        return {"branch": f"root-rows-{pk_day(ps)}", "commit": ps["commit"], "stored_file": lay.paths, "sha256": lay.sha256,
+                "rows_by_position": "the row numbers in row_ranges and the layer's own row number in afterwards:plane ids", "why": why}
+
     for key, info in ps["layers"].items():
         lay = plane_layer(src, ps["commit"], key, info["paths"])
         mask = lay.placed_mask(moment, position)
-        after = np.nonzero(~mask)[0]
-        rng = bool(len(after)) and _is_range(after)
-        out[key] = {"id_prefix": f"afterwards:plane:{key}:", "rows_after": int(len(after)),
-                    "row_numbers": None if (rng or not len(after)) else [int(i) for i in after],
-                    "row_range": [int(after[0]), int(after[-1]) + 1] if rng else None,
-                    "first_known_at_ns": int(lay.known[after].min()) if len(after) and (lay.known[after] >= 0).any() else None,
-                    "columns_not_copied": lay.not_read,
-                    "source": {"commit": ps["commit"], "paths": info["paths"], "sha256": info["sha256"]},
-                    "columns_out_by_rule": info["columns_out"]}
+        after = np.flatnonzero(~mask)
+        rng = _ranges(~mask)
+        known_after = lay.known[after]
+        e = {"id_prefix": f"afterwards:plane:{key}:", "rows_after": int(len(after)),
+             "row_numbers": None, "row_range": rng[0] if len(rng) == 1 else None, "row_ranges": rng,
+             "first_known_at_ns": int(known_after[known_after >= 0].min()) if (known_after >= 0).any() else None,
+             "rows_not_placed_because": {"later_than_the_signals_tick_or_not_placed_by_its_time": int(len(after)) - lay.no_time_rows
+                                         - lay.excluded_rows, "no_time_on_the_row": lay.no_time_rows,
+                                         "of_the_start_up_or_a_stretch": lay.excluded_rows},
+             "columns_in_the_packet": lay.columns, "columns_afterwards_for_every_row": lay.columns_afterwards,
+             "source": {"commit": ps["commit"], "paths": info["paths"], "sha256": info["sha256"]}}
+        if lay.columns_afterwards:
+            if lay.n <= AFTERWARDS_COPY_ROWS:
+                rows = lay.rows_at(range(lay.n), columns=lay.columns_afterwards)
+                e["rows"] = [{"id": f"afterwards:plane:{key}:{i}", "row": r} for i, r in enumerate(rows)]
+            else:
+                e["by_reference"] = reference(lay, f"{lay.n} rows by {len(lay.columns_afterwards)} afterwards columns: kept in the "
+                                                   "stored file, not copied; named by branch, file and row position")
+        out[key] = e
     for key, rows, why in ps["not_placed"]:
-        out[key] = {"id_prefix": f"afterwards:plane:{key}:", "rows_after": rows, "row_numbers": None, "row_range": None,
-                    "first_known_at_ns": None, "why_not_placed": why, "source": {"commit": ps["commit"]}}
+        lay = plane_layer(src, ps["commit"], key, [p for p in () ] or _paths_of(src, ps, key)) if rows is not None else None
+        if why == PLANE_OUT_WHY:
+            continue                                     # the program's own trades: in neither place, named in the foot
+        e = {"id_prefix": f"afterwards:plane:{key}:", "rows_after": rows, "row_numbers": None, "row_range": None,
+             "row_ranges": [[0, rows]] if rows else [], "first_known_at_ns": None, "why_not_placed": why,
+             "source": {"commit": ps["commit"]}}
+        if lay is not None:
+            e["columns_afterwards_for_every_row"] = lay.columns_afterwards
+            e["source"] = {"commit": ps["commit"], "paths": lay.paths, "sha256": lay.sha256}
+            if lay.n <= AFTERWARDS_COPY_ROWS:
+                rr = lay.rows_at(range(lay.n), columns=lay.columns_afterwards)
+                e["rows"] = [{"id": f"afterwards:plane:{key}:{i}", "row": r} for i, r in enumerate(rr)]
+            else:
+                e["by_reference"] = reference(lay, f"{lay.n} rows: kept in the stored file, not copied; named by branch, file "
+                                                   "and row position")
+        out[key] = e
     for p in ps["receipt_paths"]:        # each receipt and picture of the branch, by its path
         out[p] = {"id_prefix": f"afterwards:plane:{p}:", "rows_after": None, "row_numbers": None, "row_range": None,
                   "first_known_at_ns": None, "why_not_placed": RECEIPT_WHY, "source": {"commit": ps["commit"], "path": p}}
     return out
+
+
+def pk_day(ps):
+    """The yyyymmdd of the branch a plane state was read from (from the paths of its layers)."""
+    for info in ps["layers"].values():
+        m = re.search(r"-(20\d{6})", info["paths"][0])
+        if m:
+            return m.group(1)
+    return "?"
+
+
+def _paths_of(src, ps, key):
+    return [p for p in src.names(ps["commit"]) if plane_key(p) == key]
 
 
 def _is_range(a):
@@ -1072,16 +1268,23 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
                            "by reference, with the plane columns kept out by rule." if ps else
                            "the rows of each stored plane later than the moment are not split (no planes source was given)."))
             if ps:
-                out.append(f"- ROOT's stored planes of trade day {day}: "
-                           f"{len(ps['layers'])} layers are placed above, one line each (a row is placed when every instant "
-                           "it holds is at or before the moment). Rows at or before the moment of each layer: " + ", ".join(
-                               f"{k} {i['count']}" for k, i in ps["layers"].items()) + ". The rows made known "
-                           "since the previous question are in planes_since.json (its earlier files are named in it); a "
-                           "decision may name any id plane:<layer>:<row number> below the layer's count. Columns of the "
-                           "stored rows not copied: " + (", ".join(f"{k} {len(i['not_read'])} columns (kept in git, pinned by sha256)"
-                                                          for k, i in ps["layers"].items() if i["not_read"]) or "none") + ".")
-                out.append(f"- not placed, each for its reason ({len(plane_out)}); the whole of each is in the afterwards "
-                           "file by reference, and none is read into this packet:")
+                out.append(f"- ROOT's stored planes of trade day {day}, in the sheet's order (the stored rows, "
+                           f"sections {row_sections_text()} columns; then each calculation; then the lines): {len(ps['layers'])} layers are placed "
+                           "above, one line each, its count the rows placed. Each is placed as tools/kgraph/known_at.py says, at or "
+                           "before the signal's own tick (its time first, its tape position breaking a tie; a group that ended "
+                           "is placed only strictly before the signal's nanosecond). Every column of the rows made known "
+                           "since the previous question is in planes_since.json (its earlier files are named in it); a "
+                           "decision may name any id plane:<layer>:<row number> of a placed row.")
+                kept = [f"{k} ({len(i['columns_afterwards'])}+{len(i['columns_out'])})"
+                        for k, i in ps["layers"].items() if i["columns_afterwards"] or i["columns_out"]]
+                out.append("- columns of a placed layer not in this packet (afterwards columns + the program's own): the afterwards "
+                           "group is kept whole in the afterwards file and joined to every decision, the program's own are in "
+                           "neither: "
+                           + (", ".join(kept) or "none") + ".")
+                stretched = [k for k, i in ps["layers"].items() if i["excluded_rows"]]
+                out.append(f"- {PLANE_STRETCH_WHY}: " + (", ".join(stretched) or "none") + ".")
+                out.append(f"- not placed, each for its reason ({len(plane_out)}); the afterwards ones are in the afterwards "
+                           "file, and none is read into this packet:")
             else:
                 out.append(f"- ROOT's stored planes of trade day {day}: none is placed in this packet, each for the reason "
                            "given and none read:")
@@ -1220,11 +1423,13 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
         if ps is not None:
             for key, info in ps["layers"].items():
                 layers[f"plane:{key}"] = {"count": info["count"], "in_text": 1 if info["count"] else 0, "where": "planes_since.json",
-                                          "ids": f"plane:{key}:<row number below count>"}
+                                          "ids": f"plane:{key}:<row number of a placed row>"}
             pk["planes"] = {k: {"count": i["count"]} for k, i in ps["layers"].items()}
-            pk["plane_ids"] = {k: {"count": i["count"], "prefix": i["prefix"], "rows": i["rows"]}
-                               for k, i in ps["layers"].items()}
-            pk["plane_source"] = {"commit": ps["commit"], "layers": {k: {"paths": i["paths"], "sha256": i["sha256"]}
+            pk["plane_ids"] = {k: {"count": i["count"], "ranges": i["ranges"]} for k, i in ps["layers"].items()}
+            pk["plane_source"] = {"commit": ps["commit"], "layers": {k: {"paths": i["paths"], "sha256": i["sha256"],
+                                                                         "columns": i["columns"],
+                                                                         "columns_afterwards": i["columns_afterwards"],
+                                                                         "columns_out": i["columns_out"]}
                                                                      for k, i in ps["layers"].items()}}
         pk["layers"] = layers
         pk["planes_not_placed"] = [{"layer": n, "rows": r, "reason": w} for n, r, w in plane_out]
@@ -1250,10 +1455,9 @@ def render(pk: dict) -> str:
 
 def plane_leak(pk, src) -> list[str]:
     """Breaches in the planes of a packet, read again from the stored files: every plane line is one placed row, its
-    text is that row's, every instant the row holds is at or before the moment, and the layer's count is the number of
-    its rows known at or before the moment (so the layer's real next row is later)."""
-    out, moment = [], pk["moment_ns"]
-    day = pk["trade_day"]
+    text is that row's, no instant the row holds is after the moment, and the layer's count is the number of its rows at or
+    before the signal's own tick (its time first, its tape position breaking a tie; a strict group strictly before it)."""
+    out, moment, position = [], pk["moment_ns"], pk.get("moment_position")
     source = pk.get("plane_source") or {}
     for ln in (l for l in pk["lines"] if l.get("section") == "planes"):
         key, n = ln["plane"], ln["plane_row"]
@@ -1264,14 +1468,16 @@ def plane_leak(pk, src) -> list[str]:
         lay = plane_layer(src, source["commit"], key, source["layers"][key]["paths"])
         if lay.sha256 != source["layers"][key]["sha256"]:
             out.append(f"{key}: the stored file is not the one the packet was built on")
-        real = int(lay.placed_mask(moment, pk.get("moment_position")).sum())
-        if real != info["count"]:
-            out.append(f"{key}: the packet counts {info['count']} placed rows, the stored file has {real} at or before {moment}")
+        mask = lay.placed_mask(moment, position)
+        real = int(mask.sum())
+        if real != info["count"] or _ranges(mask) != [list(r) for r in info["ranges"]]:
+            out.append(f"{key}: the packet counts {info['count']} placed rows, the stored file has {real} at or before the "
+                       f"signal's own tick ({moment}, position {position})")
         if n is None:
             continue
-        if not (0 <= n < lay.n) or not bool(lay.placed_mask(moment, pk.get("moment_position"))[n]):
-            out.append(f"{ln['source']}: row {n} of {key} is known at {lay.known[n] if 0 <= n < lay.n else None}, after the "
-                       f"moment {moment}")
+        if not (0 <= n < lay.n) or not bool(mask[n]):
+            out.append(f"{ln['source']}: row {n} of {key} is known at {int(lay.known[n]) if 0 <= n < lay.n else None}, not at or "
+                       f"before the signal's own tick ({moment}, position {position})")
             continue
         late = [c for c, v in lay.row(n).items() if isinstance(v, (int, float)) and EPOCH_LO <= v < EPOCH_HI and v > moment]
         if late:
@@ -1283,38 +1489,68 @@ def plane_leak(pk, src) -> list[str]:
     return out
 
 
-def plane_since_check(doc, moment, src=None, source=None) -> list[str]:
-    """Breaches of a planes_since.json: every row at or before the moment (its known-at and every instant it holds),
-    its id the layer's own row number; with the source, the row is re-read and equal."""
+def plane_since_header_check(doc, moment) -> list[str]:
     out = []
     if doc.get("moment_ns") != moment:
         out.append("planes_since.json is of another moment")
+    return out
+
+
+def plane_since_masks(key, doc, moment, src, source):
+    """(lay, placed at this tick, placed at the previous question's tick or None), or (None, None, None) with no source."""
+    if src is None or source is None or key not in source["layers"]:
+        return None, None, None
     prev = doc.get("since_moment_ns")
+    lay = plane_layer(src, source["commit"], key, source["layers"][key]["paths"])
+    mask = lay.placed_mask(moment, doc.get("moment_position"))
+    pmask = None if prev is None or doc.get("since_position") is None else lay.placed_mask(prev, doc["since_position"])
+    return lay, mask, pmask
+
+
+def plane_since_rows_check(key, rows, doc, moment, src=None, source=None, masks=None) -> list[str]:
+    """Breaches of one layer's rows of a planes_since.json: every row at or before the signal's own tick (its known-at and every
+    instant it holds), its id the layer's own row number; with the source, the row is re-read and equal and its placing is
+    re-made (placed at this tick, not placed at the previous question's)."""
+    out = []
+    prev, position = doc.get("since_moment_ns"), doc.get("moment_position")
+    lay, mask, pmask = masks if masks is not None else plane_since_masks(key, doc, moment, src, source)
+    ids = []
+    for r in rows:
+        who = r.get("id")
+        if r.get("known_at_ns") is None or r["known_at_ns"] > moment:
+            out.append(f"{who}: known at {r.get('known_at_ns')}, after the moment {moment}")
+        if prev is not None and r.get("known_at_ns") is not None and (
+                r["known_at_ns"] < prev or (r["known_at_ns"] == prev and doc.get("since_position") is None)):
+            out.append(f"{who}: known at {r['known_at_ns']}, not after the previous question's moment {prev}")
+        late = [c for c, v in (r.get("row") or {}).items()
+                if isinstance(v, (int, float)) and EPOCH_LO <= v < EPOCH_HI and v > moment]
+        if late:
+            out.append(f"{who}: holds an instant after the moment in {', '.join(late)}")
+        m = re.fullmatch(r"plane:(.+):(\d+)", str(who))
+        if not m or m.group(1) != key:
+            out.append(f"{who}: not an id of layer {key}")
+        elif lay is not None:
+            ids.append((int(m.group(2)), r))
+    if ids:
+        part = ids
+        got = lay.rows_at([n for n, _ in part])
+        for (n, r), g in zip(part, got):
+            who = r["id"]
+            if g != r["row"] or int(lay.known[n]) != r["known_at_ns"]:
+                out.append(f"{who}: not the stored row")
+            if not bool(mask[n]):
+                out.append(f"{who}: not at or before the signal's own tick (time {moment}, position {position})")
+            if pmask is not None and bool(pmask[n]):
+                out.append(f"{who}: at or before the previous question's own tick (time {prev}, position {doc['since_position']})")
+    return out
+
+
+def plane_since_check(doc, moment, src=None, source=None) -> list[str]:
+    """Breaches of a planes_since.json: every row at or before the signal's own tick (its known-at and every instant it holds),
+    its id the layer's own row number; with the source, the row is re-read and equal."""
+    out = plane_since_header_check(doc, moment)
     for key, rows in (doc.get("layers") or {}).items():
-        for r in rows:
-            who = r.get("id")
-            if r.get("known_at_ns") is None or r["known_at_ns"] > moment:
-                out.append(f"{who}: known at {r.get('known_at_ns')}, after the moment {moment}")
-            if prev is not None and r.get("known_at_ns") is not None and (
-                    r["known_at_ns"] < prev or (r["known_at_ns"] == prev and doc.get("since_position") is None)):
-                out.append(f"{who}: known at {r['known_at_ns']}, not after the previous question's moment {prev}")
-            late = [c for c, v in (r.get("row") or {}).items()
-                    if isinstance(v, (int, float)) and EPOCH_LO <= v < EPOCH_HI and v > moment]
-            if late:
-                out.append(f"{who}: holds an instant after the moment in {', '.join(late)}")
-            m = re.fullmatch(r"plane:(.+):(\d+)", str(who))
-            if not m or m.group(1) != key:
-                out.append(f"{who}: not an id of layer {key}")
-            elif src is not None and source is not None and key in source["layers"]:
-                lay = plane_layer(src, source["commit"], key, source["layers"][key]["paths"])
-                n = int(m.group(2))
-                if lay.row(n) != r["row"] or int(lay.known[n]) != r["known_at_ns"]:
-                    out.append(f"{who}: not the stored row")
-                if not bool(lay.placed_mask(moment, doc.get("moment_position"))[n]):
-                    out.append(f"{who}: not at or before the signal's own tick (time {moment}, position {doc.get('moment_position')})")
-                if prev is not None and doc.get("since_position") is not None and bool(
-                        lay.placed_mask(prev, doc["since_position"])[n]):
-                    out.append(f"{who}: at or before the previous question's own tick (time {prev}, position {doc['since_position']})")
+        out += plane_since_rows_check(key, rows, doc, moment, src, source)
     return out
 
 

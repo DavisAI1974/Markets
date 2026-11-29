@@ -20,9 +20,15 @@ With a question the packet also holds, as structure (the same whole values the p
 - `packet["flow_lines"]`: `{"dipole": {"value", "width_s"}, "exhaustion": {"value", "width_s"}}` and `packet["exchange_ns"]`.
 - `packet["layers"]`: every layer by name with its `count` and where the whole of it is (`state.json`, `layers.json`,
   `planes_since.json`). Journal layers carry their `rows` (each with its id); ROOT's stored planes (`plane:<layer>`) are
-  handed by count only, with their head line in `packet["lines"]` and `packet["planes"]` ({layer: {count}}: how many rows of the layer are placed at the moment, never how many are still to come): the
-  rows of a plane are NOT parsed over stdin (a day's worth is megabytes and the program has a timeout), and the stored
-  files' paths and hashes are not handed over.
+  handed by count only, with their head line in `packet["lines"]` and `packet["planes"]` ({layer: {count}}: how many rows of the layer are placed at the signal's own tick, never how many are still to come): the
+  rows of a plane are NOT parsed over stdin (a question's first folder is hundreds of megabytes and the program has a
+  timeout), and the stored files' paths and hashes are not handed over. Every layer is placed as
+  `tools/kgraph/known_at.py` says (its table, one entry for each group of columns): a row is placed when it is of one of the
+  four trade days, from 18:00 Eastern the evening before, and at or before the signal's own tick (its time first, its tape
+  position breaking a tie; a group that ended, only strictly before the signal's nanosecond). `planes_since.json` in the
+  question's folder holds EVERY column of the packet's group of each row made known since the previous question (the stored
+  rows: all 408 columns), each row with its id `plane:<layer>:<row number>`. The groups the table sends to the afterwards
+  layer, and the crypto and ng program's own trades, are not in the folder or in this packet.
 - `packet["lines"]`: every line with its `source` id and `known_at_ns` (never after `packet["moment_ns"]`).
 
 A decision may name in `rests_on` the id of any row of any layer of the whole packet, shown in the text or not

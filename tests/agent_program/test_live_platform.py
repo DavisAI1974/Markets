@@ -229,7 +229,7 @@ def test_the_four_days_carry_the_same_columns_in_the_same_order_on_every_kind_of
 
 def _crypto_ng_reason():
     from tools.kgraph import signal_packet as sp
-    return next(r for k, r in sp.PLANE_NOT_PLACED if k == "crypto-ng-tick-program-trades")
+    return sp.PLANE_OUT_WHY
 
 
 def test_every_column_of_the_2023_10_02_daily_sheets_is_placed_in_one_of_three_places():
@@ -253,7 +253,7 @@ def test_every_column_of_the_2023_10_02_daily_sheets_is_placed_in_one_of_three_p
         elif c in dp.AFTERWARDS:
             put("dipoles", c, "b", "after the event: " + dp.AFTERWARDS[c])
         else:
-            put("dipoles", c, "c", "a column the code has no group for")
+            put("dipoles", c, "x", "a column the code has no group for")
     # peaks: every Peak is after-the-fact (the graph holds the time of a peak's high, not when it became known); the
     # five columns are the cells of the Peak nodes' `pinned`, which the afterwards file carries whole.
     peak_cells = set()
@@ -264,22 +264,38 @@ def test_every_column_of_the_2023_10_02_daily_sheets_is_placed_in_one_of_three_p
         if c in peak_cells:
             put("peaks", c, "b", "a Peak: the graph holds the time of a peak's high, not when it became known")
         else:
-            put("peaks", c, "c", "not a cell of any Peak node of the trade day")
+            put("peaks", c, "x", "not a cell of any Peak node of the trade day")
     # the crypto and ng program's own trades: observation and verification only (CLAUDE.md), kept out of both
     for c in _headers(pinned, "crypto and ng 2023-10-02"):
         put("crypto and ng", c, "c", _crypto_ng_reason())
-    # the stored rows of the day: the packet's `rows` layer is read through PLANE_PROJECT (the tape's own fields, each
-    # row placed by its own latest instant); the other columns are NOT copied (size), named in the foot
+    # the stored rows of the day: the packet's `rows` layer holds all 408 columns (known_at.py: placed by the row's own tick). The
+    # packet is REALLY BUILT here, for the first real opening signal, with the stored planes of the trade day; its plane source
+    # names the columns of each placed layer.
+    import os
+    from pathlib import Path
+    src = None
+    for c in (os.environ.get("MARKETS_PLANES_GIT"), str(root / ".git")):
+        if c and Path(c).exists() and sp.PlaneSource(c).commit("2023-10-02"):
+            src = sp.PlaneSource(c)
+            break
+    if src is None:
+        pytest.skip("no git dir holds the record branch root-rows-20231002 (set MARKETS_PLANES_GIT)")
+    rows = sp.journal_from_branch(root, R0)
+    seq = sp.open_sequences(rows)[0]
+    sig = next(r for r in rows if r["sequence"] == seq)
+    question = {"sequence": seq, "tape_received_ns": sig["received"], "state": None, "lines": None, "exchange_ns": None}
+    pk = sp.build(rows, seq, 12000, store=store, platform_dir=_platform(root), question=question, planes=src)
+    assert sp.leakage_check(pk, store=store, journal_rows=rows, planes=src) == []
+    in_packet = set(pk["plane_source"]["layers"]["rows"]["columns"])
+    assert "dipoles" in pk["lines_in"]                                   # the packet really built has the dipoles section
+    aw = sp.afterwards_layers(store, "2023-10-02", pk["moment_ns"])
+    assert aw["peaks"] and {c for p in aw["peaks"] for c in p["pinned"]} >= set(_headers(pinned, "peaks 2023-10-02")) - {"high_eastern"}
     sheet_cols = _headers(stretch, "2023-10-02")
-    mine = set(sp.PLANE_PROJECT["rows"])
-    assert mine <= set(sheet_cols), sorted(mine - set(sheet_cols))
     for c in sheet_cols:
-        if c in mine:
-            put("rows", c, "a", "plane:rows:<n>, placed by the row's own latest instant (received_time_ns)")
+        if c in in_packet:
+            put("rows", c, "a", "plane:rows:<n>, placed by the row's own tick (known_at.py), every column in planes_since.json")
         else:
-            put("rows", c, "c", "stored per tick and known at the tick, but not copied into a question's files: 408 fields "
-                                "by 820,670 ticks (about 1 GB held in memory for the 85 fields of sections A to E, 323 "
-                                "outside-data fields beside); named in the foot, kept in git pinned by sha256")
+            put("rows", c, "x", "a column of the stored rows that is in no place")
     # the equality that makes a new column fail: the day's columns as sets, against the placed list
     day_columns = ({("dipoles", c) for c in _headers(pinned, "dipoles 2023-10-02")}
                    | {("peaks", c) for c in _headers(pinned, "peaks 2023-10-02")}
@@ -287,9 +303,15 @@ def test_every_column_of_the_2023_10_02_daily_sheets_is_placed_in_one_of_three_p
                    | {("rows", c) for c in sheet_cols})
     assert set(placed) == day_columns
     # the dipole sheet's columns: every one has a group, none falls to "no group"
-    assert not [k for k, (pl, w) in placed.items() if k[0] in ("dipoles", "peaks") and pl == "c"]
-    counts = {pl: sum(1 for v in placed.values() if v[0] == pl) for pl in "abc"}
-    per_sheet = {s: {pl: sum(1 for k, v in placed.items() if k[0] == s and v[0] == pl) for pl in "abc"}
+    assert not [k for k, (pl, w) in placed.items() if k[0] in ("dipoles", "peaks") and pl == "x"]
+    counts = {pl: sum(1 for v in placed.values() if v[0] == pl) for pl in "abcx"}
+    per_sheet = {s: {pl: sum(1 for k, v in placed.items() if k[0] == s and v[0] == pl) for pl in "abcx"}
                  for s in ("dipoles", "peaks", "crypto and ng", "rows")}
-    print("\ncolumn placement of the 2023-10-02 daily sheets:", counts, per_sheet)
-    assert counts["a"] + counts["b"] + counts["c"] == len(day_columns)
+    print("\ncolumn placement of the 2023-10-02 daily sheets (a packet, b afterwards layer, c the program's own, x any other):",
+          counts, per_sheet)
+    # the figures. Command: python3 -c "import openpyxl; ..." header counts of the sheets of the two workbooks: dipoles 25
+    # (17 in packet.py's SHOWN, 8 in its HELD_BACK or AFTERWARDS), peaks 5, crypto and ng 20, the stored rows 408 = 458.
+    assert counts == {"a": 425, "b": 13, "c": 20, "x": 0}, counts          # the three places 425 + 13 + 20 = 458; no other reason: 0
+    assert per_sheet == {"dipoles": {"a": 17, "b": 8, "c": 0, "x": 0}, "peaks": {"a": 0, "b": 5, "c": 0, "x": 0},
+                         "crypto and ng": {"a": 0, "b": 0, "c": 20, "x": 0}, "rows": {"a": 408, "b": 0, "c": 0, "x": 0}}
+    assert counts["a"] + counts["b"] + counts["c"] == len(day_columns) == 458

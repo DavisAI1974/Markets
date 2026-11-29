@@ -640,9 +640,12 @@ def _build_p(world, planes, q):
 
 
 def test_stored_planes_hold_only_rows_known_by_the_moment_and_every_layer_of_the_day_is_placed_or_named(world, planes):
+    from tools.kgraph import known_at as ka
     commit, groups, _ = sp.plane_catalog(planes, "2023-10-02")
     assert set(groups) == EXPECTED_ROOT_LAYERS, (sorted(set(groups) - EXPECTED_ROOT_LAYERS),
                                                  sorted(EXPECTED_ROOT_LAYERS - set(groups)))
+    by_entry = {k for k in groups if ka.placing_entry(k) is not None}        # the layers the table places in the packet
+    assert len(by_entry) == 49
     for s in world["picks"]:
         q = _stand_in_question(world, s)
         pk = _build_p(world, planes, q)
@@ -650,48 +653,55 @@ def test_stored_planes_hold_only_rows_known_by_the_moment_and_every_layer_of_the
         placed = set(pk["planes"])
         named = {p["layer"] for p in pk["planes_not_placed"]}
         assert placed | named >= EXPECTED_ROOT_LAYERS and not placed & named
+        assert placed == by_entry and EXPECTED_ROOT_LAYERS - by_entry <= named        # each of the 63 layers: placed by its entry, or named
         foot = "\n".join(pk["foot"])
         # a layer is in the foot by its name; a receipt or picture by its folder (said once, then "{") and its file name
         assert all((n in foot) if "/" not in n else (n.rpartition("/")[0] + "/{" in foot and n.rpartition("/")[2] in foot)
                    for n in named)
         assert {"crypto-ng-tick-lean-60s", "research-humps", "calc-quote_runs-facts", "calc-resting-facts",
-                "calc-leg_peaks-facts"} <= placed
-        assert "calc-research_columns" in named          # 784,130 of its 820,670 rows hold no instant
+                "calc-leg_peaks-facts", "calc-research_columns", "rows", "book-pictures"} <= placed
         assert "crypto-ng-tick-program-trades" in named   # the program's own trades: observation only
         plane_lines = [l for l in pk["lines"] if l["section"] == "planes"]
         assert {l["plane"] for l in plane_lines} == placed          # every placed layer: a line, its head
+        assert [l["plane"] for l in plane_lines] == sorted(placed, key=sp.plane_order)      # the sheet's order
         assert all(l["known_at_ns"] <= pk["moment_ns"] for l in plane_lines)
         assert "mid" not in " ".join(l["text"] for l in plane_lines).replace("middle", "").lower()      # no mid price in any plane line, whole text
         assert pk["tokens_estimated"] <= PLANES_BUDGET
-        # the whole of each layer's rows made known since the start, re-read from the stored files and checked
-        ps = sp.plane_state(planes, pk["trade_day"], pk["moment_ns"])
-        doc = {"moment_ns": pk["moment_ns"], "since_moment_ns": None,
-               "layers": sp.plane_since(planes, pk["trade_day"], None, pk["moment_ns"], ps)}
-        assert sp.plane_since_check(doc, pk["moment_ns"], planes, pk["plane_source"]) == []
-        assert {k: len(v) for k, v in doc["layers"].items()} == {k: i["count"] for k, i in ps["layers"].items()}
+        # the whole of each layer's rows made known since the start, re-read from the stored files and checked a chunk at a time
+        ps = sp.plane_state(planes, pk["trade_day"], pk["moment_ns"], pk["moment_position"])
+        head = {"moment_ns": pk["moment_ns"], "moment_position": pk["moment_position"], "since_moment_ns": None,
+                "since_position": None}
+        got = {}
+        for key in ps["layers"]:
+            masks = sp.plane_since_masks(key, head, pk["moment_ns"], planes, pk["plane_source"])
+            got[key] = 0
+            for chunk in sp.plane_since_layer(planes, ps, key, None, pk["moment_ns"], pk["moment_position"]):
+                assert sp.plane_since_rows_check(key, chunk, head, pk["moment_ns"], planes, pk["plane_source"], masks) == []
+                got[key] += len(chunk)
+        assert got == {k: i["count"] for k, i in ps["layers"].items()}
         print(f"\nseq {s} moment {pk['moment_ns']}: rows held {{layer: count}} =",
               {k: i['count'] for k, i in ps['layers'].items()}, "| named:", sorted(named))
 
 
 def test_a_plane_row_one_after_the_moment_fails_the_check_and_is_no_id(world, planes):
+    import numpy as np
     q = _stand_in_question(world, world["picks"][1])
     pk = _build_p(world, planes, q)
     key = "calc-resting-facts"
     info = pk["plane_ids"][key]
-    assert info["prefix"]
     lay = sp.plane_layer(planes, pk["plane_source"]["commit"], key, pk["plane_source"]["layers"][key]["paths"])
-    nxt = info["count"]                                     # the layer's real next row
-    assert lay.known[nxt] > pk["moment_ns"]
+    nxt = int(np.flatnonzero(lay.eligible & (lay.known > pk["moment_ns"]))[0])           # the layer's first real row known after the moment
+    assert lay.known[nxt] > pk["moment_ns"] and not sp._in_ranges(info["ranges"], nxt)
     bad = json.loads(json.dumps(pk))
     ln = next(l for l in bad["lines"] if l.get("plane") == key)
     ln.update(source=sp.plane_id(key, nxt), plane_row=nxt, known_at_ns=int(lay.known[nxt]),
               text=sp.plane_row_text(lay, key, nxt) + "; rest: planes_since.json")
     out = sp.leakage_check(bad, store=world["store"], planes=planes)
-    assert any(f"row {nxt} of {key}" in b and "after the moment" in b for b in out), out
+    assert any(f"row {nxt} of {key}" in b and "not at or before the signal's own tick" in b for b in out), out
     ids = serve.packet_ids(pk)
-    assert sp.plane_id(key, nxt - 1) in ids and sp.plane_id(key, nxt) not in ids      # the count is the bound
+    newest = sp.plane_id(key, pk["plane_ids"][key]["ranges"][-1][1] - 1)
+    assert newest in ids and sp.plane_id(key, nxt) not in ids      # the placed rows are the bound
     # a delta file carrying that row fails too
-    ps = sp.plane_state(planes, pk["trade_day"], pk["moment_ns"])
     doc = {"moment_ns": pk["moment_ns"], "since_moment_ns": None, "layers": {key: [
         {"id": sp.plane_id(key, nxt), "known_at_ns": int(lay.known[nxt]), "row": lay.row(nxt)}]}}
     assert any("after the moment" in b for b in sp.plane_since_check(doc, pk["moment_ns"]))
@@ -702,26 +712,25 @@ def test_a_plane_row_one_after_the_moment_fails_the_check_and_is_no_id(world, pl
 
 
 def test_a_real_row_within_256_ns_after_a_real_moment_is_not_placed(world, planes):
-    """Times are whole nanoseconds. A stored row of calc-resting-facts that became known at T (read from its own instant
-    columns, as Python integers, not from the layer's `known`) is not placed at a moment of T-k for k = 1 to 255: as
-    float64 the two numbers at about 1.7e18 can compare equal (the spacing there is 256 ns)."""
+    """Times are whole nanoseconds. A stored row of calc-resting-facts that became known at T (read from its own cell
+    known_received_time_ns, as a Python integer, not from the layer's `known`) is not placed at a moment of T-k for k = 1 to
+    255: as float64 the two numbers at about 1.7e18 can compare equal (the spacing there is 256 ns)."""
+    import numpy as np
     pk = _build_p(world, planes, _stand_in_question(world, world["picks"][1]))
     key = "calc-resting-facts"
     lay = sp.plane_layer(planes, pk["plane_source"]["commit"], key, pk["plane_source"]["layers"][key]["paths"])
-    nxt = pk["plane_ids"][key]["count"]                      # the layer's real next row: known after the moment
-    row = lay.table.slice(nxt, 1).to_pylist()[0]
-    t = max(int(row[c]) for c in lay.instants if row[c] is not None)
+    nxt = int(np.flatnonzero(lay.eligible & (lay.known > pk["moment_ns"]))[0])     # the layer's real next row: known after the moment
+    t = int(lay.rows_at([nxt], columns=["known_received_time_ns"])[0]["known_received_time_ns"])
     assert t > pk["moment_ns"]
     for k in (1, 100, 255):
         moment = t - k
         assert not bool(lay.placed_mask(moment)[nxt]), f"row {nxt} known at {t} is placed at the moment {moment} ({k} ns before it)"
         assert t not in {int(x) for x in lay.known[lay.placed_mask(moment)]}, (t, moment)
         one = sp.plane_state(planes, pk["trade_day"], moment)["layers"][key]
-        assert one["count"] <= nxt and sp.plane_id(key, nxt) not in {
-            r["id"] for r in sp.plane_since(planes, pk["trade_day"], None, moment, {"commit": pk["plane_source"]["commit"],
-                                                                                    "layers": {key: one}})[key]}, (t, moment)
-        # and the instant itself is placed
-    assert bool(lay.placed_mask(t)[nxt])
+        assert sp.plane_id(key, nxt) not in {
+            r["id"] for ch in sp.plane_since_layer(planes, {"commit": pk["plane_source"]["commit"], "layers": {key: one}}, key,
+                                                   None, moment) for r in ch}, (t, moment)
+    assert bool(lay.placed_mask(t)[nxt])       # and the instant itself is placed
 
 
 def _keys_of(o):
@@ -749,6 +758,14 @@ def test_no_text_or_file_a_decider_is_handed_carries_the_whole_day_row_count_of_
     docs = {}
     for f in box.iterdir():
         if f.is_file() and f.name != "question.json":
+            if f.name == "planes_since.json":
+                # the rows' own cells (hundreds of megabytes): its header is parsed; the whole text is searched for the two
+                # names the whole-day count had, and no number in it is a count (every number in a row is a stored cell)
+                t = f.read_text()
+                assert '"of": ' not in t and '"of_in_the_stored_file"' not in t
+                docs[f.name], bad = serve.read_planes_head(f)
+                assert not bad
+                continue
             texts[f.name] = f.read_text()
             if f.suffix == ".json":
                 docs[f.name] = json.loads(texts[f.name])
@@ -872,14 +889,16 @@ def test_the_reason_a_layer_is_not_a_parquet_file_is_given_only_to_a_layer_that_
 def test_the_door_refuses_a_question_whose_planes_since_file_breaks_its_own_check(world, planes, tmp_path, monkeypatch):
     # change: the first row of the first layer of the real planes_since.json is set to be known at the moment plus 1 ns
     # (a real row, one number changed); nothing else
-    real = sp.plane_since
+    real = sp.plane_since_layer
+    done = []
 
-    def since(src, day, prev, moment, ps, **kw):
-        res = real(src, day, prev, moment, ps, **kw)
-        k = next(k for k, v in res.items() if v)
-        res[k][0] = dict(res[k][0], known_at_ns=moment + 1)
-        return res
-    monkeypatch.setattr(sp, "plane_since", since)
+    def since(src, ps, key, prev, moment, *a, **kw):
+        for ch in real(src, ps, key, prev, moment, *a, **kw):
+            if ch and not done:
+                done.append(1)
+                ch = [dict(ch[0], known_at_ns=moment + 1)] + ch[1:]
+            yield ch
+    monkeypatch.setattr(sp, "plane_since_layer", since)
     q = _stand_in_question(world, world["picks"][1])
     mb = tmp_path / "mb"
     box = _scratch_question(mb, q)
@@ -909,37 +928,50 @@ def test_an_earlier_planes_since_file_is_taken_only_of_the_same_trade_day_and_so
     srv = serve.Server(mb, world["root"], world["plat"], PLANES_BUDGET, "run:0090", planes=planes)
     srv.once()
     f = ba / "planes_since.json"
-    doc = json.loads(f.read_text())
-    # change: the source commit written in the earlier question's real planes_since.json is set to forty zeros
-    doc["source"] = dict(doc["source"], commit="0" * 40)
-    f.write_text(json.dumps(doc))
+    real_text = f.read_text()
+    doc, bad = serve.read_planes_head(f)
+    assert not bad and doc["since_moment_ns"] is None
+    real_commit = doc["source"]["commit"]
+    # change: the source commit written in the earlier question's real planes_since.json is set to forty zeros (the file's text
+    # is the real one with that one string replaced; its rows are not read)
+    f.write_text(real_text.replace(real_commit, "0" * 40, 1))
     bb = _scratch_question(mb, _stand_in_question(world, b))
     srv.once()
-    assert json.loads((bb / "planes_since.json").read_text())["since_moment_ns"] is None
+    assert serve.read_planes_head(bb / "planes_since.json")[0]["since_moment_ns"] is None
     # change: instead the trade day written in it is another one, and the commit is the real one again
-    doc["source"] = dict(doc["source"], commit=json.loads((bb / "planes_since.json").read_text())["source"]["commit"])
-    doc["trade_day"] = "2023-10-03"
-    f.write_text(json.dumps(doc))
+    f.write_text(real_text.replace('"trade_day": "2023-10-02"', '"trade_day": "2023-10-03"', 1))
     shutil.rmtree(bb)
     bb = _scratch_question(mb, _stand_in_question(world, b))
     srv.once()
-    assert json.loads((bb / "planes_since.json").read_text())["since_moment_ns"] is None
+    assert serve.read_planes_head(bb / "planes_since.json")[0]["since_moment_ns"] is None
 
 
 def test_the_door_writes_planes_afterwards_references_and_one_decision_per_line(world, planes, tmp_path):
+    from collections import Counter
     mb = tmp_path / "mb"
     qs = {s: _stand_in_question(world, s) for s in world["picks"]}
     boxes = {s: _scratch_question(mb, qs[s]) for s in world["picks"]}
     srv = serve.Server(mb, world["root"], world["plat"], PLANES_BUDGET, "run:0090", planes=planes)
     srv.once()
-    docs = {}
+    docs, counts = {}, {}
     for s in world["picks"]:
         box = boxes[s]
         for f in ("state.json", "layers.json", "planes_since.json", "brief.md", "packet.json"):
             assert (box / f).exists(), (s, f)
-        docs[s] = json.loads((box / "planes_since.json").read_text())
+        docs[s], bad = serve.read_planes_head(box / "planes_since.json")
+        assert not bad
         pk = _build_p(world, planes, qs[s])
-        assert sp.plane_since_check(docs[s], pk["moment_ns"], planes, pk["plane_source"]) == []
+        # the file's rows, one at a time: the header and each layer's rows checked against the stored file
+        counts[s] = Counter()
+        by_layer = {}
+        for key, r in serve.planes_since_rows(box / "planes_since.json"):
+            by_layer.setdefault(key, []).append(r)
+            counts[s][key] += 1
+            if len(by_layer[key]) >= 20000:
+                assert sp.plane_since_rows_check(key, by_layer.pop(key), docs[s], pk["moment_ns"], planes, pk["plane_source"]) == []
+        for key, rows in by_layer.items():
+            assert sp.plane_since_rows_check(key, rows, docs[s], pk["moment_ns"], planes, pk["plane_source"]) == []
+        assert sp.plane_since_header_check(docs[s], pk["moment_ns"]) == []
         layers = json.loads((box / "layers.json").read_text())
         assert {f"plane:{k}" for k in pk["planes"]} <= set(layers) and "other_rules" in layers
         brief = (box / "brief.md").read_text()
@@ -952,29 +984,32 @@ def test_the_door_writes_planes_afterwards_references_and_one_decision_per_line(
         assert sp.afterwards_check(aw, pk["moment_ns"]) == []
         assert aw["stored_planes"] and all(v["id_prefix"].startswith("afterwards:plane:") for v in aw["stored_planes"].values())
         rr = aw["stored_planes"]["calc-resting-facts"]
-        assert rr["rows_after"] == rr["source"].get("rows_after", rr["rows_after"]) and rr["row_range"][0] == pk["plane_ids"]["calc-resting-facts"]["count"]
+        last = pk["plane_ids"]["calc-resting-facts"]["ranges"][-1][1]
+        assert rr["row_ranges"][-1][0] == last and counts[s]["calc-resting-facts"] == pk["plane_ids"]["calc-resting-facts"]["count"]
     # the chain: each file holds only the rows made known since the previous question, and names the earlier files
     a, b, c = (docs[s] for s in world["picks"])
     assert a["since_moment_ns"] is None and a["earlier_files"] == []
     assert b["since_moment_ns"] == a["moment_ns"] and b["earlier_files"] == [f"../q-{world['picks'][0]}/planes_since.json"]
     assert c["since_moment_ns"] == b["moment_ns"] and len(c["earlier_files"]) == 2
-    n_whole = sum(len(v) for v in a["layers"].values())
-    assert sum(len(v) for v in a["layers"].values()) + sum(len(v) for v in b["layers"].values()) \
-        + sum(len(v) for v in c["layers"].values()) == sum(i["count"] for i in _build_p(
-            world, planes, qs[world["picks"][2]])["plane_ids"].values()) and n_whole > 0
+    assert b["since_position"] == a["moment_position"] and c["since_position"] == b["moment_position"]
+    pk_last = _build_p(world, planes, qs[world["picks"][2]])
+    whole = {k: sum(counts[s][k] for s in world["picks"]) for k in pk_last["plane_ids"]}
+    assert whole == {k: i["count"] for k, i in pk_last["plane_ids"].items()} and sum(counts[world["picks"][0]].values()) > 0
     # a decision may name a plane id that is in a delta file and not in the text, and one past the count or from the
     # afterwards file is refused
     s = world["picks"][1]
     box = boxes[s]
     pk = _build_p(world, planes, qs[s])
-    cut_id = "plane:calc-resting-facts:3"
-    assert cut_id not in {l["source"] for l in pk["lines"]} and cut_id in {r["id"] for r in docs[world["picks"][0]]["layers"]["calc-resting-facts"]}
-    _decide(mb, s, action="skip", why="Named a plane row in an earlier delta file.", rests_on=["state:dipole", cut_id])
     s0 = world["picks"][0]
     pk0 = _build_p(world, planes, qs[s0])
-    past = sp.plane_id("calc-resting-facts", pk0["plane_ids"]["calc-resting-facts"]["count"])      # first row past the count
+    first = pk0["plane_ids"]["calc-resting-facts"]["ranges"][0][0]
+    cut_id = sp.plane_id("calc-resting-facts", first)
+    assert cut_id not in {l["source"] for l in pk["lines"]}
+    assert any(r["id"] == cut_id for k, r in serve.planes_since_rows(boxes[s0] / "planes_since.json") if k == "calc-resting-facts")
+    _decide(mb, s, action="skip", why="Named a plane row in an earlier delta file.", rests_on=["state:dipole", cut_id])
+    past = sp.plane_id("calc-resting-facts", pk0["plane_ids"]["calc-resting-facts"]["ranges"][-1][1])      # first row past the placed ones
     _decide(mb, s0, action="skip", why="Past the count.", rests_on=[past])
-    aw_id = "afterwards:plane:calc-resting-facts:" + str(pk["plane_ids"]["calc-resting-facts"]["count"])
+    aw_id = "afterwards:plane:calc-resting-facts:" + str(pk["plane_ids"]["calc-resting-facts"]["ranges"][-1][1])
     s2 = world["picks"][2]
     _decide(mb, s2, action="skip", why="An id of the afterwards file.", rests_on=[aw_id])
     srv.once()
@@ -1002,7 +1037,7 @@ def test_a_program_is_handed_each_plane_by_count_and_head_never_its_rows_or_path
     box = _scratch_question(mb, _stand_in_question(world, world["picks"][1]))
     srv = serve.Server(mb, world["root"], world["plat"], PLANES_BUDGET, "unused", program=prog, planes=planes)
     srv.once()
-    assert json.loads((box / "answer.json").read_text())["why"].startswith("ok calc-")
+    assert json.loads((box / "answer.json").read_text())["why"].startswith("ok ")
     handed = {k: v for k, v in pk.items() if k not in ("plane_ids", "plane_source")}
     text = json.dumps(handed)
     paths = [x for v in pk["plane_source"]["layers"].values() for x in v["paths"]]
@@ -1019,7 +1054,8 @@ def test_a_tick_of_the_signals_own_nanosecond_is_placed_only_at_or_before_the_si
     import numpy as np
     commit, groups, _ = sp.plane_catalog(planes, "2023-10-02")
     lay = sp.plane_layer(planes, commit, "rows", groups["rows"])
-    i = int(np.nonzero(np.diff(lay.known) == 0)[0][0])
+    same = np.diff(lay.known) == 0
+    i = int(np.flatnonzero(same & lay.eligible[:-1] & lay.eligible[1:])[0])      # a pair of ticks of the trade day itself
     t, p0, p1 = int(lay.known[i]), int(lay.pos[i]), int(lay.pos[i + 1])
     assert int(lay.known[i + 1]) == t and p1 > p0
     print(f"\nthe ticks at row {i} and {i + 1} of the rows plane share the nanosecond {t}; their positions are {p0} and {p1}")
@@ -1038,3 +1074,136 @@ def test_a_tick_of_the_signals_own_nanosecond_is_placed_only_at_or_before_the_si
         m = lay.placed_mask(sig["received"], sig["position"])
         assert bool(m[sig["position"]]) and not bool(m[sig["position"] + 1:].any())
         assert pk["plane_ids"]["rows"]["count"] == int(m.sum())
+
+
+# ---- A: every column, a part at a time (ticket 38) ---------------------------------------------------------------------
+
+def test_a_questions_folder_holds_every_column_of_every_row_made_known_since_the_previous_question(world, planes, tmp_path):
+    """The stored rows are read with all their 408 columns (no ten-column projection); a question's folder holds each row's every
+    cell; the brief still shows the count and head and says where the rest is. The size of the folder is measured."""
+    import io
+    import pyarrow.parquet as pq
+    from tools.kgraph import known_at as ka
+    assert not hasattr(sp, "PLANE_PROJECT") and not hasattr(sp, "PLANE_COLUMNS_OUT")
+    s = world["picks"][0]
+    q = _stand_in_question(world, s)
+    mb = tmp_path / "mb"
+    box = _scratch_question(mb, q)
+    serve.Server(mb, world["root"], world["plat"], PLANES_BUDGET, "run:0090", planes=planes).once()
+    pk = _build_p(world, planes, q)
+    keys, first, n = {}, {}, {}
+    for key, r in serve.planes_since_rows(box / "planes_since.json"):
+        keys.setdefault(key, set()).add(tuple(sorted(r["row"])))
+        first.setdefault(key, r)
+        n[key] = n.get(key, 0) + 1
+    assert n == {k: i["count"] for k, i in pk["plane_ids"].items() if i["count"]}          # a layer with no row placed has none in the file
+    for key, ks in keys.items():
+        assert len(ks) == 1 and list(ks)[0] == tuple(sorted(pk["plane_source"]["layers"][key]["columns"])), key     # every row holds every column
+    commit, groups, _ = sp.plane_catalog(planes, "2023-10-02")
+    footer = pq.ParquetFile(io.BytesIO(planes.blob(commit, groups["rows"][0]))).schema_arrow.names
+    assert len(footer) == 408 and sorted(first["rows"]["row"]) == sorted(footer) == sorted(pk["plane_source"]["layers"]["rows"]["columns"])
+    # a stored cell of each section, read again with pyarrow itself (not through the layer): the first placed row of the rows plane
+    cols = ["position_on_tape", "received_time_ns", "best_bid_moved_from", "x10_precip_in_phl", "x02_gfs_hour_9_gw_temp_f", "row_label"]
+    cols = [c for c in cols if c in footer]
+    got = pq.ParquetFile(io.BytesIO(planes.blob(commit, groups["rows"][0]))).read(columns=cols)
+    i = int(first["rows"]["id"].rsplit(":", 1)[1])
+    for c in cols:
+        v = got.column(c)[i].as_py()
+        assert first["rows"]["row"][c] == (None if v != v else v), c
+    brief = (box / "brief.md").read_text()
+    assert "planes_since.json" in brief and "not copied" not in brief and "398 columns" not in brief
+    sizes = sorted(((f.stat().st_size, f.name) for f in box.iterdir() if f.is_file()), reverse=True)
+    whole = sum(x for x, _ in sizes)
+    print(f"\nthe folder of question {s} (the first of the trade day) holds {whole} bytes; its files by size: {sizes[:5]}")
+    assert sizes[0][1] == "planes_since.json" and sizes[0][0] > 0.9 * whole
+
+
+# ---- B4: the afterwards groups are kept, the program's own trades are in neither place -----------------------------------
+
+def test_every_group_the_table_sends_to_the_afterwards_layer_is_kept_and_the_programs_own_are_in_neither_place(world, planes):
+    import io
+    import pyarrow.parquet as pq
+    from tools.kgraph import known_at as ka
+    q = _stand_in_question(world, world["picks"][1])
+    pk = _build_p(world, planes, q)
+    ps = sp.plane_state(planes, pk["trade_day"], pk["moment_ns"], pk["moment_position"])
+    after = sp.plane_afterwards(planes, pk["trade_day"], pk["moment_ns"], ps, pk["moment_position"])
+    commit, groups, _ = sp.plane_catalog(planes, "2023-10-02")
+    copied = by_ref = 0
+    for layer in ka.layers():
+        lay = sp.plane_layer(planes, commit, layer, groups[layer])
+        want = ka.split(layer, lay.all_columns)
+        if want["afterwards"]:
+            e = after[layer]
+            assert e["id_prefix"] == f"afterwards:plane:{layer}:"
+            assert e.get("columns_afterwards_for_every_row", want["afterwards"]) == want["afterwards"], layer
+            assert ("rows" in e) != ("by_reference" in e), layer          # copied, or named by branch, file and rows by position
+            if "rows" in e:
+                copied += 1
+                assert len(e["rows"]) == lay.n and all(list(r["row"]) == want["afterwards"] or not lay.docs for r in e["rows"]), layer
+            else:
+                by_ref += 1
+                ref = e["by_reference"]
+                assert ref["branch"] == "root-rows-20231002" and ref["commit"] == commit and ref["stored_file"] == groups[layer]
+                assert ref["sha256"] == lay.sha256 and "not copied" in ref["why"], layer
+        if want["out"]:
+            assert layer not in after or not any(c in json.dumps(after[layer]) for c in (f'"{x}"' for x in want["out"])), layer
+            name = next(p for p in pk["planes_not_placed"] if p["layer"] == layer) if layer not in pk["planes"] else None
+            assert name is None or name["reason"] == sp.PLANE_OUT_WHY
+    assert copied > 0 and by_ref > 0
+    # the program's own trades: in no entry of the afterwards file, named in the foot with the rule as the reason
+    assert "crypto-ng-tick-program-trades" not in after and "trade-renders-index" not in after
+    assert {"crypto-ng-tick-program-trades", "trade-renders-index"} <= {p["layer"] for p in pk["planes_not_placed"]}
+    foot = "\n".join(pk["foot"])
+    assert sp.PLANE_OUT_WHY in foot and "crypto-ng-tick-turns (" in foot and "crypto-ng-tick-tape-trades (" in foot
+    # one copied layer against pyarrow's own read of the stored file: dipoles-pinned (741 rows, 24 columns, all afterwards)
+    e = after["dipoles-pinned"]
+    stored = pq.ParquetFile(io.BytesIO(planes.blob(commit, groups["dipoles-pinned"][0]))).read().to_pylist()
+    assert len(e["rows"]) == len(stored) == 741 and e["rows"][0]["id"] == "afterwards:plane:dipoles-pinned:0"
+    for c in ("born_eastern", "dipole", "native_known_second_ns"):
+        v = stored[0].get(c)
+        assert e["rows"][0]["row"].get(c) == (v.isoformat() if hasattr(v, "isoformat") else v), c
+
+
+# ---- E3: no row ahead of its time (ticket 38) ------------------------------------------------------------------------------
+
+E3_LAYERS = {"tick": "rows", "tick, time from the rows": "calc-book_totals", "known": "calc-resting-facts",
+             "moment": "crypto-ng-tick-lean-60s", "end": "research-moves", "end, strictly earlier": "research-humps"}
+
+
+def test_a_real_row_known_just_after_a_real_signals_tick_is_not_in_that_packet_and_is_in_the_packet_of_a_later_signal(world, planes):
+    """For one layer of each placement kind (E3_LAYERS), on the real rows of trade day 2023-10-02: the first real row of the layer
+    that is placed by the tick of the LAST of the three real opening signals and not by the tick of the FIRST is, by the layer's own
+    time and position, the earliest row after the first signal's tick. It is not placed in the first question's packet, and it is
+    in the packet of the last. The instants and positions used (printed with the check): the first signal is received at
+    1696199400005347961, position 7438; the last at 1696201106451754059, position 9679; the row each layer gives is
+      rows row 7439 and calc-book_totals row 7439: known at 1696199400005347961, position 7439 (the first signal's own
+        nanosecond, a LATER position: the tie the position breaks);
+      calc-resting-facts row 1296: known at 1696199400005519527, position 7440;
+      crypto-ng-tick-lean-60s row 492: known at 1696199400648391639, position 7469;
+      research-moves row 400: end known at 1696199400005758321, position 7443;
+      research-humps row 60: ended at 1696199415831929010 (no position on the row; placed only strictly before a nanosecond)."""
+    import numpy as np
+    first, last = world["picks"][0], world["picks"][2]
+    s1 = next(r for r in world["rows"] if r["sequence"] == first)
+    s2 = next(r for r in world["rows"] if r["sequence"] == last)
+    assert (s1["received"], s1["position"], s2["received"], s2["position"]) == (
+        1696199400005347961, 7438, 1696201106451754059, 9679)
+    pk1, pk2 = _build_p(world, planes, _stand_in_question(world, first)), _build_p(world, planes, _stand_in_question(world, last))
+    ids1, ids2 = serve.packet_ids(pk1), serve.packet_ids(pk2)
+    for kind, key in E3_LAYERS.items():
+        lay = sp.plane_layer(planes, pk1["plane_source"]["commit"], key, pk1["plane_source"]["layers"][key]["paths"])
+        m1, m2 = lay.placed_mask(s1["received"], s1["position"]), lay.placed_mask(s2["received"], s2["position"])
+        cand = np.flatnonzero(lay.eligible & ~m1 & m2)
+        assert len(cand), (kind, key)
+        order = np.lexsort((cand, lay.pos[cand] if lay.pos is not None else cand, lay.known[cand]))
+        r = int(cand[order[0]])
+        t, pos = int(lay.known[r]), None if lay.pos is None else int(lay.pos[r])
+        print(f"\\n{kind}: {key} row {r} is known at {t} (position {pos}); the first tick is ({s1['received']}, {s1['position']}), "
+              f"the last ({s2['received']}, {s2['position']})")
+        assert t > s1["received"] or (t == s1["received"] and pos is not None and pos > s1["position"]), (kind, key)
+        assert t <= s2["received"] and not bool(m1[r]) and bool(m2[r])
+        assert not sp._in_ranges(pk1["plane_ids"][key]["ranges"], r) and sp._in_ranges(pk2["plane_ids"][key]["ranges"], r)
+        assert sp.plane_id(key, r) not in ids1 and sp.plane_id(key, r) in ids2, (kind, key, r)
+        if lay.entry["strict"]:
+            assert t < s2["received"]            # a strict group is placed only strictly before the signal's nanosecond
