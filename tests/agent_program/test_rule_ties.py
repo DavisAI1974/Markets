@@ -648,3 +648,29 @@ def test_session_run_stays_for_an_agent_run_and_exactly_one_of_the_two_is_requir
     ties = [e for e in GraphStore(dirs["markets-data"], graph_dir=dst).edges("DERIVED_FROM")
             if e["attrs"].get("what", "").startswith("the claim's quote stands")]
     assert len(ties) == 503 and all(e["attrs"]["run"] == "run:0430" and "made_by" not in e["attrs"] for e in ties)
+
+
+# ---- what the scratch graph (29629bb4, NOT in the real record) gives with the new rule ------------------------------------
+# Counts read by the builder from `python3 -m tools.kgraph.rule_ties tie --run run:0368 --graph-dir <copy of 29629bb4's graph>`.
+# The scratch graph already holds the 503 ties of the seventeen CL versions (run:0368), so they come out unchanged.
+
+CX_TIES_ON_SCRATCH = {"CX01": 7, "CX02": 6, "CX03": 7, "CX04": 6, "CX05": 8, "CX06": 7, "CX07": 8, "CX08": 7,
+                      "CX10": 6, "CX11": 7, "CX12": 7, "CX13": 6, "CX14": 6}
+
+
+def test_scratch_29629bb4_all_thirty_tie_591_ties_503_unchanged_88_new_and_a_second_run_writes_nothing(scratch, tmp_path):
+    _, d, graph = scratch
+    dst = tmp_path / "graph"
+    shutil.copytree(graph, dst)
+    first = rule_ties.tie(GraphStore(d["markets-data"], graph_dir=dst), d, "run:0368", "code:tools.kgraph.rule_ties@test")
+    second = rule_ties.tie(GraphStore(d["markets-data"], graph_dir=dst), d, "run:0368", "code:tools.kgraph.rule_ties@test")
+    s = rule_ties.summary(first)
+    assert (s["rule_versions"], s["with_ties"], s["without_ties"], s["ties"]) == (30, 30, 0, 591)
+    assert s["written"] == {"new": 88, "revised": 0, "unchanged": 503}
+    assert rule_ties.summary(second)["written"] == {"new": 0, "revised": 0, "unchanged": 591}
+    assert s["not_found"] == 0 and s["set_aside_closed_scope"] == 10
+    got = {p["rule"]: len(p["tied"]) for p in first["plans"] if p["rule"].startswith("CX")}
+    assert got == CX_TIES_ON_SCRATCH and sum(got.values()) == 88
+    assert sum(len(p["tied"]) for p in first["plans"] if p["rule"].startswith("CL")) == 503
+    for p in first["plans"]:                                  # CX09 and CX15 have no rule version: not among the 30
+        assert p["rule"] not in ("CX09", "CX15")
