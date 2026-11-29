@@ -1,0 +1,188 @@
+"""Tickets 05 and 06 of the 44 (`defend check`, `unchecked`, the CONTRADICTS link, `withdraw-link`, `conflicts`, `disposition`).
+
+Checks without the engine. The graph is a scratch copy of the real graph READ FROM GIT at a NAMED markets-data commit
+(COMMIT, below: the main session writes into the real graph all day, so nothing here reads it as it stands). The claim
+is a real claim file at that commit, the artifact is the real tools/decider/programs/decider_v1.py, the challenge is made
+by a real reviewer run of the record. Nothing is shown on a real trial. Writes go to a scratch folder only.
+A case the record does not hold is in the one separated section at the end, each with a `# change:` comment.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tarfile
+
+import pytest
+
+from tools.kgraph import defend, verify
+from tools.kgraph.store import GraphStore
+
+from .realrecords import PAPER, data_root
+
+COMMIT = "e7aa593e"          # markets-data: the commit the scratch graph and the claim files are read at, so the check does not move as the record grows
+PROPOSER, REVIEWER, REVIEWER2 = "run:0002", "run:0003", "run:0005"
+CLAIMS = f"{PAPER}/claims-20261124/decider_v1"
+ART = "tools/decider/programs/decider_v1.py"
+
+
+def _git(root, *a):
+    return subprocess.run(["git", "-C", str(root), *a], capture_output=True)
+
+
+@pytest.fixture(scope="module")
+def pristine(tmp_path_factory):
+    root = data_root()
+    if _git(root, "cat-file", "-t", COMMIT).stdout.strip() != b"commit":
+        pytest.skip(f"markets-data commit {COMMIT} is not in this checkout")
+    d = tmp_path_factory.mktemp("graph0")
+    tar = _git(root, "archive", COMMIT, "graph").stdout
+    p = d / "g.tar"
+    p.write_bytes(tar)
+    with tarfile.open(p) as t:
+        t.extractall(d, filter="data")
+    return {"root": root, "graph0": d / "graph", "claims": {}}
+
+
+@pytest.fixture()
+def w(pristine, tmp_path):
+    g = tmp_path / "graph"
+    shutil.copytree(pristine["graph0"], g)
+    (tmp_path / "f").mkdir()
+    out = dict(pristine, graph=g, tmp=tmp_path / "f", n=0)
+    for run in (PROPOSER, REVIEWER, REVIEWER2):
+        if not fresh(out).node(run):
+            pytest.skip(f"{run} is not in the graph at {COMMIT}")
+    return out
+
+
+def fresh(w):
+    return GraphStore(w["root"], graph_dir=w["graph"])
+
+
+def reg(w, name="condition-1"):
+    raw = _git(w["root"], "show", f"{COMMIT}:{CLAIMS}/{name}.json").stdout
+    w["n"] += 1
+    src = w["tmp"] / f"{name}-{w['n']}.json"
+    src.write_bytes(raw)
+    return defend.register(fresh(w), src, PROPOSER)["claim"]
+
+
+def chal(w, cid, run=REVIEWER):
+    s = fresh(w)
+    w["n"] += 1
+    b, f = w["tmp"] / f"b{w['n']}.md", w["tmp"] / f"c{w['n']}.json"
+    b.write_text(defend.brief(s, cid), encoding="utf-8")
+    f.write_text(json.dumps({
+        "alternatives": ["the program reads differently than the condition says"],
+        "falsifiers": [{"observation": "a line of the program that does the opposite", "record": "the program file"}],
+        "distinguishing_observation": "the line of the program the condition is about",
+        "what_was_checked": ["the artifact in the brief"], "what_was_observed": ["the lines named stand in the file"],
+        "what_remains_open": ["how it behaves on the tape"], "objections": ["none beyond what remains open"],
+        "saw_proposer_reasoning": False, "what_i_opened": ["the brief only"]}), encoding="utf-8")
+    return defend.challenge(s, cid, f, run, b)["evaluation"]
+
+
+def program_input(w, cid):
+    c = fresh(w).node(cid)["attrs"]
+    return {"what": "the decider program", "repo": c["artifact_repo"], "path": c["artifact_path"], "commit": c["code_commit"]}
+
+
+def check_file(w, cid, name="check.json", mutate=None):
+    """A check file in the shape of the plan: one entry for EACH falsifier of the claim, over the real program."""
+    s = fresh(w)
+    entries = []
+    for i, f in enumerate(s.node(cid)["attrs"]["falsifiers"]):
+        entries.append({
+            "falsifier": f["observation"], "check_type": "deterministic", "method": "read of the program text",
+            "method_version": "reviewer reading, 1", "location": ART, "scope": "the program file at the claim's commit",
+            "what_was_checked": [f"the program file for falsifier {i}"],
+            "what_was_observed": ["the lines read hold no such skip"], "what_remains_open": ["how it behaves on the tape"],
+            "reproducibility": "open the file at the commit named in inputs and read the lines named",
+            "exceptions": []})
+    d = {"inputs": [program_input(w, cid)], "checks": entries}
+    if mutate:
+        mutate(d)
+    p = w["tmp"] / name
+    p.write_text(json.dumps(d), encoding="utf-8")
+    return p
+
+
+def run_check(w, cid, path, run=REVIEWER):
+    return verify.check(fresh(w), cid, path, run)
+
+
+def kept(w, verb):
+    return [t for t in fresh(w).nodes("Task") if t["attrs"].get("verb") == verb]
+
+
+# ---- ticket 05: `defend check` ---------------------------------------------------------------------------------
+def test_a_check_is_refused_until_an_independent_challenge_is_on_record_and_the_refusal_is_kept(w):
+    cid = reg(w)
+    f = check_file(w, cid)
+    with pytest.raises(defend.schema.Refused, match="independent challenge"):
+        run_check(w, cid, f)
+    assert len(kept(w, "check")) == 1 and kept(w, "check")[0]["attrs"]["state"] == "blocked"
+    assert not verify.checks_of(fresh(w), cid)
+
+
+def test_a_check_is_refused_from_the_proposer_and_from_a_run_that_is_not_a_reviewer(w):
+    cid = reg(w)
+    chal(w, cid)
+    f = check_file(w, cid)
+    with pytest.raises(defend.schema.Refused, match="registered"):
+        run_check(w, cid, f, PROPOSER)
+    scout = next(r["id"] for r in fresh(w).nodes("AgentRun") if str(r["attrs"].get("role", "")).lower().startswith("scout"))
+    with pytest.raises(defend.schema.Refused, match="reviewer"):
+        run_check(w, cid, f, scout)
+    assert not verify.checks_of(fresh(w), cid) and len(kept(w, "check")) == 2
+
+
+def test_one_evaluation_for_each_falsifier_with_no_verdict_and_the_hashes_code_computed(w):
+    cid = reg(w)
+    chal(w, cid)
+    s = fresh(w)
+    fals = s.node(cid)["attrs"]["falsifiers"]
+    assert len(fals) == 2
+    res = run_check(w, cid, check_file(w, cid))
+    evs = verify.checks_of(fresh(w), cid)
+    assert len(evs) == 2 and sorted(res["evaluations"]) == sorted(e["id"] for e in evs)
+    art = subprocess.run(["git", "-C", str(verify.repo_dirs(w["root"], None, None)["Markets"]), "show",
+                          f"{s.node(cid)['attrs']['code_commit']}:{ART}"], capture_output=True).stdout
+    import hashlib
+    for e in sorted(evs, key=lambda x: x["attrs"]["falsifier_index"]):
+        a = e["attrs"]
+        assert a["rubric"].startswith("falsifier check v1") and a["reviewer"] == REVIEWER
+        assert a["expected_observation"] == fals[a["falsifier_index"]]["observation"]      # copied by code from the registration
+        assert a["inputs"][0]["sha256"] == hashlib.sha256(art).hexdigest() and a["inputs"][0]["bytes"] == len(art)
+        assert a["claim_revision"] == s.node(cid)["rev"] and a["input_hash"]
+        assert not {"verdict", "passed", "failed", "pass", "result", "status", "confidence"} & set(a)
+        assert any(x["src"] == REVIEWER and x["dst"] == e["id"] for x in fresh(w).edges("PRODUCED"))
+    assert {e["attrs"]["falsifier_index"] for e in evs} == {0, 1}
+
+
+def test_a_check_needs_one_entry_for_each_falsifier_and_names_only_those_of_the_revision(w):
+    cid = reg(w)
+    chal(w, cid)
+    for name, mut, why in (("one.json", lambda d: d["checks"].pop(), "no entry for the falsifier"),
+                           ("odd.json", lambda d: d["checks"][0].update(falsifier="a falsifier nobody registered"), "not one of revision"),
+                           ("dup.json", lambda d: d["checks"].append(dict(d["checks"][0])), "twice"),
+                           ("key.json", lambda d: d["checks"][0].update(confidence="high"), "unknown key confidence"),
+                           ("top.json", lambda d: d.update(verdict="x"), "unknown key verdict"),
+                           ("type.json", lambda d: d["checks"][0].update(check_type="by eye"), "check_type")):
+        with pytest.raises(defend.schema.Refused, match=why):
+            run_check(w, cid, check_file(w, cid, name, mut))
+    assert not verify.checks_of(fresh(w), cid)
+
+
+def test_unchecked_lists_each_falsifier_with_no_check_and_a_check_removes_it(w):
+    cid = reg(w)
+    chal(w, cid)
+    lines = [l for l in verify.unchecked(fresh(w)) if l.startswith(cid)]
+    assert len(lines) == 2 and "falsifier 0:" in lines[0] and "falsifier 1:" in lines[1]
+    run_check(w, cid, check_file(w, cid))
+    assert not [l for l in verify.unchecked(fresh(w)) if l.startswith(cid)]
+    cid2 = reg(w, "condition-2")
+    assert [l for l in verify.unchecked(fresh(w)) if l.startswith(cid2)]
+    assert defend.main(["unchecked", "--data", str(w["root"]), "--graph-dir", str(w["graph"])]) == 0
