@@ -12,6 +12,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -360,7 +361,7 @@ def test_verdict_labels_are_refused_and_ordinary_words_are_not(world):
         with pytest.raises(schema.Refused, match=r"what_remains_open.*carries the word"):
             _challenge(world, cid, what_remains_open=[text])
     for i, text in enumerate(("it is inconclusive whether it held", "supported within scope, said the note",
-                              "so it Needs More Evidence before trial", "a refuted-with-evidence reading is not made here")):
+                              "so it Needs More Evidence before trial")):   # (the joined small form "refuted-with-evidence" moved to refused, ticket 02 point 2: it is the label written small)
         assert _challenge(world, cid, what_remains_open=[text], name=f"lowsent{i}.json")["new"] >= 1
     # a field whose WHOLE value is one plain form
     for text in ("verdict", "passed", "FAILED", "pass", "fail", "pass/fail", "proven", "Disproven", "approved", "rejected"):
@@ -856,3 +857,44 @@ def test_an_upper_case_label_inside_a_sentence_is_refused_with_any_gap(world, te
     cid = _reg(world, "labels-up")["claim"]
     with pytest.raises(schema.Refused, match=r"what_remains_open.*carries the word"):
         _challenge(world, cid, what_remains_open=[text])
+
+
+@pytest.mark.parametrize("text", ["we saw supported_within_scope here", "it reads needs-more-evidence in the file",
+                                  "a Refuted_With_Evidence line", "x blocked-input_scope y", "the superseded-retained one",
+                                  "so it needs more-evidence here"])
+def test_a_label_written_small_with_an_underscore_or_hyphen_inside_a_sentence_is_refused(world, text):
+    cid = _reg(world, "labels-small")["claim"]
+    with pytest.raises(schema.Refused, match=r"what_remains_open.*carries the word"):
+        _challenge(world, cid, what_remains_open=[text])
+
+
+def test_the_same_words_in_lower_case_with_spaces_inside_a_sentence_are_still_accepted(world):
+    cid = _reg(world, "labels-prose")["claim"]
+    _challenge(world, cid, what_remains_open=["the evidence is supported within the scope, and more evidence is needed; the old one was superseded and retained"])
+
+
+def test_build_notes_say_the_revises_link_is_built_beside_the_line_that_said_not_yet():
+    lines = (Path(defend.__file__).parent / "BUILD_NOTES_DEFEND.md").read_text().splitlines()
+    first = next(i for i, l in enumerate(lines) if "Not built yet: a REVISES link on a revision" in l)
+    later = [l for l in lines[first + 1:] if "the REVISES link between claim files is built (Markets dc44b3a)" in l]
+    assert later, "the note that says the REVISES link is built is gone, or stands before the line that said not yet"
+
+
+def test_the_other_bytes_of_the_same_claim_are_stored_on_the_claim_file_artifact_and_shown(world):
+    s = world["store"]
+    cid = _reg(world, "otherbytes", name="ob1.json")["claim"]
+    art = _artifacts(s, cid)[0]
+    first_sha = art["attrs"]["sha256"]
+    p = world["tmp"] / "ob2.json"                                     # same content, other bytes
+    p.write_text(json.dumps(_claim(world, "otherbytes"), indent=2), encoding="utf-8")
+    second = hashlib.sha256(p.read_bytes()).hexdigest()
+    assert second != first_sha
+    n_art, rev = len(s.nodes("Artifact")), s.node(cid)["rev"]
+    defend.register(s, p, PROPOSER)
+    defend.register(s, p, PROPOSER)                                   # again: nothing more is added
+    node = s.node(art["id"])
+    assert node["attrs"]["other_bytes"] == [{"sha256": second, "run": PROPOSER}]
+    assert node["attrs"]["sha256"] == first_sha and node["attrs"]["claim_file"] == art["attrs"]["claim_file"]
+    assert [l["attrs"]["sha256"] for l in s.history(art["id"])] == [first_sha] * len(s.history(art["id"]))   # the first bytes stay on every line
+    assert len(s.nodes("Artifact")) == n_art and s.node(cid)["rev"] == rev
+    assert second in defend.show(s, cid, PROPOSER)
