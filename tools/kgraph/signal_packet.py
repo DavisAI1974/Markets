@@ -298,14 +298,25 @@ def _fact_name(i, fact, taken):
     return name
 
 
+STATE_BASIS = "the state's own known_at_tape_ns"
+
+
+def state_known_at(state):
+    """The time a state says it is known at (its own known_at_tape_ns), None when it holds none. A line of the state takes
+    this time, never the signal's moment handed in: the leak check then compares two different things."""
+    t = _g(state, "known_at_tape_ns")
+    return t if type(t) is int else None
+
+
 def state_lines(question, moment):
     """(lines in priority order, {"book_bid": n, "book_ask": n, "left_out": [...]}) from a question's state."""
     state = question.get("state")
     out = []
+    known = state_known_at(state)
 
     def add(src, body):
         out.append({"section": "data_at_signal", "text": f"{src} | {body}", "source": src, "sequence": None, "run": None,
-                    "known_at_ns": moment, "basis": "the signal's own tick", "row_kind": "state"})
+                    "known_at_ns": known, "basis": STATE_BASIS, "row_kind": "state"})
     tick = _g(state, "inputs", "tick") or {}
     tick = tick if isinstance(tick, dict) else {}
     add("state:dipole", _flow_text("dipole", question, state))
@@ -1334,7 +1345,7 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
                 fixed += [l["text"] for l in lines[s]]
         gens = []
         for L in slayers:
-            known = {"known_at_ns": moment, "basis": "the signal's own tick", "row_kind": "state",
+            known = {"known_at_ns": state_known_at(question.get("state")), "basis": STATE_BASIS, "row_kind": "state",
                      "sequence": None, "run": None, "section": "state_layers", "layer": L["name"]}
             hdr = dict(known, source=f"layer:{L['name']}",
                        text=f"layer:{L['name']} | {L['count']} lines in all; the head is shown here and the whole is in "
@@ -1576,6 +1587,18 @@ def leakage_check(pk: dict, *, store=None, journal_rows=None, planes=None) -> li
                            f"{qs.get('tape_received_ns')}, signal at {moment})")
         if qs.get("sequence") != seq:
             out.append(f"the question is sequence {qs.get('sequence')}, not the signal's {seq}")
+        st = pk.get("state")
+        if isinstance(st, dict):                  # the state handed in is read again, not the copies build made of it
+            if state_sha256(st) != qs.get("state_sha256"):
+                out.append("the state in the packet is not the state its state_sha256 names")
+            if state_known_at(st) != qs.get("state_known_at_tape_ns"):
+                out.append(f"the state's own known_at_tape_ns is {state_known_at(st)}, the packet says {qs.get('state_known_at_tape_ns')}")
+            for name, value in state_layer_list(st):
+                lay = (pk.get("layers") or {}).get(f"state.{name}")
+                n = sum(1 for _ in _leaves(value))
+                if lay is None or lay.get("count") != n:
+                    out.append(f"state layer state.{name}: {n} leaves in the state, "
+                               f"{'no such layer' if lay is None else lay.get('count')} in the packet")
     for name, lay in (pk.get("layers") or {}).items():
         if lay.get("where") not in ("layers.json", "state.json", "planes_since.json"):
             out.append(f"layer {name}: no place is named for the rest of it")
@@ -1618,7 +1641,9 @@ def leakage_check(pk: dict, *, store=None, journal_rows=None, planes=None) -> li
             if ln.get("sequence") is None or ln["sequence"] >= seq:
                 out.append(f"{who}: the earlier signal {ln.get('sequence')} is not below the signal's {seq}")
             row = by_q.get(ln.get("sequence"))
-            if journal_rows and row is not None and (q_line(row)["text"] != ln["text"] or row.get("received") != k):
+            if journal_rows and row is None:
+                out.append(f"{who}: no question row of the journal has signal_sequence {ln.get('sequence')}")
+            elif journal_rows and (q_line(row)["text"] != ln["text"] or row.get("received") != k):
                 out.append(f"{who}: the line is not its journal question row's lines")
             continue
         if sec == "dipoles":

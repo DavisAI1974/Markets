@@ -673,7 +673,7 @@ def test_stored_planes_hold_only_rows_known_by_the_moment_and_every_layer_of_the
     assert set(groups) == EXPECTED_ROOT_LAYERS, (sorted(set(groups) - EXPECTED_ROOT_LAYERS),
                                                  sorted(EXPECTED_ROOT_LAYERS - set(groups)))
     by_entry = {k for k in groups if ka.placing_entry(k) is not None}        # the layers the table places in the packet
-    assert len(by_entry) == 49
+    assert len(by_entry) == 50   # 49 before reviewer run 286 F2: the trade-legs trades table is now placed
     for s in world["picks"]:
         q = _stand_in_question(world, s)
         pk = _build_p(world, planes, q)
@@ -1293,3 +1293,97 @@ def test_a_row_exactly_at_the_previous_moment_of_a_strict_layer_is_in_the_next_d
     now, before = lay.placed_mask(moment, pk["moment_position"]), lay.placed_mask(T)
     assert sorted(ids) == sorted(sp.plane_id(key, int(j)) for j in np.flatnonzero(now & ~before))
     assert len(ids) + int((now & before).sum()) == int(now.sum()) and len(set(ids)) == len(ids)
+
+
+# ---- ticket 14, the packet's own leak check (reviewer runs 183 and 233) -------------------------------------------------------
+
+def test_a_line_of_the_state_is_known_at_the_states_own_time_not_the_moment_given_to_it(world):
+    """Run 183, signal_packet.py:307: the lines of the state took the signal's moment by assertion. They take the state's own
+    known_at_tape_ns, so a state of another tick shows it on every one of its lines."""
+    q = _stand_in_question(world, world["picks"][1])
+    t = q["tape_received_ns"] + 7
+    pk = _build(world, dict(q, state=dict(q["state"], known_at_tape_ns=t)))
+    state_lines = [l for l in pk["lines"] if l["section"] in ("data_at_signal", "state_layers")]
+    assert state_lines and all(l["known_at_ns"] == t for l in state_lines) and all("known_at_tape_ns" in l["basis"] for l in state_lines)
+    out = sp.leakage_check(pk, store=world["store"], journal_rows=world["rows"])
+    assert any(f"known at {t}" in b and "state" in b for b in out), out
+    ok = _build(world, q)
+    assert all(l["known_at_ns"] == ok["moment_ns"] for l in ok["lines"] if l["section"] in ("data_at_signal", "state_layers"))
+    assert sp.leakage_check(ok, store=world["store"], journal_rows=world["rows"]) == []
+
+
+def test_the_leak_check_recomputes_the_digest_and_the_counts_of_the_state_it_is_handed(world):
+    """Run 233, :1308-1320 and :1206/:1326: the state in the packet is read again, not the copies build made of it."""
+    a, b = (_stand_in_question(world, world["picks"][i]) for i in (0, 1))
+    pk = _build(world, b)
+    swapped = json.loads(json.dumps(pk))
+    swapped["state"] = a["state"]                                  # another tick's state, the question_state kept
+    out = sp.leakage_check(swapped, store=world["store"], journal_rows=world["rows"])
+    assert any("state_sha256" in x for x in out), out
+    cut = json.loads(json.dumps(pk))
+    del cut["state"]["book"]["bid"][-1]                            # a leaf gone from the state, its digest made to agree
+    cut["question_state"]["state_sha256"] = sp.state_sha256(cut["state"])
+    out = sp.leakage_check(cut, store=world["store"], journal_rows=world["rows"])
+    assert any("state.book.bid" in x and "leaves" in x for x in out), out
+    assert sp.leakage_check(pk, store=world["store"], journal_rows=world["rows"]) == []
+
+
+def test_an_earlier_question_line_with_no_question_row_in_the_journal_is_a_breach(world):
+    """Run 233, :1328/:1361-1363: a q: line whose sequence no question row of the journal has used to pass."""
+    opens = sp.open_sequences(world["rows"])
+    s, e = opens[-1], opens[-2]
+    sig = next(r for r in world["rows"] if r["sequence"] == e)
+    rows = list(world["rows"]) + [dict(kind="question", sequence=e + 0.5, run=sig["run"], signal_sequence=e, rule=sig["rule"],
+                                       side=sig.get("side"), received=sig["received"],
+                                       lines={"dipole": {"value": 0.25, "width_s": 60}, "exhaustion": {"value": None, "width_s": 20}})]
+    rows.sort(key=lambda r: r["sequence"])
+    pk = sp.build(rows, s, BUDGET, store=world["store"], platform_dir=world["plat"], question=_stand_in_question(world, s))
+    assert any(l["section"] == "earlier_q" for l in pk["lines"])
+    assert sp.leakage_check(pk, store=world["store"], journal_rows=rows) == []
+    without = [r for r in rows if r.get("kind") != "question"]          # the journal the line is said to come from, without its row
+    out = sp.leakage_check(pk, store=world["store"], journal_rows=without)
+    assert any(f"q:{e}" in x and "no question row" in x for x in out), out
+
+
+# ---- ticket 14, the door (reviewer runs 183, serve.py): nothing a program or a file says is dropped silently -----------------
+
+@pytest.mark.parametrize("name,body,reason,decision_kept", [
+    ("raises", "def decide(packet):\n    raise RuntimeError('boom')\n", "raised", False),
+    ("badid", "def decide(packet):\n    return {'action': 'take', 'why': 'Because.', 'rests_on': ['nope#1']}\n", "not in the packet", True),
+])
+def test_a_rejected_program_answer_is_kept_beside_the_question_as_the_decider_files_are(world, tmp_path, name, body, reason, decision_kept):
+    prog = tmp_path / f"{name}.py"
+    prog.write_text(body)
+    s = world["picks"][0]
+    mb = _mailbox(world, tmp_path, [s])
+    _program_server(world, mb, prog, timeout=5).once()
+    kept = json.loads((mb / f"q-{s}" / "decision.rejected.json").read_text())
+    assert reason in kept["reason"]
+    if decision_kept:
+        assert kept["decision"]["rests_on"] == ["nope#1"] and kept["decision"]["action"] == "take"
+    else:
+        assert kept["decision"] is None and "RuntimeError: boom" in kept["stderr"]
+
+
+def test_a_question_or_a_decision_that_is_not_readable_is_recorded_once_for_each_state_of_the_file(world, tmp_path):
+    s = world["picks"][0]
+    mb = _mailbox(world, tmp_path, [s])
+    box = mb / f"q-{s}"
+    q = (box / "question.json").read_text()
+    (box / "question.json").write_text("{not json")
+    srv = _server(world, mb)
+    srv.once()
+    srv.once()
+    seen = [json.loads(l) for l in (mb / "unreadable.jsonl").read_text().splitlines()]
+    assert len(seen) == 1 and seen[0]["box"] == f"q-{s}" and seen[0]["file"] == "question.json" and seen[0]["size"] == len("{not json")
+    assert not (box / "answer.json").exists()                              # no answer is made up for a file that may be half written
+    (box / "question.json").write_text("{still not")
+    srv.once()
+    assert len((mb / "unreadable.jsonl").read_text().splitlines()) == 2    # a new state of the file is a new line
+    (box / "question.json").write_text(q)
+    srv.once()
+    assert (box / "brief.md").exists()
+    (box / "decision.json").write_text("[1,")
+    srv.once()
+    last = [json.loads(l) for l in (mb / "unreadable.jsonl").read_text().splitlines()][-1]
+    assert last["file"] == "decision.json" and last["box"] == f"q-{s}" and not (box / "answer.json").exists()

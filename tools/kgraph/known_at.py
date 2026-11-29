@@ -17,7 +17,7 @@ Kinds (the six the file uses):
   out         the crypto and ng program's own trades: out of the packet and out of the afterwards layer.
 """
 
-SOURCE_COMMIT = "4f228270ed92834381e661da1dfe3e3eeba1c5ef"
+SOURCE_COMMIT = "f17a096ae3c3eb18bd008ce3b6ac43799307a632"
 SOURCE_FILE = ("tasks/family-research-20261022/research-union-current/paper-trading-20261123/tickets-44-20261124/"
                "KNOWN_AT_TABLE_38_20261129.json")
 KINDS = ("tick", "known", "moment", "end", "afterwards", "out")
