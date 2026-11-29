@@ -121,7 +121,8 @@ def check_file(w, cid, name="check.json", mutate=None):
             "what_was_checked": [f"the program file for falsifier {i}"],
             "what_was_observed": ["the lines read hold no such skip"], "what_remains_open": ["how it behaves on the tape"],
             "reproducibility": "open the file at the commit named in inputs and read the lines named",
-            "exceptions": []})
+            "exceptions": [],
+            "observations": [{"event": f"{JOURNAL} line {k}", "seen": False} for k in (1, 2, 3)]})
     d = {"inputs": [program_input(w, cid), journal_input(w)], "checks": entries}
     if mutate:
         mutate(d)
@@ -260,3 +261,36 @@ def test_a_later_revision_after_a_release_without_outcome_seen_is_refused(w):
     with pytest.raises(defend.schema.Refused, match="after a release"):
         defend.register(fresh(w), f, PROPOSER)
     assert fresh(w).node(cid)["rev"] == 1
+
+
+# ---- [11]: one line for each event looked at, each its own; no yes or no for the falsifier as a whole ----------------
+def test_each_event_looked_at_is_its_own_line_on_the_evaluation_and_nothing_is_added_up(w):
+    cid = reg(w)
+    ready(w, cid)
+    run_check(w, cid, check_file(w, cid))
+    for e in verify.checks_of(fresh(w), cid):
+        a = e["attrs"]
+        assert a["observations"] == [{"event": f"{JOURNAL} line {k}", "seen": False} for k in (1, 2, 3)]
+        assert not {"seen", "seen_count", "n_seen", "total", "rate", "any_seen"} & set(a)
+
+
+@pytest.mark.parametrize("name,mutate,why", [
+    ("none.json", lambda d: d["checks"][0].pop("observations"), "observations"),
+    ("empty.json", lambda d: d["checks"][0].update(observations=[]), "observations"),
+    ("event.json", lambda d: d["checks"][0]["observations"][0].update(event=" "), "event"),
+    ("seenstr.json", lambda d: d["checks"][0]["observations"][0].update(seen="yes"), "seen must be true or false"),
+    ("noseen.json", lambda d: d["checks"][0]["observations"][0].pop("seen"), "seen must be true or false"),
+    ("unseenat.json", lambda d: d["checks"][0]["observations"][0].update(observed_at={"input": "x"}), "observed_at"),
+    ("noat.json", lambda d: d["checks"][0]["observations"][0].update(seen=True), "observed_at"),
+    ("badkey.json", lambda d: d["checks"][0]["observations"][0].update(verdict="no"), "unknown key verdict"),
+    ("badinput.json", lambda d: d["checks"][0]["observations"][0].update(
+        seen=True, observed_at={"input": "no such input", "lines": "1-1", "quote": "x"}), "names no input"),
+    ("badquote.json", lambda d: d["checks"][0]["observations"][0].update(
+        seen=True, observed_at={"input": "the decider program", "lines": "1-1", "quote": "words that are not on that line"}), "quote"),
+])
+def test_an_observation_that_breaks_the_shape_is_refused_and_nothing_is_written(w, name, mutate, why):
+    cid = reg(w)
+    ready(w, cid)
+    with pytest.raises(defend.schema.Refused, match=why):
+        run_check(w, cid, check_file(w, cid, name, mutate))
+    assert not verify.checks_of(fresh(w), cid)

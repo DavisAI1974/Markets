@@ -23,7 +23,9 @@ FALSIFIER_RUBRIC = ("falsifier check v1: a reviewer with an independent challeng
 CHECK_TYPES = ("deterministic", "model-assisted")
 FILE_KEYS = {"claim_revision", "inputs", "checks"}
 INPUT_KEYS = {"what", "repo", "path", "commit", "outcome_record"}
-ENTRY_KEYS = {"falsifier", "check_type", "method", "method_version", "location", "scope", "what_was_checked",
+OBS_KEYS = {"event", "seen", "observed_at"}
+AT_KEYS = {"input", "lines", "quote", "statement"}
+ENTRY_KEYS = {"observations", "falsifier", "check_type", "method", "method_version", "location", "scope", "what_was_checked",
               "what_was_observed", "what_remains_open", "reproducibility", "exceptions"}
 
 
@@ -68,6 +70,49 @@ def _inputs(store: GraphStore, d: dict, dirs: dict, released: list[dict]) -> lis
             raise schema.Refused(f"{w}: {repo}:{path} at {full} is an outcome record that is not named in a release of "
                                  "records to this run for this revision")
         out.append(rec)
+    return out
+
+
+def _observations(e: dict, wh: str, inputs: list[dict], dirs: dict) -> list[dict]:
+    """One entry for each event or cell looked at, each its own. `seen` is true or false for THAT event; when seen, where
+    (the input, the lines, the quoted words, read back from the file at its commit). Nothing is counted or summed here."""
+    v = e.get("observations")
+    if not isinstance(v, list) or not v:
+        raise schema.Refused(f"{wh}: observations needs one entry for each event or cell looked at (at least one)")
+    by_what = {i["what"]: i for i in inputs}
+    out = []
+    for k, o in enumerate(v):
+        w = f"{wh}.observations[{k}]"
+        if not isinstance(o, dict):
+            raise schema.Refused(f"{w}: not an object")
+        defend._unknown(o, OBS_KEYS, w)
+        row = {"event": defend._text(o, "event", w)}
+        if not isinstance(o.get("seen"), bool):
+            raise schema.Refused(f"{w}: seen must be true or false (was the falsifier's observation seen in this event)")
+        row["seen"] = o["seen"]
+        if not o["seen"]:
+            if "observed_at" in o:
+                raise schema.Refused(f"{w}: observed_at is given only for an event where the observation was seen")
+        else:
+            at = o.get("observed_at")
+            if not isinstance(at, dict):
+                raise schema.Refused(f"{w}: observed_at (the input, the lines, the quoted words) is needed when seen is true")
+            defend._unknown(at, AT_KEYS, f"{w}.observed_at")
+            inp = by_what.get(defend._text(at, "input", f"{w}.observed_at"))
+            if inp is None:
+                raise schema.Refused(f"{w}.observed_at: input {at['input']!r} names no input of the check file")
+            try:
+                a, b = (int(x) for x in str(at.get("lines", "")).split("-"))
+            except ValueError:
+                raise schema.Refused(f"{w}.observed_at: lines is 'a-b' (the first and the last line of the quoted words)") from None
+            quote = defend._text(at, "quote", f"{w}.observed_at")
+            raw = defend._blob(dirs[inp["repo"]], inp["commit"], inp["path"])
+            defend._check_quote(quote, defend._lines(raw), a, b, f"{w}.observed_at quote")
+            row["observed_at"] = {"input": inp["what"], "repo": inp["repo"], "path": inp["path"], "commit": inp["commit"],
+                                  "sha256": inp["sha256"], "line_start": a, "line_end": b, "quote": quote}
+            if "statement" in at:
+                row["observed_at"]["statement"] = defend._text(at, "statement", f"{w}.observed_at")
+        out.append(row)
     return out
 
 
@@ -142,7 +187,8 @@ def _check(store: GraphStore, claim_id: str, check_file, run: str, dirs: dict | 
             "what_was_observed": defend._list_of_text(e, "what_was_observed", wh),
             "what_remains_open": defend._list_of_text(e, "what_remains_open", wh),
             "reproducibility": defend._text(e, "reproducibility", wh),
-            "exceptions": defend._list_of_text(e, "exceptions", wh, at_least_one=False)})
+            "exceptions": defend._list_of_text(e, "exceptions", wh, at_least_one=False),
+            "observations": _observations(e, wh, inputs, dirs)})
     defend._labels(d, w)
     raw = Path(check_file).read_bytes()
     fh = hashlib.sha256(raw).hexdigest()
@@ -152,7 +198,7 @@ def _check(store: GraphStore, claim_id: str, check_file, run: str, dirs: dict | 
         eid = "eval:" + sha([claim_id, rev, FALSIFIER_RUBRIC, run, p["falsifier"], fh])
         attrs = {"rubric": FALSIFIER_RUBRIC, **{k: p[k] for k in (
                     "what_was_checked", "what_was_observed", "what_remains_open", "check_type", "method", "method_version",
-                    "location", "scope", "reproducibility", "exceptions")},
+                    "location", "scope", "reproducibility", "exceptions", "observations")},
                  "claim_revision": rev, "input_hash": ih, "inputs": inputs, "expected_observation": p["falsifier"],
                  "falsifier": p["falsifier"], "falsifier_record": p["falsifier_record"],
                  "falsifier_index": p["falsifier_index"], "reviewer": run, "check_file_sha256": fh}
