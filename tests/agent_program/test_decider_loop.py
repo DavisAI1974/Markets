@@ -312,3 +312,36 @@ def test_platform_decider_loads_and_the_guard_splits_mutable_from_protected():
 def test_an_existing_control_file_still_loads_with_the_default_proposer():
     p = prog.load(REPO / "tools" / "ratchet" / "programs" / "platform_exit.md")
     assert p.proposer_kind == "plan"
+
+
+# ---- trial_with_decider: nothing of the door's mailbox is lost after a trial -------------------------------
+@pytest.mark.skipif(not PLATFORM.exists(), reason="no platform checkout")
+def test_the_whole_mailbox_is_kept_and_what_was_rejected_keeps_its_reason(root, journal, tmp_path):
+    """The mailbox is the real one the door wrote for real signals (replay_questions, limit 3). One file of it is
+    changed, in the copy only: q-<first>/decision.rejected.json, in the shape serve.py writes it."""
+    out, _ = replay(root, journal, tmp_path, PROGRAMS / "skip_all.py", limit=3)
+    first = sorted(p.name for p in out.glob("q-*"))[0]
+    # change: one decision.rejected.json written in serve.py's own shape ({"reason", "decision"}) in the first question's folder
+    (out / first / "decision.rejected.json").write_text(json.dumps({"reason": "action is not take or skip", "decision": {"action": "maybe"}}))
+    before = {str(p.relative_to(out)): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    facts = trial_with_decider.mailbox_facts(out)
+    trial_with_decider.keep_mailbox(out, kept)
+    after = {str(p.relative_to(kept / "decider-mailbox")): p.read_bytes() for p in (kept / "decider-mailbox").rglob("*") if p.is_file()}
+    assert after == before and any(k.endswith("layers.json") for k in after) and any(k.endswith("decision.rejected.json") for k in after)
+    assert facts["decider_rejected"] == [{"question": first, "reason": "action is not take or skip"}]
+    assert facts["decider_answered"] == 3
+
+
+@pytest.mark.skipif(not PLATFORM.exists(), reason="no platform checkout")
+def test_an_answer_with_no_decision_line_is_counted_not_lost(root, journal, tmp_path):
+    out, _ = replay(root, journal, tmp_path, PROGRAMS / "skip_all.py", limit=3)
+    log = out / "decisions.jsonl"
+    lines = log.read_text().splitlines()
+    assert len(lines) == 3
+    # change: the last decision line of the real log is taken away (the door had written the answer, not yet the line)
+    log.write_text("\n".join(lines[:-1]) + "\n")
+    facts = trial_with_decider.mailbox_facts(out)
+    assert facts["decider_answered"] == 3 and facts["decider_lines_written"] == 2
+    assert facts["decider_answers_without_a_line"] == 1
