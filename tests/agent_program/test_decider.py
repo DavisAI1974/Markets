@@ -574,7 +574,7 @@ def test_the_afterwards_file_is_written_beside_the_question_and_reaches_no_decid
     assert found == _after_file(box) and json.loads(found.read_text())["decision_id"] == decision_id
     assert json.loads(found.read_text())["moment_ns"] == doc["moment_ns"]
     assert json.loads((box / "question.json").read_text())["sequence"] == q["sequence"] == int(decision_id.split("-")[1])
-    assert list(doc)[0] == "known_only_afterwards" or doc["known_only_afterwards"] is True
+    assert doc["notice"] == sp.AFTERWARDS_NOTICE      # the file is written with its keys sorted, so it is the value that says it
     assert doc["known_only_afterwards"] is True and "may be given to a decider at the instant it decides" in doc["notice"]
     pk = _build(world, q)
     assert sp.afterwards_check(doc, pk["moment_ns"]) == []
@@ -661,7 +661,7 @@ def test_stored_planes_hold_only_rows_known_by_the_moment_and_every_layer_of_the
         plane_lines = [l for l in pk["lines"] if l["section"] == "planes"]
         assert {l["plane"] for l in plane_lines} == placed          # every placed layer: a line, its head
         assert all(l["known_at_ns"] <= pk["moment_ns"] for l in plane_lines)
-        assert "mid" not in " ".join(l["text"] for l in plane_lines).replace("middle", "").lower().split("moment")[0] or True
+        assert "mid" not in " ".join(l["text"] for l in plane_lines).replace("middle", "").lower()      # no mid price in any plane line, whole text
         assert pk["tokens_estimated"] <= PLANES_BUDGET
         # the whole of each layer's rows made known since the start, re-read from the stored files and checked
         ps = sp.plane_state(planes, pk["trade_day"], pk["moment_ns"])
@@ -948,7 +948,7 @@ def test_the_door_writes_planes_afterwards_references_and_one_decision_per_line(
         assert _after_file(box).exists() and not (box / "afterwards_layers.json").exists()
         _nothing_in_the_folder_points_to_the_afterwards_file(box)
         aw = json.loads(_after_file(box).read_text())
-        assert aw["known_only_afterwards"] is True and list(aw)[0] == "known_only_afterwards" or True
+        assert aw["known_only_afterwards"] is True and aw["notice"] == sp.AFTERWARDS_NOTICE and aw["decision_id"] == f"decision-{s}"
         assert sp.afterwards_check(aw, pk["moment_ns"]) == []
         assert aw["stored_planes"] and all(v["id_prefix"].startswith("afterwards:plane:") for v in aw["stored_planes"].values())
         rr = aw["stored_planes"]["calc-resting-facts"]
