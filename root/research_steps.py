@@ -286,6 +286,123 @@ class Layer:
         return res
 
 
+
+# ------------------------------------------------------------------------------------------------ what still stands at a step
+# An ITEM that opened at or before the step's place and has no closing key at or before it STANDS at the step. The item is laid
+# by its OPENING line's columns only (nothing of its closing line: how or when it ended is afterwards), as a list in stored order,
+# each item carrying its own opening place so its age can be read. `open`/`close` pick the lines of a layer of two kinds of line;
+# a layer whose one row holds both keys has `open` None. `columns` is the opening line's own columns, or, for a row written at its
+# CLOSING key, the columns that name only what opened (the stored columns do not say which others were known at the opening).
+STANDING = {
+    'calc-move_steps-facts': dict(id=('move', 'direction', 'move_start_position'), open=dict(fact='step', step=1), close=dict(fact='ended'),
+                                  open_key=('known_received_time_ns', 'known_position'),
+                                  close_key=('known_received_time_ns', 'known_position'), columns='ALL'),
+    'calc-leg_peaks-facts': dict(id=('leg_number',), open=dict(fact='leg started'), close=dict(fact='leg ended'),
+                                 open_key=('known_received_time_ns', 'known_position'),
+                                 close_key=('known_received_time_ns', 'known_position'), columns='ALL'),
+    'calc-quote_runs-facts': dict(id=('quote', 'run_start_position'), open=dict(fact='run started'), close=dict(fact='first step back'),
+                                  open_key=('known_received_time_ns', 'known_position'),
+                                  close_key=('known_received_time_ns', 'known_position'), columns='ALL'),
+    'calc-chain_peaks-facts': dict(id=None, open=None, close=None, open_key=('peak_known_received_time_ns', 'peak_known_position'),
+                                   close_key=('known_received_time_ns', 'known_position'),
+                                   columns=('peak_high_position', 'peak_high_received_time_ns', 'peak_known_position',
+                                            'peak_known_received_time_ns', 'side')),
+    'peak-lives': dict(id=None, open=None, close=None, open_key=('known_received_time_ns', 'known_position'),
+                       close_key=('end_received_time_ns', 'end_position'),
+                       columns=('trade_day', 'kind', 'side', 'begin_position', 'high_position', 'known_position',
+                                'begin_received_time_ns', 'high_received_time_ns', 'known_received_time_ns', 'begin_to_high_ns',
+                                'high_to_known_ns', 'begin_et', 'high_et', 'known_et')),
+}
+NOT_STANDING = {
+    'calc-turn_peaks-facts': 'standing not laid: no stored closing key (a peak known stands until three different moves end, at '
+                             'three different ticks; no one stored column says when the peak stopped standing)',
+    'calc-resting-facts': 'standing not laid: no stored closing key (a reading of the orders at a run\'s start, made at a later '
+                          'turn; no stored column says when it stopped standing)',
+}
+KNOWN = dict(kind='known', strict=False, pos='p')       # a key by (received nanosecond, place): the feeder's `known` rule
+NEVER = 1 << 62
+
+
+class Standing(Layer):
+    """The items of one layer standing at the steps' ticks. Same `values` and `per_step` as a layer of facts; every row laid is an
+    opening line, listed under every step tick it stands at."""
+
+    def __init__(self, name, spec, paths, wanted_ticks, tpos, trec):
+        self.name, self.paths, self.spec = name, paths, spec
+        self.types = {f.name: f.type for f in _schema(paths[0])}
+        self.names = list(self.types)
+        cols = list(self.names) if spec['columns'] == 'ALL' else list(spec['columns'])
+        ka_kinds = ka.split(name, self.names)
+        in_packet = {c for k in ka.IN_PACKET for c in ka_kinds[k]}
+        checks.need(all(c in in_packet for c in cols), f'{name}: a column laid as standing is not in the packet by the known-at table')
+        self.in_play, self.after, self.out, self.listed, self.entry = cols, [], [], True, None
+        self.checked, self.pairs, self.items_in_layer, self.no_key = 0, 0, 0, 0
+        need = list(dict.fromkeys([*(spec['id'] or ()), *spec['open_key'], *spec['close_key'], *(spec['open'] or {}), *(spec['close'] or {})]))
+        rows = []                                    # (file index, row index in the file, values of `need`)
+        for fi, path in enumerate(paths):
+            t = _table(path, need).to_pydict()
+            rows += [(fi, k, {c: t[c][k] for c in need}) for k in range(len(t[need[0]]))]
+        opens, closes = {}, {}
+        for fi, k, v in rows:
+            if spec['open'] is None:
+                opens[(fi, k)] = (fi, k, v, v)
+            elif all(v[c] == x for c, x in spec['open'].items()):
+                i = tuple(v[c] for c in spec['id'])
+                checks.need(i not in opens, f'{name}: an item opens twice: {i}')
+                opens[i] = (fi, k, v, None)
+            elif all(v[c] == x for c, x in spec['close'].items()):
+                i = tuple(v[c] for c in spec['id'])
+                checks.need(i not in closes, f'{name}: an item closes twice: {i}')
+                closes[i] = v
+        items = []
+        for i, (fi, k, v, own) in opens.items():
+            c = own if spec['open'] is None else closes.get(i)
+            ok = tuple(v[x] for x in spec['open_key'])
+            if any(x is None for x in ok):
+                self.no_key += 1
+                continue
+            ck = None if c is None else tuple(c[x] for x in spec['close_key'])
+            items.append((fi, k, ok, ck if ck is None or all(x is not None for x in ck) else None))
+        self.items_in_layer = len(items)
+        n = len(items)
+        okt = np.array([int(x[2][0]) for x in items], np.int64)
+        okp = np.array([int(x[2][1]) for x in items], np.int64)
+        has = np.array([x[3] is not None for x in items], bool)
+        ckt = np.array([int(x[3][0]) if x[3] else 0 for x in items], np.int64)
+        ckp = np.array([int(x[3][1]) if x[3] else 0 for x in items], np.int64)
+        open_tick = placing_tick(KNOWN, okt, okp, tpos, trec) if n else np.zeros(0, np.int64)
+        close_tick = np.where(has, placing_tick(KNOWN, ckt, ckp, tpos, trec) if n else 0, NEVER)
+        st = np.unique(wanted_ticks)
+        lo, hi = np.searchsorted(st, open_tick, 'left'), np.searchsorted(st, np.minimum(close_tick, NEVER), 'left')
+        lo = np.where(open_tick >= len(tpos), len(st), lo)
+        used = np.nonzero(hi > lo)[0]
+        pair_item = np.repeat(used, (hi - lo)[used])
+        pair_tick = st[np.concatenate([np.arange(lo[i], hi[i]) for i in used])] if len(used) else np.zeros(0, np.int64)
+        # THE LEAKAGE RULE: each laid item's opening key is not later than the step's; its closing key, where it has one, is later
+        later = ~key_is_not_later(KNOWN, okt[pair_item], okp[pair_item], trec[pair_tick], tpos[pair_tick])
+        closed = has[pair_item] & key_is_not_later(KNOWN, ckt[pair_item], ckp[pair_item], trec[pair_tick], tpos[pair_tick])
+        checks.need(not later.any() and not closed.any(),
+                    f'LEAKAGE: standing {name}: an item laid at a step opened after it, or had closed by it; nothing is written')
+        self.pairs = len(pair_item)
+        number = {int(i): m for m, i in enumerate(used)}
+        self.matched, by_file = [], {}
+        for i in used:
+            by_file.setdefault(items[i][0], []).append(items[i][1])
+        for fi in sorted(by_file):
+            self.matched.append((paths[fi], np.array(by_file[fi], np.int64)))
+        order = {}                                  # matched row number in the order the files are read
+        m = 0
+        for fi in sorted(by_file):
+            for k in by_file[fi]:
+                order[(fi, k)] = m
+                m += 1
+        self.tick_of = [0] * m
+        self.rows_at = collections.defaultdict(list)
+        for i, t in zip(pair_item.tolist(), pair_tick.tolist()):
+            self.rows_at[t].append(order[(items[i][0], items[i][1])])
+        self.checked = len(used)
+
+
 # ------------------------------------------------------------------------------------------------ the whole
 def _arrow(values: list, atype, listed: bool):
     import pyarrow as pa
@@ -370,7 +487,7 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
                 'line\'s known key; nothing is written')
     # every other layer
     laid, not_laid, kept_after, out_cols = {}, {}, {}, {}
-    leakage = dict(values=0, steps=n, layers={})
+    leakage = dict(values=0, steps=n, layers={}, standing={})
     for name, (kind, paths) in sorted(files.items()):
         if name == 'rows':
             continue
@@ -410,6 +527,23 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
                           afterwards_columns=len(L.after), files=len(paths))
         if L.after:
             kept_after[name] = dict(columns=L.after, rows=rows_in, reason='kept afterwards by the known-at table, read on its own')
+    standing_laid, standing_not_laid = {}, {}
+    for name, spec in STANDING.items():
+        if name not in files:
+            standing_not_laid[name] = 'standing not laid: the layer is not among the stored files'
+            continue
+        S = Standing(name, spec, files[name][1], wanted_ticks, tpos, trec)
+        for col, vals in S.values(S.in_play):
+            key = f'standing.{name}.{col}'
+            in_play[key] = _arrow(S.per_step(vals, ticks_of_steps), S.types[col], True)
+            types[key], listed[key] = S.types[col], True
+        leakage['standing'][name] = S.pairs
+        standing_laid[name] = dict(items_in_layer=S.items_in_layer, items_laid_at_a_step=S.pairs, distinct_items_laid=S.checked,
+                                   items_with_no_opening_key=S.no_key, columns=list(S.in_play), opened_by=spec['open_key'],
+                                   closed_by=spec['close_key'])
+    for name, why in NOT_STANDING.items():
+        if name in files:
+            standing_not_laid[name] = why
     laid['rows'] = dict(kind='tick', position=POSITION, rows_laid_at_a_step=len(wanted_ticks), in_play_columns=len(row_play),
                         afterwards_columns=len(row_after), one_value_or_a_list='one value', files=len(row_paths))
     # the one subtraction and its word: the only two columns not copied from a stored row
@@ -437,11 +571,11 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
         only_the_first=first, moves_with_a_closing_line=left['moves_ended'],
         step_lines_with_no_closing_line=sum(1 for _, s, _ in left['lines'] if s is None),
         columns_written=len(names), in_play_columns=len(in_play), afterwards_columns=len(after_cols),
-        layers_laid=laid, layers_not_laid=not_laid, afterwards_kept=kept_after, out_not_written=out_cols,
+        layers_laid=laid, standing_laid=standing_laid, standing_not_laid=standing_not_laid, layers_not_laid=not_laid, afterwards_kept=kept_after, out_not_written=out_cols,
         leakage=dict(rule='every value laid in play: its own placing key (place and received nanosecond) compared with the step\'s; '
                           'the run stops, writing nothing, if one is later',
-                     lines_checked=n, values_checked=2 * n + leakage['values'], result='no value later than its step',
-                     by_group=dict(step_line=n, rows=n, layers=leakage['layers'])),
+                     lines_checked=n, values_checked=2 * n + leakage['values'] + sum(leakage['standing'].values()), result='no value later than its step',
+                     by_group=dict(step_line=n, rows=n, layers=leakage['layers'], standing=leakage['standing'])),
         counts=counts, files=[dict(path=target.name, bytes=target.stat().st_size, sha256=_sha256(target),
                                    source='root.research_steps over the stored files of the trade day')],
         seconds=round(time.monotonic() - started, 1))

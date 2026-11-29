@@ -423,3 +423,93 @@ def test_R2_a_row_received_later_than_its_step_line_stops_the_run(folder, tmp_pa
     with pytest.raises(checks.CheckFailed, match="LEAKAGE: rows"):
         rs.run(DAY, work, out, first=20)
     assert not out.exists() or list(out.glob("*")) == []
+
+
+# ------------------------------------------------------------------------------------------------ R1: what still stands at a step
+def _standing_expected(rows, steps, open_row, close_row, ident, open_key, close_key):
+    """The items standing at each step, computed here from the stored rows alone: the opening line's key at or before the step's
+    own key, and no closing line, or a closing line whose key is after it. In stored order."""
+    opens, closes = {}, {}
+    for r in rows:
+        if open_row(r):
+            opens[ident(r)] = r
+        elif close_row(r):
+            closes[ident(r)] = r
+    items = [(open_key(o), close_key(closes[i]) if i in closes else None, o) for i, o in opens.items()]
+    out = []
+    for s in steps:
+        mine = (s["known_received_time_ns"], s["known_position"])
+        stands = [o for ok, ck, o in items if ok is not None and ok <= mine and (ck is None or ck > mine)]
+        out.append(stands or None)
+    return out
+
+
+STANDING_CASES = {
+    "calc-move_steps-facts": ("calc-move_steps-facts-20231002-part000.parquet",
+                              lambda r: r["fact"] == "step" and r["step"] == 1, lambda r: r["fact"] == "ended",
+                              lambda r: (r["move"], r["direction"], r["move_start_position"]),
+                              lambda r: (r["known_received_time_ns"], r["known_position"]), "ALL"),
+    "calc-leg_peaks-facts": ("calc-leg_peaks-facts-20231002-part000.parquet",
+                             lambda r: r["fact"] == "leg started", lambda r: r["fact"] == "leg ended",
+                             lambda r: r["leg_number"], lambda r: (r["known_received_time_ns"], r["known_position"]), "ALL"),
+    "calc-quote_runs-facts": ("calc-quote_runs-facts-20231002-part000.parquet",
+                              lambda r: r["fact"] == "run started", lambda r: r["fact"] == "first step back",
+                              lambda r: (r["quote"], r["run_start_position"]),
+                              lambda r: (r["known_received_time_ns"], r["known_position"]), "ALL"),
+}
+
+
+@pytest.mark.parametrize("layer", sorted(STANDING_CASES))
+def test_R1_the_items_standing_at_a_step_are_laid_with_the_opening_line_only(ran, folder, layer):
+    rel, is_open, is_close, ident, key, _ = STANDING_CASES[layer]
+    rows = _stored(folder, rel, key=None)
+    steps = _steps(folder)[:FIRST]
+    want = _standing_expected(rows, steps, is_open, is_close, ident, key, key)
+    t = ran["table"]
+    names = [n for n in t.column_names if n.startswith(f"standing.{layer}.")]
+    assert names and any(w is not None for w in want)
+    for n in names:
+        col = n[len(f"standing.{layer}."):]
+        assert t.column(n).to_pylist() == [[o[col] for o in w] if w else None for w in want], n
+    # the closing line is not laid: nothing of how or when an item ended is in an in-play column
+    if layer == "calc-move_steps-facts":
+        assert all(v is None for lst in t.column("standing.calc-move_steps-facts.steps_in_all").to_pylist() if lst for v in lst)
+    # an item still standing at a step is an EARLIER one than the step's own tick in at least one case
+    own = t.column("step_line.known_position").to_pylist()
+    started = t.column(f"standing.{layer}.known_position").to_pylist()
+    assert any(lst and any(p < o for p in lst) for lst, o in zip(started, own))
+
+
+def test_R1_chain_peaks_and_peak_lives_stand_from_their_opening_key_to_their_closing_key(ran, folder):
+    t, steps = ran["table"], _steps(folder)[:FIRST]
+    chain = _stored(folder, "calc-chain_peaks-facts-20231002-part000.parquet", key=None)
+    lives = _stored(folder, "desktop/peak-lives-20231002.parquet", key=None)
+    for layer, rows, ok, ck, cols in (
+            ("calc-chain_peaks-facts", chain, lambda r: (r["peak_known_received_time_ns"], r["peak_known_position"]),
+             lambda r: (r["known_received_time_ns"], r["known_position"]),
+             ["peak_high_position", "peak_high_received_time_ns", "peak_known_position", "peak_known_received_time_ns", "side"]),
+            ("peak-lives", lives, lambda r: (r["known_received_time_ns"], r["known_position"]),
+             lambda r: (r["end_received_time_ns"], r["end_position"]),
+             ["kind", "side", "begin_position", "high_position", "known_position", "known_received_time_ns"])):
+        want = []
+        for s in steps:
+            mine = (s["known_received_time_ns"], s["known_position"])
+            want.append([r for r in rows if ok(r) <= mine < ck(r)] or None)
+        assert any(w is not None for w in want), layer
+        for col in cols:
+            assert t.column(f"standing.{layer}.{col}").to_pylist() == [[r[col] for r in w] if w else None for w in want], (layer, col)
+        # nothing of how or when it ended
+        assert not [n for n in t.column_names if n.startswith(f"standing.{layer}.") and
+                    any(x in n for x in ("ended_by", "end_", "price_at_end", "high_to_end"))]
+
+
+def test_R1_a_layer_with_no_stored_closing_key_is_named_in_the_receipt_not_guessed(ran):
+    r = ran["receipt"]
+    for layer in ("calc-turn_peaks-facts", "calc-resting-facts"):
+        assert r["standing_not_laid"][layer].startswith("standing not laid: no stored closing key")
+        assert not [n for n in ran["table"].column_names if n.startswith(f"standing.{layer}.")]
+    laid = r["standing_laid"]
+    assert set(laid) == {"calc-move_steps-facts", "calc-leg_peaks-facts", "calc-quote_runs-facts", "calc-chain_peaks-facts", "peak-lives"}
+    assert r["leakage"]["by_group"]["standing"] == {k: v["items_laid_at_a_step"] for k, v in laid.items()}
+    assert r["leakage"]["values_checked"] == 2 * FIRST + sum(r["leakage"]["by_group"]["layers"].values()) + \
+        sum(r["leakage"]["by_group"]["standing"].values())
