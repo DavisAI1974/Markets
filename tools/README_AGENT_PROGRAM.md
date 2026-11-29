@@ -46,7 +46,7 @@ Tokens are estimated at 4 characters a token.
 | 5b. Frankie's packet from the graph | `packet.py` | `python3 -m tools.kgraph.packet --event dipole:<id> --budget 4000 [--json]` |
 | 6. The swarm | `tools/swarm/` | `python3 -m tools.swarm.run plan ...` (no model call), `go ...` (needs his go) |
 | 7d. The paper record in the graph | `ingest_paper.py` | `python3 -m tools.kgraph.ingest_paper --platform <paper-trading-platform checkout>` |
-| 7f. Rule versions | `rule_versions.py` | `load`, `check [--record]` |
+| 7f. Rule versions | `rule_versions.py` | `load` (each rule-file edit of the old runner, read from branch `origin/claude/tasty-runner`, and of the own platform's `paper_platform/rules`, is a trial; each own-platform graph rule version is tied to one or named in a Task), `check [--record]` |
 | 8. The token test | `tools/token_test/` | `python3 -m tools.token_test.replay plan ...` (no message sent), `go ...` (needs his go) |
 
 ## The rules the code holds itself to

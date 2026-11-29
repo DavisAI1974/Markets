@@ -447,6 +447,25 @@ def test_every_stored_plane_of_the_trade_day_is_named_in_the_foot_with_its_reaso
         print(f"\nseq {s}: layers {{name: rows}} =", {n: l["count"] for n, l in pk["layers"].items()})
 
 
+def _after_file(box):
+    """Where the door writes the after-the-fact file of a question: a sibling folder of the question's, not in it."""
+    return box.parent / f"afterwards-{box.name}" / "afterwards_layers.json"
+
+
+def _after_file_of_decision(mb, decision_id):
+    """The after-the-fact file found from a decision's id alone (the learning side's way in): the sibling folder of the
+    question the id is of."""
+    return mb / f"afterwards-q-{int(decision_id.removeprefix('decision-'))}" / "afterwards_layers.json"
+
+
+def _nothing_in_the_folder_points_to_the_afterwards_file(box):
+    for f in box.rglob("*"):
+        if f.is_file():
+            t = f.read_text(errors="ignore").lower()
+            assert "afterwards_layers" not in t and f"afterwards-{box.name}" not in t, f.name
+            assert "afterwards" not in f.name
+
+
 def _scratch_question(mb, q):
     box = mb / f"q-{q['sequence']}"
     box.mkdir(parents=True)
@@ -546,7 +565,15 @@ def test_the_afterwards_file_is_written_beside_the_question_and_reaches_no_decid
     box = _scratch_question(mb, q)
     srv = _server(world, mb)
     srv.once()
-    doc = json.loads((box / "afterwards_layers.json").read_text())
+    assert not (box / "afterwards_layers.json").exists() and _after_file(box).exists()
+    _nothing_in_the_folder_points_to_the_afterwards_file(box)
+    doc = json.loads(_after_file(box).read_text())
+    # joined by id: the file found from the decision's id is the one written for that question
+    decision_id = f"decision-{q['sequence']}"
+    found = _after_file_of_decision(mb, decision_id)
+    assert found == _after_file(box) and json.loads(found.read_text())["decision_id"] == decision_id
+    assert json.loads(found.read_text())["moment_ns"] == doc["moment_ns"]
+    assert json.loads((box / "question.json").read_text())["sequence"] == q["sequence"] == int(decision_id.split("-")[1])
     assert list(doc)[0] == "known_only_afterwards" or doc["known_only_afterwards"] is True
     assert doc["known_only_afterwards"] is True and "may be given to a decider at the instant it decides" in doc["notice"]
     pk = _build(world, q)
@@ -908,7 +935,7 @@ def test_the_door_writes_planes_afterwards_references_and_one_decision_per_line(
     docs = {}
     for s in world["picks"]:
         box = boxes[s]
-        for f in ("state.json", "layers.json", "planes_since.json", "afterwards_layers.json", "brief.md", "packet.json"):
+        for f in ("state.json", "layers.json", "planes_since.json", "brief.md", "packet.json"):
             assert (box / f).exists(), (s, f)
         docs[s] = json.loads((box / "planes_since.json").read_text())
         pk = _build_p(world, planes, qs[s])
@@ -917,8 +944,10 @@ def test_the_door_writes_planes_afterwards_references_and_one_decision_per_line(
         assert {f"plane:{k}" for k in pk["planes"]} <= set(layers) and "other_rules" in layers
         brief = (box / "brief.md").read_text()
         assert "afterwards_layers" not in brief and "afterwards:" not in brief
-        assert str(box / "afterwards_layers.json") not in brief and "root-rows" not in brief
-        aw = json.loads((box / "afterwards_layers.json").read_text())
+        assert str(_after_file(box)) not in brief and "root-rows" not in brief
+        assert _after_file(box).exists() and not (box / "afterwards_layers.json").exists()
+        _nothing_in_the_folder_points_to_the_afterwards_file(box)
+        aw = json.loads(_after_file(box).read_text())
         assert aw["known_only_afterwards"] is True and list(aw)[0] == "known_only_afterwards" or True
         assert sp.afterwards_check(aw, pk["moment_ns"]) == []
         assert aw["stored_planes"] and all(v["id_prefix"].startswith("afterwards:plane:") for v in aw["stored_planes"].values())

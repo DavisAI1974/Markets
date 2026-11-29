@@ -10,6 +10,7 @@ the file."""
 import json
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -38,8 +39,13 @@ def scratch(tmp_path):
     return root, g
 
 
+PLATFORM = next((d for d in (Path(__file__).resolve().parents[3] / "paper-trading-platform", Path("/home/user/paper-trading-platform")) if d.exists()), None)
+
+
 def run_cmd(mod, root, g, *argv):
-    return mod.main(["--data", str(root), "--graph-dir", str(g), *argv])
+    # the platform folder is given, as the command line allows: a pair whose claim sits in it cannot be ordered without it
+    plat = ["--platform", str(PLATFORM)] if PLATFORM else []
+    return mod.main(["--data", str(root), "--graph-dir", str(g), *plat, *argv])
 
 
 def hand_pairs(root, read):
@@ -327,3 +333,16 @@ def test_a_claim_added_under_the_read_after_its_task_is_not_yet_while_the_reads_
     assert line[1] == "151" and "150 through the step" in line[2] and "1 not yet" in line[2]
     assert counts["through_the_step"] == 150 and counts["not_yet"] == counts["claims"] - 150
     assert counts["reads_not_yet"] == counts["reads"] - len([r for r in reads if reads[r][1] == "through the step"])
+
+
+# ==== POINT 4: THE ORDER OF TWO CLAIMS OF THE SAME DATE NEVER DEPENDS ON WHERE A CHECKOUT SITS ====
+def test_a_same_date_pair_with_an_unreadable_commit_time_is_refused_naming_the_repository(scratch):
+    root, g = scratch
+    platform = next((d for d in (Path(__file__).resolve().parents[3] / "paper-trading-platform", Path("/home/user/paper-trading-platform")) if d.exists()), None)
+    if platform is None:
+        pytest.skip("no paper-trading-platform checkout on this machine (the commit time of the platform claim is read from it)")
+    dirs = repo_dirs(root, None, str(platform))
+    assert "paper-trading-platform" in dirs                      # the case is this folder left out
+    left_out = {k: v for k, v in dirs.items() if k != "paper-trading-platform"}
+    with pytest.raises(schema.Refused, match="paper-trading-platform"):
+        resolve.supersede(GraphStore(root, graph_dir=g), "claim:2689fd7e52d1", "claim:61549a6d6869", "run 96's pair, platform folder left out", "code:test", left_out)
