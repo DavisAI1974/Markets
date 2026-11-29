@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 from . import schema
-from .sources import code_stamp, git, link, source_node
+from .sources import code_stamp, git, link, source_node, source_node_at
 from .store import GraphStore, sha
 
 WORK = "tasks/family-research-20261022/research-union-current"
@@ -383,9 +383,17 @@ def _prepare_piece(dirs, piece) -> dict:
     if repo not in dirs:
         raise schema.Refused(f"a returned piece names {repo}, which is not a checkout given here")
     first, last = int(m.group(5)), int(m.group(6))
-    src = source_node(repo, dirs[repo], rel)
+    if (Path(dirs[repo]) / rel).exists():
+        src = source_node(repo, dirs[repo], rel)
+    else:
+        # The file is not in the working copy (the checkout's head sits elsewhere): the Source is the
+        # file AT THE COMMIT THE PIECE NAMES, from `git show <commit>:<path>`.
+        try:
+            src = source_node_at(repo, dirs[repo], rel, cut_at)
+        except RuntimeError as e:
+            raise schema.Refused(f"the piece names {rel} of {repo} at commit {cut_at}: {e}")
     read_at = src["attrs"]["commit"]
-    if read_at[:10] == cut_at:
+    if read_at[:10] == cut_at and (Path(dirs[repo]) / rel).exists():
         lines = (dirs[repo] / rel).read_text(encoding="utf-8").splitlines()
     else:
         # The file has changed since the brief was cut (the decisions file is added to all the
