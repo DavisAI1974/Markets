@@ -328,3 +328,66 @@ def test_07_6_the_grounding_check_gives_the_two_counts_of_the_own_platform_apart
     assert sorted(r for r in asking if r.startswith("CL")) == ["CL01", "CL02", "CL06", "CL13", "CL14", "CL16", "CL17"]
     assert all("which itself lacks a path" in asking[r] for r in asking if r.startswith("CL"))
     assert own["need_evidence"] == 20 and own["have_a_path"] == 10
+
+
+# ---- 08 [1]: cited-claims: the claims of the graph that stand in the cited lines of a claim file -------------------------
+
+COND4 = ("tasks/family-research-20261022/research-union-current/paper-trading-20261123/claims-20261124/decider_v1/"
+         "condition-4.json")
+COND4_AT = "297dc0f5"        # the markets-data commit this check reads the first decider's divergence claim file at
+
+
+@pytest.fixture(scope="module")
+def cond4(dirs, tmp_path_factory):
+    r = subprocess.run(["git", "-C", str(dirs["markets-data"]), "show", f"{COND4_AT}:{COND4}"], capture_output=True)
+    if r.returncode != 0:
+        pytest.skip(f"markets-data commit {COND4_AT} (condition-4.json) is not in the checkout: {r.stderr.decode()[:100]}")
+    f = tmp_path_factory.mktemp("c4") / "condition-4.json"
+    f.write_bytes(r.stdout)
+    return f
+
+
+def test_08_1_cited_claims_gives_the_ids_whose_quote_stands_in_the_cited_lines_at_the_cited_commit(given, dirs, cond4):
+    out = rule_ties.cited_claims(given, dirs, cond4)
+    assert [(g["line_start"], g["line_end"], g["commit"]) for g in out] == [(381, 382, "b134dc4"), (386, 386, "b134dc4")]
+    lines = rule_ties.document_lines(dirs, "Markets", "b134dc4", "CLAUDE.md")
+    assert [[c["claim"] for c in g["claims"]] for g in out] == [["claim:846735cb6005", "claim:ad245738bc92"],
+                                                                 ["claim:a7602c88940d"]]      # in order of id
+    for g in out:
+        for c in g["claims"]:
+            a, b = c["lines"]
+            assert g["line_start"] <= a <= b <= g["line_end"]                       # its lines, at the cited commit
+            assert _stands_in(given.node(c["claim"])["attrs"]["quote"], lines[a - 1:b])
+            assert c["how"] == "its quote stands inside the cited lines"
+    # the registered claims whose quote stands there are set aside with their reason, and the claim file's own claim
+    # is named as itself (a claim does not rest on its own earlier revision)
+    aside = {s["claim"]: s["reason"] for s in out[0]["set_aside"]}
+    assert set(aside) == {"claim:reg-0a407e8e67f2", "claim:reg-3359f1f1bb0f"}
+    assert "this claim file's own claim" in aside["claim:reg-0a407e8e67f2"]
+    assert "registered claim" in aside["claim:reg-3359f1f1bb0f"]
+    assert out[1]["set_aside"] == []
+
+
+def test_08_1_a_claim_that_holds_the_cited_quote_is_found_though_the_cited_lines_do_not_hold_it(given, dirs, cond4, tmp_path):
+    # change: the real condition-4.json with ONLY its first cited ground changed: line_start/line_end 381-382 -> 100-101
+    # (lines that hold none of it) and the quote -> the first six words of the real claim claim:846735cb6005's quote
+    # ("~65% reversal, temporally stable, consistent 6/7 cells."); nothing else of the file is changed
+    d = json.loads(cond4.read_text())
+    g = d["rests_on"][0]
+    g["line_start"], g["line_end"], g["quote"] = 100, 101, "65% reversal, temporally stable, consistent 6"
+    f = tmp_path / "changed.json"
+    f.write_text(json.dumps(d))
+    out = rule_ties.cited_claims(given, dirs, f)
+    hold = [c for c in out[0]["claims"] if c["claim"] == "claim:846735cb6005"]
+    assert len(hold) == 1 and hold[0]["how"] == "its quote holds the cited quote"
+    assert all(c["how"] in ("its quote holds the cited quote", "its quote stands inside the cited lines")
+               for c in out[0]["claims"])
+
+
+def test_08_1_the_command_prints_each_cited_ground_with_its_ids_and_lines(dirs, cond4, capsys):
+    rc = rule_ties.main(["cited-claims", "--claim-file", str(cond4), "--data", str(dirs["markets-data"]),
+                         "--graph-dir", GIVEN])
+    out = capsys.readouterr().out
+    assert rc == 0 and out.count("cited ground rests_on[") == 2
+    assert "claim:846735cb6005: lines 382-382" in out and "claim:a7602c88940d: lines 386-386" in out
+    assert "set aside claim:reg-0a407e8e67f2: this claim file's own claim" in out and "counts: claims 2, set aside 2" in out

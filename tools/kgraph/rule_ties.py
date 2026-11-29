@@ -19,8 +19,9 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from pathlib import Path
 
-from .extract import locate_quote
+from .extract import _words, locate_quote
 from .store import edge_id
 
 _URL = re.compile(r"^https://github\.com/[^/]+/(?P<repo>[^/]+)/blob/(?P<commit>[0-9a-f]{40})/(?P<path>.+)$")
@@ -205,6 +206,47 @@ def summary(res: dict) -> dict:
             "document_and_rule_file_differ": [p["rv"] for p in plans if p["document"]["differs"]]}
 
 
+def cited_claims(store, dirs, claim_file) -> list[dict]:
+    """Ticket 08 point 1: for each `cited` ground of a claim file, the claims of the graph read from the cited document
+    whose quote stands inside the cited lines of the document at the cited commit, or holds the cited quote, each with
+    its id and its lines at that commit. A registered claim (it has a claim_key: not a read of the document) is not
+    returned as a read claim; it is listed apart with its id and the reason, and the claim file's own claim is named as
+    such (a claim does not rest on its own earlier revision). No choice by hand."""
+    import json
+    from .sources import git
+    d = json.loads(Path(claim_file).read_text(encoding="utf-8"))
+    out = []
+    for i, g in enumerate(d.get("rests_on", [])):
+        if g.get("kind") != "cited":
+            continue
+        commit = g.get("commit") or git(dirs[g["repo"]], "log", "-1", "--format=%H", "--", g["path"])
+        lines = document_lines(dirs, g["repo"], commit, g["path"])
+        a, b = int(g["line_start"]), int(g["line_end"])
+        cited = _words.findall(g["quote"])
+        sid = source_id(g["repo"], g["path"])
+        row = {"ground": i, "repo": g["repo"], "path": g["path"], "commit": commit, "line_start": a, "line_end": b,
+               "claims": [], "set_aside": []}
+        for c in sorted((c for c in store.nodes("Claim") if c["attrs"].get("source") == sid), key=lambda c: c["id"]):
+            q = c["attrs"].get("quote") or ""
+            at = locate_quote(q, lines, a, b)
+            toks = _words.findall(q)
+            holds = any(toks[k:k + len(cited)] == cited for k in range(len(toks) - len(cited) + 1)) if cited else False
+            if not at and not holds:
+                continue
+            how = ("its quote stands inside the cited lines" if at else "its quote holds the cited quote")
+            if "claim_key" in c["attrs"]:
+                own = c["attrs"]["claim_key"] == d.get("claim_key")
+                row["set_aside"].append({"claim": c["id"], "claim_key": c["attrs"]["claim_key"], "reason": (
+                    "this claim file's own claim: a claim does not rest on its own earlier revision" if own else
+                    f"a registered claim (claim_key {c['attrs']['claim_key']}), not a read of the document")})
+                continue
+            row["claims"].append({"claim": c["id"], "how": how, "lines": list(at or locate_quote(q, lines, 1, len(lines)) or []),
+                                  "own_lines": [c["attrs"].get("line_start"), c["attrs"].get("line_end")],
+                                  "read_at": c["attrs"].get("source_commit")})
+        out.append(row)
+    return out
+
+
 def main(argv=None) -> int:
     import argparse
     import json
@@ -221,9 +263,22 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="verb", required=True)
     t = sub.add_parser("tie", parents=[common])
     t.add_argument("--run", required=True)
+    c = sub.add_parser("cited-claims", parents=[common])
+    c.add_argument("--claim-file", required=True)
     a = ap.parse_args(argv)
     store = GraphStore(a.data, graph_dir=a.graph_dir)
     dirs = repo_dirs(store.data_root, a.markets, a.platform)
+    if a.verb == "cited-claims":
+        for row in cited_claims(store, dirs, a.claim_file):
+            print(f"cited ground rests_on[{row['ground']}]: {row['repo']}:{row['path']} at {row['commit']} lines "
+                  f"{row['line_start']}-{row['line_end']}")
+            for x in row["claims"]:
+                print(f"  {x['claim']}: lines {x['lines'][0]}-{x['lines'][1]} at the cited commit "
+                      f"(read at {str(x['read_at'])[:10]} as lines {x['own_lines'][0]}-{x['own_lines'][1]}); {x['how']}")
+            for x in row["set_aside"]:
+                print(f"  set aside {x['claim']}: {x['reason']}")
+            print(f"  counts: claims {len(row['claims'])}, set aside {len(row['set_aside'])}")
+        return 0
     if "paper-trading-platform" not in dirs:
         print("no paper-trading-platform checkout: pass --platform", file=sys.stderr)
         return 2
