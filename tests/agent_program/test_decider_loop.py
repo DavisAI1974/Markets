@@ -252,6 +252,11 @@ PRESENT = (REPO / LOOP_FILE).read_text() if (REPO / LOOP_FILE).exists() else ""
     ("def decide(packet):\n    return open('x').read()\n", "'open'"),
     ("def decide(packet):\n    return eval('1')\n", "'eval'"),
     ("from pathlib import Path\n\ndef decide(packet):\n    return 1\n", "not allowed"),
+    # the three ways round the first check that the 2026-11-29 read named (a file read, a network read, a raw file object)
+    ("import linecache\n\ndef decide(packet):\n    return linecache.getline('/x/events.jsonl', 1)\n", "linecache"),
+    ("import urllib.request\n\ndef decide(packet):\n    return urllib.request.urlopen('http://x')\n", "urllib"),
+    ("import io\n\ndef decide(packet):\n    return io.FileIO('/x/events.jsonl').read()\n", "FileIO"),
+    ("from io import FileIO\n\ndef decide(packet):\n    return FileIO('/x/events.jsonl')\n", "FileIO"),
 ])
 def test_a_file_that_breaks_a_rule_is_refused_with_its_reason(tmp_path, root, graph, clone, source, reason):
     # the check itself (the brief, which reads the graph, is exercised by the checks around this one)
@@ -261,7 +266,7 @@ def test_a_file_that_breaks_a_rule_is_refused_with_its_reason(tmp_path, root, gr
     px = proposer(mb, program, root, graph)
     ans = json.loads((mb / "trial-1" / "answer.json").read_text())
     with pytest.raises(ProposalFailed, match=reason) as e:
-        px._apply_file(PRESENT, clone / LOOP_FILE, mb / "trial-1" / "proposed.py", ans, "a try")
+        px(clone, 1, [])                                                   # the proposer's own entry path
     assert e.value.hypothesis == "a try"
     assert (clone / LOOP_FILE).read_text() == PRESENT                      # nothing was changed
     assert not (mb / "trial-1" / "applied.json").exists()
@@ -277,7 +282,7 @@ def test_a_proposal_without_a_source_or_with_an_unknown_claim_is_refused(tmp_pat
     program = load(tmp_path, clone)
     ans = json.loads((mb / "trial-1" / "answer.json").read_text())
     with pytest.raises(ProposalFailed, match=reason):
-        proposer(mb, program, root, graph)._apply_file(PRESENT, clone / LOOP_FILE, mb / "trial-1" / "proposed.py", ans, "a try")
+        proposer(mb, program, root, graph)(clone, 1, [])                   # the proposer's own entry path
     assert (clone / LOOP_FILE).read_text() == PRESENT
 
 
@@ -345,3 +350,80 @@ def test_an_answer_with_no_decision_line_is_counted_not_lost(root, journal, tmp_
     facts = trial_with_decider.mailbox_facts(out)
     assert facts["decider_answered"] == 3 and facts["decider_lines_written"] == 2
     assert facts["decider_answers_without_a_line"] == 1
+
+
+# ---- file_proposer: no outcome path of a trial that rested on inference alone ------------------------------------
+def test_an_inference_only_trial_has_no_outcome_path_shown(tmp_path, root, graph, clone):
+    keep = tmp_path / "keep"
+    program = load(tmp_path, clone, run={"command": PRINT_CMD + f" --keep {keep}", "cwd": ".", "timeout_s": 60, "env": {}})
+    # change: the two kept run folders and the two history rows are written here in the shape the loop writes them
+    # (trial-id file; id, n, rests_on of the row); the folders hold empty files with the three names the brief lists.
+    history = []
+    for n, rests in ((1, []), (2, [CLAIM_PLAIN])):
+        d = keep / f"run-{n}"
+        d.mkdir(parents=True)
+        (d / "trial-id").write_text(json.dumps({"id": f"t{n}", "n": n}) + "\n")
+        for f in ("events.jsonl", "trades.jsonl", "decisions.jsonl"):
+            (d / f).write_text("")
+        history.append({"id": f"t{n}", "n": n, "rests_on": rests})
+    out = proposer(tmp_path / "mb", program, root, graph).kept_records(history)
+    assert len(out) == 2
+    assert "the folder made by trial 1 is held" in out[0] and "inference" in out[0] and str(keep / "run-1") not in out[0]
+    assert f"the folder made by trial 2: {keep / 'run-2'} holds" in out[1]
+
+
+# ---- the lock: no trial through the platform's engine without a go file from Greg ----------------------------------
+ARGS = lambda root, tmp_path, *more: ["--program", str(PROGRAMS / "loop_decider.py"), "--platform", str(PLATFORM), "--data", str(root),
+                                      "--trade-day", "2023-10-02", "--plan", str(tmp_path / "plan.json"), "--from-minute", "30",
+                                      "--minutes", "30", "--budget", "3000", *more]
+
+
+def _nothing_may_start(monkeypatch):
+    def refuse(*a, **k):
+        raise AssertionError(f"something was started: {a[:1]}")
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(subprocess, "run", refuse)
+
+
+def test_a_trial_without_a_go_is_refused_before_anything_starts(root, tmp_path, monkeypatch, capsys):
+    _nothing_may_start(monkeypatch)
+    before = sorted(p.name for p in Path(tempfile.gettempdir()).glob("decider-mailbox-*"))
+    rc = trial_with_decider.main(ARGS(root, tmp_path))
+    err = capsys.readouterr().err
+    assert rc == 2 and "go from Greg" in err and "--go" in err
+    assert sorted(p.name for p in Path(tempfile.gettempdir()).glob("decider-mailbox-*")) == before
+    rc = trial_with_decider.main(ARGS(root, tmp_path, "--go", str(tmp_path / "no-such-go.json")))
+    assert rc == 2 and "go from Greg" in capsys.readouterr().err
+
+
+def test_a_given_go_is_passed_to_the_platforms_entry_and_dry_needs_none(root, tmp_path, monkeypatch, capsys):
+    go = tmp_path / "go.json"
+    go.write_text("{}")                                   # its content is the platform's to check (read_go), not read here
+    a = trial_with_decider.argparse.Namespace(program="p", platform="x", data="d", trade_day="2023-10-02", plan="pl", from_minute=30.0,
+                                              minutes=30.0, budget=3000, keep=None, decider_timeout_s=600, go=str(go))
+    _, trial = trial_with_decider.commands(a, "mb")
+    assert trial[-2:] == ["--go", str(go)] and trial[1:3] == ["-m", "paper_platform.trial"]
+    a.go = None
+    assert "--go" not in trial_with_decider.commands(a, "mb")[1]
+    # --dry: no go given, nothing started beyond git's shallow read, the go (when given) shown in the trial command
+    rc = trial_with_decider.main(ARGS(root, tmp_path, "--dry", "--go", str(go)))
+    doc = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert doc["dry"] is True and doc["trial_command"][-2:] == ["--go", str(go)]
+
+
+def test_the_loop_on_the_platform_decider_is_refused_without_a_go_and_passes_a_given_one(tmp_path, monkeypatch, capsys):
+    from tools.ratchet import loop as ratchet_loop
+    _nothing_may_start(monkeypatch)
+    scratch = tmp_path / "scratch"
+    rc = ratchet_loop.main(["--program", str(CONTROL), "--mailbox", str(tmp_path / "mb"), "--scratch", str(scratch)])
+    err = capsys.readouterr().err
+    assert rc == 2 and "go from Greg" in err and not scratch.exists() and not (tmp_path / "mb").exists()
+    p = prog.load(CONTROL)
+    go = tmp_path / "go.json"
+    go.write_text("{}")
+    assert ratchet_loop.go_needed(p, None) and ratchet_loop.go_needed(p, str(tmp_path / "none.json"))
+    assert ratchet_loop.go_needed(p, str(go)) is None
+    q = ratchet_loop.with_go(p, str(go))
+    assert q.command == p.command + f" --go {go}" and q.loop == p.loop
+    other = prog.load(REPO / "tools" / "ratchet" / "programs" / "platform_exit.md")
+    assert ratchet_loop.go_needed(other, None) is None and ratchet_loop.with_go(other, None).command == other.command
