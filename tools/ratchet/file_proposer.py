@@ -103,16 +103,32 @@ class MailboxFileProposer(MailboxProposer):
 
     # ---- the records the last trial kept, as paths ---------------------------------------------------
     def held(self, h: dict) -> list[str]:
-        """The reasons the records of one earlier trial (a history row) are held back: one for each claim it rested on
-        that is a REGISTERED claim (`defend register`) with no independent challenge of its current revision on record
-        (tools/kgraph/outcome.py, the rule, no run named). A claim of the graph that is not registered holds nothing back."""
-        store, out = self.store(), []
-        for cid in h.get("rests_on") or []:
+        """The reasons the records of one earlier trial (a history row) are held back. Ruling 2026-11-29 (ticket 04, with
+        Markets 4f37c17): a trial that rests on NO registered claim is held, its records shown to nobody ahead of a
+        challenge: one that rested on inference alone, one with no record of what it rested on, and one whose rests name
+        only claims that are not registered (each such rest named as that). A trial with at least one registered claim is
+        held while any registered claim it rests on has no independent challenge of its current revision on record
+        (tools/kgraph/outcome.py, the rule, no run named); a rest that is not registered is named, and holds nothing more.
+        The way out is the plan's own: register the claim the proposal rests on and have it challenged."""
+        store, out, unregistered, registered = self.store(), [], [], 0
+        if "rests_on" not in h:
+            return ["no record of what it rested on, so no claim of the graph says its outcome may be seen"]
+        if not h["rests_on"]:
+            return ["it rested on inference alone, so no claim of the graph says its outcome may be seen"]
+        for cid in h["rests_on"]:
             n = store.node(cid)
             if n and n["type"] == "Claim" and n["attrs"].get("registration") == defend.REGISTRATION:
+                registered += 1
                 ok, why = outcome.may_see_outcome(store, cid)
                 if not ok:
                     out.append(why)
+            else:
+                unregistered.append(cid)
+        if not registered:
+            return ["none of its rests is a registered claim, so no claim of the graph says its outcome may be seen: "
+                    + "; ".join(f"{cid}: not a registered claim" for cid in unregistered)]
+        if out:
+            out += [f"{cid}: not a registered claim" for cid in unregistered]
         return out
 
     def _rests_notes(self, h: dict) -> list[str]:
@@ -122,7 +138,7 @@ class MailboxFileProposer(MailboxProposer):
         for cid in h["rests_on"] or []:
             n = store.node(cid)
             if not (n and n["type"] == "Claim" and n["attrs"].get("registration") == defend.REGISTRATION):
-                out.append(f"{cid}: not a registered claim: no rule applies")
+                out.append(f"{cid}: not a registered claim")
         return out
 
     def kept_records(self, history=()) -> list[str]:
@@ -150,8 +166,6 @@ class MailboxFileProposer(MailboxProposer):
                            + "): its path is not given")
                 continue
             reasons = self.held(h)
-            if not h.get("rests_on"):          # rested on inference alone (or no record): no claim of the graph clears its outcome
-                reasons.append("it rested on inference alone, so no claim of the graph says its outcome may be seen")
             if reasons:
                 out.append(f"- the folder made by trial {h['n']} is held: " + "; ".join(reasons))
                 continue

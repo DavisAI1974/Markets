@@ -279,18 +279,31 @@ def test_the_file_proposer_holds_a_trial_that_rests_on_an_unchallenged_claim(w, 
     assert held.startswith("- trial 0: held: ") and cid3 in held and "revision 1" in held
     for k in ("HYPOTHESIS-0", "NOTE-0", "program_lines=", "status"):
         assert k not in held
-    assert "HYPOTHESIS-1" in line(text, 1) and "program_lines=" in line(text, 1)
-    assert "not a registered claim: no rule applies" in line(text, 1) and UNREGISTERED in line(text, 1)
-    assert "HYPOTHESIS-2" in line(text, 2) and "no record of what it rested on" in line(text, 2)
+    # a trial whose rests name only claims that are not registered is held the same way, each rest named as that (ruling 2026-11-29)
+    h1 = line(text, 1)
+    assert h1.startswith("- trial 1: held: ") and "none of its rests is a registered claim" in h1
+    assert f"{UNREGISTERED}: not a registered claim" in h1
+    # a trial with no record of what it rested on is held: nothing of it is shown
+    h2 = line(text, 2)
+    assert h2.startswith("- trial 2: held: ") and "no record of what it rested on" in h2
+    for n in (1, 2):
+        for k in (f"HYPOTHESIS-{n}", f"NOTE-{n}", "program_lines=", "status"):
+            assert k not in line(text, n)
     kept = p.kept_records(hist)
-    assert len(kept) == 3 and "trial 0" in kept[0] and "held" in kept[0] and str(keep / "r0") not in kept[0]
-    assert cid3 in kept[0] and all(str(keep / f"r{i}") in kept[i] for i in (1, 2))
+    assert len(kept) == 3 and all("held" in k and str(keep / f"r{i}") not in k for i, k in enumerate(kept))
+    assert cid3 in kept[0] and UNREGISTERED in kept[1] and "none of its rests is a registered claim" in kept[1]
     chal(w, cid3, REVIEWER)             # the challenge is on record: the trial prints as before
     p = proposer(tmp_path / "mb", program, w["root"], w["graph"])
     text, _ = p.brief("def decide(packet):\n    return 1\n", hist, 3, clone)
     assert "HYPOTHESIS-0" in line(text, 0) and "held" not in line(text, 0) and "program_lines=" in line(text, 0)
-    assert all(str(keep / f"r{i}") in k for i, k in enumerate(p.kept_records(hist)))
-    assert p.held({"n": 9, "rests_on": []}) == [] and p.held({"n": 9}) == []
+    assert "held" in line(text, 1) and "held" in line(text, 2)         # the other two stay held: no registered claim
+    kept = p.kept_records(hist)
+    assert str(keep / "r0") in kept[0] and str(keep / "r1") not in kept[1] and str(keep / "r2") not in kept[2]
+    assert p.held({"n": 9, "rests_on": []}) and p.held({"n": 9})        # inference alone, and no record: held
+    # a trial with at least one registered claim is as the plan says: shown when every registered claim it rests on passes
+    mixed = dict(hist[0], n=9, rests_on=[cid3, UNREGISTERED])
+    assert p.held(mixed) == []
+    assert any(UNREGISTERED in x and "not a registered claim" in x for x in p._rests_notes(mixed))
 
 
 def test_a_held_trials_folder_is_tied_by_its_trial_id_not_by_order(w, tmp_path, clone):
@@ -298,21 +311,25 @@ def test_a_held_trials_folder_is_tied_by_its_trial_id_not_by_order(w, tmp_path, 
     claim and left the second folder. By order that folder would be taken for trial 1's and its path printed."""
     cid3 = reg(w, "inference-2")
     keep = tmp_path / "keep"
-    _keep_folders(w, keep, {"r-a": "trial:0", "r-b": "trial:2", "r-c": None, "r-d": "trial:not-a-row"})
+    cid_ok, _ = challenged(w, "condition-1")                           # registered, with its independent challenge on record
+    _keep_folders(w, keep, {"r-a": "trial:0", "r-b": "trial:2", "r-c": None, "r-d": "trial:not-a-row",
+                                 "r-e": "trial:3"})
     program = load(tmp_path, clone, run={"command": PRINT_CMD + f" --keep {keep}", "cwd": ".", "timeout_s": 60, "env": {}})
     p = proposer(tmp_path / "mb", program, w["root"], w["graph"])
     rows = _rows(cid3)
-    hist = [dict(rows[2], n=0, id="trial:0", rests_on=[]),
+    hist = [dict(rows[2], n=0, id="trial:0", rests_on=[cid_ok]),
             dict(rows[1], n=1, id="trial:1", rests_on=[], status="crash"),    # the refused one: no folder at all
-            dict(rows[0], n=2, id="trial:2", rests_on=[cid3])]                # the held one
+            dict(rows[0], n=2, id="trial:2", rests_on=[cid3]),                # the held one
+            dict(rows[2], n=3, id="trial:3", rests_on=[])]                    # rested on inference alone: held, with its folder
     kept = p.kept_records(hist)
-    assert len(kept) == 4
+    assert len(kept) == 5
     assert str(keep / "r-a") in kept[0] and "trial 0" in kept[0]
     assert "trial 2" in kept[1] and "held" in kept[1] and cid3 in kept[1]
     assert "not matched to a trial" in kept[2] and "carries no trial id" in kept[2]
     assert "not matched to a trial" in kept[3] and "trial:not-a-row" in kept[3]
+    assert "trial 3" in kept[4] and "held" in kept[4] and "inference alone" in kept[4] and str(keep / "r-e") not in kept[4]
     text, _ = p.brief("def decide(packet):\n    return 1\n", hist, 3, clone)
-    for held_or_unmatched in ("r-b", "r-c", "r-d"):         # no later brief holds the path of any of the three
+    for held_or_unmatched in ("r-b", "r-c", "r-d", "r-e"):         # no later brief holds the path of any of the three
         assert str(keep / held_or_unmatched) not in text and held_or_unmatched not in text
     assert str(keep / "r-a") in text
 
@@ -353,7 +370,8 @@ def test_the_loop_writes_the_trial_id_into_the_folder_so_a_held_trial_stays_held
     brief = (mb / "trial-3" / "brief.md").read_text()
     assert held_folder.name not in brief and "held" in brief and cid3 in brief
     base_folder = next(f for f in folders if f != held_folder)
-    assert str(base_folder) in brief
+    assert base_folder.name not in brief           # the baseline rested on no claim: its folder is held too, with its reason
+    assert "rested on inference alone" in brief
 
 
 def test_a_refused_proposal_keeps_its_rests_on_on_its_row(w, tmp_path, clone):

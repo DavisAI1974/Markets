@@ -232,8 +232,12 @@ def test_the_brief_holds_the_present_file_the_contract_and_every_earlier_trial(t
     assert "(none yet)" not in b1 and "- trial 0:" in b1                        # trial 0 is already a line of its own
     b2 = (mb / "trial-2" / "brief.md").read_text()
     lines = [l for l in b2.splitlines() if l.startswith("- trial ")]
-    assert len(lines) == 2 and lines[1].startswith("- trial 1:") and f"hypothesis: {real_run_119()['task']}" in lines[1]
-    assert "program_lines=" in lines[1] and VALID.rstrip("\n") in b2             # the file as it now stands
+    # trial 1 rests only on CLAIM_PLAIN, a claim that is not registered: by the ruling of 2026-11-29 (ticket 04) it is held,
+    # shown by its number and why, each such rest named as that; nothing of its hypothesis or figures
+    assert len(lines) == 2 and lines[1].startswith("- trial 1: held: ")
+    assert "none of its rests is a registered claim" in lines[1] and f"{CLAIM_PLAIN}: not a registered claim" in lines[1]
+    assert real_run_119()['task'] not in lines[1] and "program_lines=" not in lines[1]
+    assert VALID.rstrip("\n") in b2                                              # the file as it now stands
     assert "counts of what each trial wrote, not results" in b2 and "Claim ids in the text above: claim:" in b2
     # the file was applied, applied.json holds the diff, and the proposal is in the trial's record
     ap = json.loads((mb / "trial-1" / "applied.json").read_text())
@@ -374,7 +378,9 @@ def test_an_inference_only_trial_has_no_outcome_path_shown(tmp_path, root, graph
     out = proposer(tmp_path / "mb", program, root, graph).kept_records(history)
     assert len(out) == 2
     assert "the folder made by trial 1 is held" in out[0] and "inference" in out[0] and str(keep / "run-1") not in out[0]
-    assert f"the folder made by trial 2: {keep / 'run-2'} holds" in out[1]
+    # trial 2 rests only on a claim that is not registered: its folder is held the same way (ruling 2026-11-29)
+    assert "the folder made by trial 2 is held" in out[1] and "none of its rests is a registered claim" in out[1]
+    assert f"{CLAIM_PLAIN}: not a registered claim" in out[1] and str(keep / "run-2") not in out[1]
 
 
 # ---- the lock: no trial through the platform's engine without a go file from Greg ----------------------------------
