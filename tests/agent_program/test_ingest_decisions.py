@@ -328,16 +328,16 @@ def test_the_session_text_names_no_afterwards_node(world, store, tmp_path):
 
 
 # ---- [6]: the check after a trial names the Decision node of an event that is a decision ---------------------------------
-def test_an_observation_of_an_event_that_is_a_decision_carries_the_decision_node_id_when_the_node_exists(world, store, tmp_path):
-    from tools.kgraph import ingest_decisions as ing, verify
-    ing.load(store, R0, world["decisions"])
+def _observed(world, store, tmp_path, events):
+    """The real claim of the [same-run] condition is released the real records of R0 and checked on a real check file whose every
+    falsifier is observed on `events` (not seen); returns {event: the observation as the check wrote it} of one evaluation."""
+    from tools.kgraph import verify
     cid = [c for c in _registered_on_program(store) if "[same-run]" in c["attrs"]["text"]][0]["id"]
     _release(world, store, tmp_path, cid)
     c = store.node(cid)["attrs"]
     journal = {"what": "the journal of the run", "repo": "markets-data", "path": f"paper-trading/{R0}/events.jsonl",
                "commit": f"origin/paper-runs/{R0}", "outcome_record": True}
     program = {"what": "the decider program", "repo": c["artifact_repo"], "path": c["artifact_path"], "commit": c["code_commit"]}
-    events = [f"decision:{R0}:1671", f"decision:{R0}:{world['rows'][0]['sequence']}", f"decision:{R0}:99999", "journal line 3"]
     entries = [{"falsifier": f["observation"], "check_type": "deterministic", "method": "read of the program text",
                 "method_version": "reviewer reading, 1", "location": c["artifact_path"], "scope": "the program file at the claim's commit",
                 "what_was_checked": ["the program"], "what_was_observed": ["no line read holds such a skip"],
@@ -349,10 +349,45 @@ def test_an_observation_of_an_event_that_is_a_decision_carries_the_decision_node
     verify.check(store, cid, f, REVIEWER)
     evs = verify.checks_of(store, cid)
     assert len(evs) == len(entries)
-    for ev in evs:
-        got = {o["event"]: o.get("decision") for o in ev["attrs"]["observations"]}
-        assert got == {events[0]: events[0], events[1]: events[1], events[2]: None, events[3]: None}
-        assert [set(o) for o in ev["attrs"]["observations"]][2] == {"event", "seen"}      # the line is as it was: one field is added, only where the node exists
+    return cid, [{o["event"]: o for o in ev["attrs"]["observations"]} for ev in evs]
+
+
+def test_an_observation_of_an_event_that_is_a_decision_carries_the_decision_node_id_when_the_node_exists(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing
+    ing.load(store, R0, world["decisions"])
+    events = [f"decision:{R0}:1671", f"decision:{R0}:{world['rows'][0]['sequence']}", f"decision:{R0}:99999", "journal line 3"]
+    _, evs = _observed(world, store, tmp_path, events)
+    for obs in evs:
+        assert {e: o.get("decision") for e, o in obs.items()} == {events[0]: events[0], events[1]: events[1], events[2]: None, events[3]: None}
+        assert set(obs[events[2]]) == {"event", "seen"}      # the line is as it was: one field is added, only where the node exists
+
+
+def test_an_event_that_names_a_node_of_another_type_gets_no_decision_field(world, store, tmp_path):
+    _with_both_types(world, store, tmp_path)
+    claim = _registered_on_program(store)[0]["id"]                          # a real Claim node of the graph
+    event = sorted(n["id"] for n in store.nodes("DipoleEvent"))[0]          # a real DipoleEvent node of the graph
+    after = f"afterwards:{R0}:1671"                                         # a real Afterwards node of R0 (it holds run = R0 too)
+    assert [store.node(x)["type"] for x in (claim, event, after)] == ["Claim", "DipoleEvent", "Afterwards"]
+    assert store.node(after)["attrs"]["run"] == R0
+    _, evs = _observed(world, store, tmp_path, [claim, event, after])
+    for obs in evs:
+        assert all(set(obs[x]) == {"event", "seen"} for x in (claim, event, after))
+
+
+def test_an_event_that_names_a_decision_of_another_run_gets_no_decision_field(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing
+    other = "00000000000000000000000000000000"
+    ing.load(store, R0, world["decisions"])
+    # change: the real decisions.jsonl is loaded a second time under the run id `00000000000000000000000000000000` instead of
+    # R0 (the `run` of the loader's argument); no line of the file is changed. The records released to the checker are the
+    # real records of R0 only.
+    ing.load(store, other, world["decisions"])
+    assert store.node(f"decision:{other}:1671")["type"] == "Decision" and store.node(f"decision:{other}:1671")["attrs"]["run"] == other
+    events = [f"decision:{R0}:1671", f"decision:{other}:1671"]
+    _, evs = _observed(world, store, tmp_path, events)
+    for obs in evs:
+        assert obs[events[0]]["decision"] == events[0]
+        assert set(obs[events[1]]) == {"event", "seen"}
 
 
 # ---- [7]: the manual names the loader, each of its flags, and the rule of the Afterwards node ---------------------------
