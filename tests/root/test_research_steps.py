@@ -387,7 +387,7 @@ def test_R2_the_leakage_count_includes_the_step_line_and_the_row_and_every_layer
     leak = ran["receipt"]["leakage"]
     by = leak["by_group"]
     assert by["step_line"] == FIRST and by["rows"] == FIRST and by["layers"]
-    assert leak["values_checked"] == by["step_line"] + by["rows"] + sum(by["layers"].values())
+    assert leak["values_checked"] == by["step_line"] + by["rows"] + sum(by["layers"].values()) + sum(by["standing"].values())
     laid = ran["receipt"]["layers_laid"]
     assert {k: v for k, v in by["layers"].items()} == {k: laid[k]["rows_laid_at_a_step"] for k in by["layers"]}
     assert sum(1 for n in by["layers"].values() if n > 0) > 10
@@ -513,3 +513,50 @@ def test_R1_a_layer_with_no_stored_closing_key_is_named_in_the_receipt_not_guess
     assert r["leakage"]["by_group"]["standing"] == {k: v["items_laid_at_a_step"] for k, v in laid.items()}
     assert r["leakage"]["values_checked"] == 2 * FIRST + sum(r["leakage"]["by_group"]["layers"].values()) + \
         sum(r["leakage"]["by_group"]["standing"].values())
+
+
+# ------------------------------------------------------------------------------------------------ R6: a whole trade day
+def test_R6_the_table_is_written_in_parts_of_a_fixed_count_of_step_lines_and_equals_the_whole(ran, folder, tmp_path_factory, monkeypatch):
+    import pyarrow.parquet as pq
+    monkeypatch.setattr(rs, "STEPS_IN_A_PART", 60)
+    out = Path(tmp_path_factory.getbasetemp()) / "out-parts"
+    receipt = rs.run(DAY, folder, out, first=FIRST)
+    f = pq.ParquetFile(out / "research-steps-20231002.parquet")
+    assert f.num_row_groups == 4 and [f.metadata.row_group(i).num_rows for i in range(4)] == [60, 60, 60, 20]
+    whole = ran["table"]
+    got = f.read()
+    assert got.column_names == whole.column_names and got.schema.equals(whole.schema)
+    for name in whole.column_names:
+        assert got.column(name).to_pylist() == whole.column(name).to_pylist(), name
+    assert receipt["counts"] == ran["receipt"]["counts"]
+    assert receipt["step_lines_written"] == FIRST == receipt["leakage"]["lines_checked"]
+    assert receipt["leakage"]["by_group"]["step_line"] == receipt["leakage"]["by_group"]["rows"] == FIRST
+
+
+def test_R6_the_rows_gate_is_walked_once(folder, tmp_path_factory, monkeypatch):
+    calls = []
+    real = rs.tape.rows_for_calculations
+
+    def counting(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(rs.tape, "rows_for_calculations", counting)
+    rs.run(DAY, folder, Path(tmp_path_factory.getbasetemp()) / "out-once", first=20)
+    assert len(calls) == 1
+
+
+def test_R6_a_stop_in_a_later_part_leaves_nothing_written(folder, tmp_path_factory, monkeypatch):
+    # change: the leakage compare of the fact layers is made to say "later" from the second part on (the real stored layers, the rule bent)
+    monkeypatch.setattr(rs, "STEPS_IN_A_PART", 10)
+    seen = []
+    real = rs.key_is_not_later
+
+    def bent(*a, **k):
+        seen.append(1)
+        out = real(*a, **k)
+        return out & False if len(seen) > 150 else out
+    monkeypatch.setattr(rs, "key_is_not_later", bent)
+    out = Path(tmp_path_factory.getbasetemp()) / "out-later-part"
+    with pytest.raises(checks.CheckFailed, match="LEAKAGE"):
+        rs.run(DAY, folder, out, first=60)
+    assert not out.exists() or list(out.glob("*")) == []
