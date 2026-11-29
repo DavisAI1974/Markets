@@ -820,46 +820,73 @@ def test_a_correcting_line_carries_the_fields_it_does_not_restate_and_names_them
 
 
 # ---- keep takes a run that went on (a builder stays on its ticket and hands back more than once) -------
-LIVE_244 = Path("/root/.claude/projects/-home-user/817e7d07-c01c-591f-88d1-fe3dfacc7632/subagents/agent-a482eda5e7a484c41.jsonl")
+def _real_part(paper, n, sha):
+    """The bytes of run 244's kept part n, read from the real record and tied to the sha256 the sidecar names."""
+    raw = gzip.decompress((paper / f"transcripts/run-0244.part{n}.jsonl.gz").read_bytes())
+    if hashlib.sha256(raw).hexdigest() != sha:
+        pytest.skip(f"run 244's kept part {n} is not the one this check stands on")
+    return raw
 
 
-def _kept_244(scratch, paper):
-    """A scratch copy of run 244's kept transcript, from the real record's folder (it was kept from a shorter file)."""
-    (scratch / PAPER / "transcripts").mkdir(parents=True, exist_ok=True)
-    for ext in (".jsonl.gz", ".json"):
-        shutil.copy(paper / f"transcripts/run-0244{ext}", scratch / PAPER / f"transcripts/run-0244{ext}")
+PART1_244 = "216e8ff426d49e29ccc340a7236dc5cae089bb59e2bbbaacac309f65a7cb1440"
+PART2_244 = "3794314e775d5b7a022946e5fc1f8351b8d885dc226bc75f6ede4d2f451d6d92"
+PART3_244 = "70aa3d9cf8889cac7ff9ed9a033fe28889fa3f375a944a27b86323b504dcf60e"
+PART4_244 = "729f768088fa9edd72b73dcebdd7549a3fe2971905038f286f1495511e547957"
 
 
-def test_keep_takes_a_run_that_went_on_and_retains_the_earlier_part(scratch, paper, capsys):
-    if not LIVE_244.exists():
-        pytest.skip(f"live transcript {LIVE_244} is not on this machine")
-    _kept_244(scratch, paper)
+def _scratch_244(scratch, kept_raw, kept_name="run-0244.jsonl.gz", parts=()):
+    """A scratch record with no line of run 244 (a line's figures are of the whole run, which a shorter transcript
+    would contradict) and a transcripts folder holding the given real bytes: the kept one and any earlier parts."""
+    path = scratch / PAPER / "agent-runs.jsonl"
+    path.write_text("".join(l + "\n" for l in path.read_text().splitlines() if l.strip() and json.loads(l)["run"] != 244))
     d = scratch / PAPER / "transcripts"
-    earlier = gzip.decompress((d / "run-0244.jsonl.gz").read_bytes())
-    whole = LIVE_244.read_bytes()
-    if not (len(whole) > len(earlier) and whole.startswith(earlier)):
-        pytest.skip("the live transcript of run 244 is no longer a continuation of the kept one")
-    assert _keep(scratch, 244, LIVE_244) == 0
+    d.mkdir(parents=True, exist_ok=True)
+    (d / kept_name).write_bytes(gzip.compress(kept_raw, mtime=0))
+    for name, raw in parts:
+        (d / name).write_bytes(gzip.compress(raw, mtime=0))
+    (d / "run-0244.json").write_text(json.dumps({"run": 244, "agent_id": "a482eda5e7a484c41", "bytes": len(kept_raw),
+        "lines": len(kept_raw.splitlines()), "sha256": hashlib.sha256(kept_raw).hexdigest()}) + "\n")
+    return d
+
+
+def test_keep_takes_a_run_that_went_on_and_retains_the_earlier_part(scratch, paper, tmp_path, capsys):
+    # stands on real bytes of run 244, fixed by sha256: part1 (216e8ff4...) is the run as first kept, part4 (729f7680...) the run gone on
+    earlier, whole = _real_part(paper, 1, PART1_244), _real_part(paper, 4, PART4_244)
+    assert whole.startswith(earlier)
+    d = _scratch_244(scratch, earlier)
+    offered = tmp_path / "offered.jsonl"
+    offered.write_bytes(whole)
+    assert _keep(scratch, 244, offered, aid="a482eda5e7a484c41") == 0
     assert gzip.decompress((d / "run-0244.jsonl.gz").read_bytes()) == whole
-    part = d / "run-0244.part1.jsonl.gz"
-    assert gzip.decompress(part.read_bytes()) == earlier
+    assert gzip.decompress((d / "run-0244.part1.jsonl.gz").read_bytes()) == earlier
     side = json.loads((d / "run-0244.json").read_text())
     assert side["bytes"] == len(whole) and side["sha256"] == hashlib.sha256(whole).hexdigest()
     assert side["earlier_parts"] == [{"file": "run-0244.part1.jsonl.gz", "bytes": len(earlier), "lines": len(earlier.splitlines()),
-                                      "sha256": hashlib.sha256(earlier).hexdigest(), "is_a_byte_prefix_of_the_whole": True}]
+                                      "sha256": PART1_244, "is_a_byte_prefix_of_the_whole": True}]
     capsys.readouterr()
-    assert _keep(scratch, 244, LIVE_244) == 0 and "nothing new" in capsys.readouterr().out   # the whole is now kept
+    assert _keep(scratch, 244, offered, aid="a482eda5e7a484c41") == 0 and "nothing new" in capsys.readouterr().out
+
+
+def test_keep_names_the_next_part_after_the_highest_and_never_writes_over_a_kept_part(scratch, paper, tmp_path):
+    # stands on real bytes of run 244: part1 and part3 are kept as such, part2 (3794314d...) is the run as last kept, part3 is offered
+    p1, p2, p3 = _real_part(paper, 1, PART1_244), _real_part(paper, 2, PART2_244), _real_part(paper, 3, PART3_244)
+    d = _scratch_244(scratch, p2, parts=[("run-0244.part1.jsonl.gz", p1), ("run-0244.part3.jsonl.gz", p3)])
+    before = {n: (d / n).read_bytes() for n in ("run-0244.part1.jsonl.gz", "run-0244.part3.jsonl.gz")}
+    offered = tmp_path / "offered.jsonl"
+    offered.write_bytes(p3)
+    assert _keep(scratch, 244, offered, aid="a482eda5e7a484c41") == 0
+    assert gzip.decompress((d / "run-0244.part4.jsonl.gz").read_bytes()) == p2          # after the highest, not into the gap
+    assert not (d / "run-0244.part2.jsonl.gz").exists()
+    assert {n: (d / n).read_bytes() for n in before} == before                           # nothing kept was written over
 
 
 def test_keep_still_refuses_a_transcript_that_is_not_a_continuation_of_the_kept_one(scratch, paper, tmp_path):
-    if not LIVE_244.exists():
-        pytest.skip(f"live transcript {LIVE_244} is not on this machine")
-    _kept_244(scratch, paper)
-    d = scratch / PAPER / "transcripts"
+    # stands on real bytes of run 244: part2 (3794314d...) is kept, the shorter part1 (216e8ff4...) is offered: the kept one is not a prefix of it
+    p1, p2 = _real_part(paper, 1, PART1_244), _real_part(paper, 2, PART2_244)
+    d = _scratch_244(scratch, p2)
     before = (d / "run-0244.jsonl.gz").read_bytes(), (d / "run-0244.json").read_text()
-    kept = gzip.decompress(before[0])
-    shorter = tmp_path / "shorter.jsonl"          # a real prefix of the kept file: the kept one is NOT a prefix of it
-    shorter.write_bytes(b"".join(kept.splitlines(keepends=True)[:-3]))
-    assert _keep(scratch, 244, shorter, aid="a482eda5e7a484c41") == 2
+    offered = tmp_path / "offered.jsonl"
+    offered.write_bytes(p1)
+    assert _keep(scratch, 244, offered, aid="a482eda5e7a484c41") == 2
     assert (d / "run-0244.jsonl.gz").read_bytes() == before[0] and (d / "run-0244.json").read_text() == before[1]
     assert not list(d.glob("run-0244.part*"))
