@@ -96,7 +96,7 @@ def _inputs(store: GraphStore, d: dict, dirs: dict, released: list[dict]) -> lis
     return out
 
 
-def _observations(e: dict, wh: str, inputs: list[dict], dirs: dict) -> list[dict]:
+def _observations(store: GraphStore, e: dict, wh: str, inputs: list[dict], dirs: dict) -> list[dict]:
     """One entry for each event or cell looked at, each its own. `seen` is true or false for THAT event; when seen, where
     (the input, the lines, the quoted words, read back from the file at its commit). Nothing is counted or summed here."""
     v = e.get("observations")
@@ -110,6 +110,9 @@ def _observations(e: dict, wh: str, inputs: list[dict], dirs: dict) -> list[dict
             raise schema.Refused(f"{w}: not an object")
         defend._unknown(o, OBS_KEYS, w)
         row = {"event": defend._text(o, "event", w)}
+        d = store.node(row["event"])
+        if d and d["type"] == "Decision":            # the event IS a decision of a run, as a node (ticket 09 [6]): its id is added
+            row["decision"] = d["id"]
         if not isinstance(o.get("seen"), bool):
             raise schema.Refused(f"{w}: seen must be true or false (was the falsifier's observation seen in this event)")
         row["seen"] = o["seen"]
@@ -211,7 +214,7 @@ def _check(store: GraphStore, claim_id: str, check_file, run: str, dirs: dict | 
             "what_remains_open": defend._list_of_text(e, "what_remains_open", wh),
             "reproducibility": defend._text(e, "reproducibility", wh),
             "exceptions": defend._list_of_text(e, "exceptions", wh, at_least_one=False),
-            "observations": _observations(e, wh, inputs, dirs)})
+            "observations": _observations(store, e, wh, inputs, dirs)})
     defend._labels(d, w)
     raw = Path(check_file).read_bytes()
     fh = hashlib.sha256(raw).hexdigest()

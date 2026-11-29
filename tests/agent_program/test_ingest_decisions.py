@@ -323,3 +323,31 @@ def test_the_session_text_names_no_afterwards_node(world, store, tmp_path):
     for task in (None, "decider_v1 same-run skip " + ties[0]):
         t = context.build(store, task, 20000)["text"]
         assert "afterwards:" not in t and "Afterwards" not in t and R0 not in t
+
+
+# ---- [6]: the check after a trial names the Decision node of an event that is a decision ---------------------------------
+def test_an_observation_of_an_event_that_is_a_decision_carries_the_decision_node_id_when_the_node_exists(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing, verify
+    ing.load(store, R0, world["decisions"])
+    cid = [c for c in _registered_on_program(store) if "[same-run]" in c["attrs"]["text"]][0]["id"]
+    _release(world, store, tmp_path, cid)
+    c = store.node(cid)["attrs"]
+    journal = {"what": "the journal of the run", "repo": "markets-data", "path": f"paper-trading/{R0}/events.jsonl",
+               "commit": f"origin/paper-runs/{R0}", "outcome_record": True}
+    program = {"what": "the decider program", "repo": c["artifact_repo"], "path": c["artifact_path"], "commit": c["code_commit"]}
+    events = [f"decision:{R0}:1671", f"decision:{R0}:{world['rows'][0]['sequence']}", f"decision:{R0}:99999", "journal line 3"]
+    entries = [{"falsifier": f["observation"], "check_type": "deterministic", "method": "read of the program text",
+                "method_version": "reviewer reading, 1", "location": c["artifact_path"], "scope": "the program file at the claim's commit",
+                "what_was_checked": ["the program"], "what_was_observed": ["no line read holds such a skip"],
+                "what_remains_open": ["how it behaves on the tape"], "reproducibility": "open the file at the commit and read",
+                "exceptions": [], "observations": [{"event": e, "seen": False} for e in events]}
+               for f in store.node(cid)["attrs"]["falsifiers"]]
+    f = tmp_path / "check.json"
+    f.write_text(json.dumps({"inputs": [program, journal], "checks": entries}), encoding="utf8")
+    verify.check(store, cid, f, REVIEWER)
+    evs = verify.checks_of(store, cid)
+    assert len(evs) == len(entries)
+    for ev in evs:
+        got = {o["event"]: o.get("decision") for o in ev["attrs"]["observations"]}
+        assert got == {events[0]: events[0], events[1]: events[1], events[2]: None, events[3]: None}
+        assert [set(o) for o in ev["attrs"]["observations"]][2] == {"event", "seen"}      # the line is as it was: one field is added, only where the node exists
