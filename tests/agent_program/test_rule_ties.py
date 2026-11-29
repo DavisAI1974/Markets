@@ -525,3 +525,152 @@ def test_07_6_the_asks_follow_the_document_as_it_stands_one_changed_word_makes_a
     on_line = {p["rv"] for p in first["plans"] for x in p["tied"]
                if (w := extract.locate_quote(store.node(x["claim"])["attrs"]["quote"], plain, n + 1, n + 1))}
     assert new <= on_line and out["own_platform"]["need_evidence"] == 20 + len(new)
+
+
+# ---- the page beside the document (Greg, 2026-11-29, D1): where the page a rule version points at names no rule in a ---
+# ---- heading, the VERSIONS.md beside it at the same commit is used ----------------------------------------------------
+# These read the main session's SCRATCH copy of markets-data, commit 29629bb4, which is NOT in the real record (it was
+# never pushed): the three reads of Codex are loaded there. Where the folder is not there the checks SKIP, saying so.
+
+SCRATCH_AT = "29629bb4"
+SCRATCH_ROOT = Path(os.environ.get("RULE_TIES_SCRATCH") or "/home/user/scr/markets-data")
+PLATFORM = Path(os.environ.get("RULE_TIES_PLATFORM") or "/home/user/paper-trading-platform")
+VERSIONS_CX = "tasks/family-research-20261022/research-union-current/strategy-20261123-codex/VERSIONS.md"
+CX_COMMIT = "ad10921479e49678dd228b0f6b144dca3e610a0d"
+
+
+@pytest.fixture(scope="module")
+def scratch(tmp_path_factory):
+    if subprocess.run(["git", "-C", str(SCRATCH_ROOT), "cat-file", "-e", SCRATCH_AT + "^{commit}"],
+                      capture_output=True).returncode != 0:
+        pytest.skip(f"SKIPPED, NOT PASSED: {SCRATCH_AT} is the main session's scratch commit, not in the real record; "
+                    f"it is not in {SCRATCH_ROOT}")
+    if not PLATFORM.exists():
+        pytest.skip(f"SKIPPED, NOT PASSED: no paper-trading-platform checkout at {PLATFORM}")
+    work = tmp_path_factory.mktemp("scratchgraph")
+    arc = subprocess.run(["git", "-C", str(SCRATCH_ROOT), "archive", SCRATCH_AT, "graph"], capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", str(work)], input=arc.stdout, check=True)
+    d = extract.repo_dirs(SCRATCH_ROOT, None, str(PLATFORM))
+    return GraphStore(d["markets-data"], graph_dir=work / "graph"), d, work / "graph"
+
+
+def _whole_word(rule, text):
+    return _re.search(rf"(?<![A-Za-z0-9_]){rule}(?![A-Za-z0-9_])", text) is not None
+
+
+def test_page_beside_each_cx_version_is_tied_to_the_claims_of_its_own_sections_of_versions_md(scratch):
+    store, d, _ = scratch
+    lines = rule_ties.document_lines(d, "markets-data", CX_COMMIT, VERSIONS_CX)
+    cx = [e for e in _platform_versions(store) if e["attrs"]["rule"].startswith("CX")]
+    assert len(cx) == 13
+    for rv in cx:
+        p = rule_ties.plan_version(store, d, rv["id"])
+        rule = rv["attrs"]["rule"]
+        assert p["document"]["path"] == EVIDENCE_CX                       # what the rule points at is not changed
+        assert p["through"]["path"] == VERSIONS_CX and p["through"]["commit"] == CX_COMMIT
+        assert p["reason"] is None and p["tied"], rule
+        assert p["sections"] and all(_whole_word(rule, s["heading"]) for s in p["sections"])
+        assert p["source"] == "src:markets-data:" + VERSIONS_CX
+        for t in p["tied"]:
+            c = store.node(t["claim"])["attrs"]
+            assert c["source"] == p["source"]
+            assert any(_stands_in(c["quote"], lines[s["line"] - 1:s["end"]]) for s in p["sections"])
+
+
+def test_page_beside_a_version_whose_document_names_the_rule_is_tied_as_before_and_names_no_page(scratch):
+    store, d, _ = scratch
+    for rv in _platform_versions(store):
+        if rv["attrs"]["rule"].startswith("CL"):
+            assert rule_ties.plan_version(store, d, rv["id"])["through"] is None
+
+
+def test_page_beside_the_tie_says_in_its_own_fields_the_document_and_the_page_it_was_tied_through(scratch, tmp_path):
+    store, d, graph = scratch
+    dst = tmp_path / "graph"
+    shutil.copytree(graph, dst)
+    s = GraphStore(d["markets-data"], graph_dir=dst)
+    res = rule_ties.tie(s, d, "run:0368", "code:tools.kgraph.rule_ties@test")
+    edges = {(e["src"], e["dst"]): e["attrs"] for e in GraphStore(d["markets-data"], graph_dir=dst).edges("DERIVED_FROM")}
+    n = 0
+    for p in res["plans"]:
+        for t in p["tied"]:
+            a = edges[(p["rv"], t["claim"])]
+            if p["rule"].startswith("CX"):
+                n += 1
+                assert a["points_at"] == "src:markets-data:" + EVIDENCE_CX
+                assert a["tied_through"] == "src:markets-data:" + VERSIONS_CX and a["document"] == a["tied_through"]
+                assert "VERSIONS.md" in a["tied_through_words"] and "EVIDENCE.md" in a["tied_through_words"]
+            else:
+                assert "points_at" not in a and "tied_through" not in a
+    assert n > 0
+
+
+def test_page_beside_no_page_in_the_folder_at_the_commit_is_no_page_and_no_heading_in_it_is_no_tie(scratch):
+    store, d, _ = scratch
+    # change: the document asked about is a folder that holds no VERSIONS.md at the commit; nothing else is changed
+    assert rule_ties.page_beside(d, {"repo": "markets-data", "commit": CX_COMMIT, "path": "nothing-here/EVIDENCE.md"}) is None
+    page = rule_ties.page_beside(d, {"repo": "markets-data", "commit": CX_COMMIT, "path": EVIDENCE_CX})
+    assert page[0] == VERSIONS_CX and rule_ties.sections(page[1], "CX99") == []     # a rule the page has no heading for
+
+
+# ---- the command run by the main session: --session in place of --run (reviewer 426, point 7) -------------------------
+
+SESSION = "session_017eY1WQLVjVycxk3Y7SBxSZ"
+
+
+def _tie_cli(dirs, graph, *who):
+    return rule_ties.main(["tie", *who, "--data", str(dirs["markets-data"]),
+                           "--platform", str(dirs["paper-trading-platform"]), "--graph-dir", str(graph)])
+
+
+def test_session_the_tie_carries_made_by_the_main_session_and_no_run_and_the_writer_stays_the_codes_stamp(given, dirs, tmp_path, capsys):
+    dst = tmp_path / "graph"
+    shutil.copytree(GIVEN, dst)
+    assert _tie_cli(dirs, dst, "--session", SESSION) == 0
+    capsys.readouterr()
+    ties = [e for e in GraphStore(dirs["markets-data"], graph_dir=dst).edges("DERIVED_FROM")
+            if e["src"].startswith(RV) and e["id"].startswith("e:") and e["attrs"].get("what", "").startswith("the claim's quote stands")]
+    assert len(ties) == 503
+    for e in ties:
+        assert e["attrs"]["made_by"] == f"the main session, {SESSION}" and "run" not in e["attrs"]
+        assert e["written_by"].startswith("code:tools.kgraph.rule_ties@")
+
+
+def test_session_run_stays_for_an_agent_run_and_exactly_one_of_the_two_is_required(given, dirs, tmp_path, capsys):
+    dst = tmp_path / "graph"
+    shutil.copytree(GIVEN, dst)
+    for who in ((), ("--run", "run:0430", "--session", SESSION)):
+        with pytest.raises(SystemExit) as x:
+            _tie_cli(dirs, dst, *who)
+        assert x.value.code == 2
+    assert _tie_cli(dirs, dst, "--run", "run:0430") == 0
+    capsys.readouterr()
+    ties = [e for e in GraphStore(dirs["markets-data"], graph_dir=dst).edges("DERIVED_FROM")
+            if e["attrs"].get("what", "").startswith("the claim's quote stands")]
+    assert len(ties) == 503 and all(e["attrs"]["run"] == "run:0430" and "made_by" not in e["attrs"] for e in ties)
+
+
+# ---- what the scratch graph (29629bb4, NOT in the real record) gives with the new rule ------------------------------------
+# Counts read by the builder from `python3 -m tools.kgraph.rule_ties tie --run run:0368 --graph-dir <copy of 29629bb4's graph>`.
+# The scratch graph already holds the 503 ties of the seventeen CL versions (run:0368), so they come out unchanged.
+
+CX_TIES_ON_SCRATCH = {"CX01": 7, "CX02": 6, "CX03": 7, "CX04": 6, "CX05": 8, "CX06": 7, "CX07": 8, "CX08": 7,
+                      "CX10": 6, "CX11": 7, "CX12": 7, "CX13": 6, "CX14": 6}
+
+
+def test_scratch_29629bb4_all_thirty_tie_591_ties_503_unchanged_88_new_and_a_second_run_writes_nothing(scratch, tmp_path):
+    _, d, graph = scratch
+    dst = tmp_path / "graph"
+    shutil.copytree(graph, dst)
+    first = rule_ties.tie(GraphStore(d["markets-data"], graph_dir=dst), d, "run:0368", "code:tools.kgraph.rule_ties@test")
+    second = rule_ties.tie(GraphStore(d["markets-data"], graph_dir=dst), d, "run:0368", "code:tools.kgraph.rule_ties@test")
+    s = rule_ties.summary(first)
+    assert (s["rule_versions"], s["with_ties"], s["without_ties"], s["ties"]) == (30, 30, 0, 591)
+    assert s["written"] == {"new": 88, "revised": 0, "unchanged": 503}
+    assert rule_ties.summary(second)["written"] == {"new": 0, "revised": 0, "unchanged": 591}
+    assert s["not_found"] == 0 and s["set_aside_closed_scope"] == 10
+    got = {p["rule"]: len(p["tied"]) for p in first["plans"] if p["rule"].startswith("CX")}
+    assert got == CX_TIES_ON_SCRATCH and sum(got.values()) == 88
+    assert sum(len(p["tied"]) for p in first["plans"] if p["rule"].startswith("CL")) == 503
+    for p in first["plans"]:                                  # CX09 and CX15 have no rule version: not among the 30
+        assert p["rule"] not in ("CX09", "CX15")
