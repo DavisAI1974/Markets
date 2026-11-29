@@ -41,6 +41,29 @@ def checks_of(store: GraphStore, claim_id: str) -> list[dict]:
             if e and e["attrs"].get("rubric") == FALSIFIER_RUBRIC]
 
 
+def _is_outcome_record(store: GraphStore, dirs: dict, repo: str, path: str, commit: str) -> bool:
+    """What the input IS, whatever the check file says of it (plan 05 [9]: each input that is an outcome record is named in
+    a release). It is one when (a) its repo and path are one of the records of ANY outcome release of the graph (any claim,
+    any revision, any run), or (b) it lies under a root of after-the-fact files as the door names them (a folder
+    `<mailbox>-afterwards`, a box folder `afterwards-<box>`, the file `afterwards_layers.json`: tools/decider/serve.py
+    `afterwards_root_of`, line 416), or (c) it lies in a folder a trial kept, which holds the `trial-id` file the loop wrote
+    (tools/ratchet/loop.py `TRIAL_ID_FILE`; in git at the input's commit). Nothing else is taken for one."""
+    if any((x["repo"], x["path"]) == (repo, path) for t in store.nodes("Task") if t["attrs"].get("outcome_release")
+           for x in t["attrs"]["records"]):
+        return True
+    parts = path.split("/")
+    if parts[-1] == "afterwards_layers.json" or any(p.endswith("-afterwards") or p.startswith("afterwards-") for p in parts[:-1]):
+        return True
+    from tools.ratchet.loop import TRIAL_ID_FILE
+    for i in range(len(parts) - 1, 0, -1):
+        try:
+            defend._blob(dirs[repo], commit, "/".join(parts[:i] + [TRIAL_ID_FILE]))
+            return True
+        except RuntimeError:
+            continue
+    return False
+
+
 def _inputs(store: GraphStore, d: dict, dirs: dict, released: list[dict]) -> list[dict]:
     v = d.get("inputs")
     if not isinstance(v, list) or not v:
@@ -65,7 +88,7 @@ def _inputs(store: GraphStore, d: dict, dirs: dict, released: list[dict]) -> lis
             if not isinstance(x["outcome_record"], bool):
                 raise schema.Refused(f"{w}: outcome_record must be true or false")
             rec["outcome_record"] = x["outcome_record"]
-        if rec.get("outcome_record") and not any((r["repo"], r["path"], r["commit"], r["sha256"]) ==
+        if (rec.get("outcome_record") or _is_outcome_record(store, dirs, repo, path, full)) and not any((r["repo"], r["path"], r["commit"], r["sha256"]) ==
                                                  (rec["repo"], rec["path"], rec["commit"], rec["sha256"]) for r in released):
             raise schema.Refused(f"{w}: {repo}:{path} at {full} is an outcome record that is not named in a release of "
                                  "records to this run for this revision")

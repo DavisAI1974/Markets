@@ -230,6 +230,76 @@ def test_an_outcome_record_input_must_be_named_in_a_release_to_that_run(w):
     assert len(verify.checks_of(fresh(w), cid)) == 2
 
 
+def _two_claims(w):
+    """cid_a is released an agent record other than the journal; cid_b is released the journal (to the same reviewer)."""
+    cid_a, cid_b = reg(w), reg(w, "condition-2")
+    chal(w, cid_b)
+    release(w, cid_b)
+    chal(w, cid_a)
+    other = f"{CLAIMS}/condition-2.json"
+    c = _git(w["root"], "log", "-1", "--format=%H", COMMIT, "--", other).stdout.decode().strip()
+    outcome.release(fresh(w), cid_a, REVIEWER, [f"markets-data:{other}@{c}"], w["tmp"] / "out-a")
+    return cid_a, cid_b, other, c
+
+
+def test_a_record_of_another_release_listed_without_outcome_record_is_refused_unless_this_release_names_it(w):
+    cid_a, cid_b, other, c = _two_claims(w)
+    drop = lambda d: d["inputs"][1].pop("outcome_record")        # the check file does not say the journal is an outcome record
+    with pytest.raises(defend.schema.Refused, match="not named in a release"):
+        run_check(w, cid_a, check_file(w, cid_a, "k.json", drop))     # it is one: the release of cid_b names it, not that of cid_a
+    assert not verify.checks_of(fresh(w), cid_a)
+    kept_it = lambda d: d["inputs"][1].update(what="the record this release names", path=other, commit=c)
+    run_check(w, cid_a, check_file(w, cid_a, "ok.json", lambda d: (drop(d), kept_it(d))))     # named in the release of cid_a: written
+    assert len(verify.checks_of(fresh(w), cid_a)) == 2
+
+
+def test_a_record_that_says_it_is_not_an_outcome_record_is_still_one_when_a_release_names_its_path(w):
+    cid_a, cid_b, other, c = _two_claims(w)
+    says_no = lambda d: d["inputs"][1].update(outcome_record=False)
+    with pytest.raises(defend.schema.Refused, match="not named in a release"):
+        run_check(w, cid_a, check_file(w, cid_a, "n.json", says_no))
+
+
+def _scratch_repo(w, files):
+    """A scratch git repo holding the given {path: bytes}; (dirs with it as 'scratch', {path: its commit})."""
+    r = w["tmp"] / "scratch-repo"
+    r.mkdir()
+    _git(r, "init", "-q")
+    for path, raw in files.items():
+        (r / path).parent.mkdir(parents=True, exist_ok=True)
+        (r / path).write_bytes(raw)
+    _git(r, "add", "-A")
+    _git(r, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "-m", "scratch")
+    return {**verify.repo_dirs(w["root"], None, None), "scratch": r}, _git(r, "rev-parse", "HEAD").stdout.decode().strip()
+
+
+# change (the next test): the real file `condition-2.json` at COMMIT is copied, byte for byte, into a scratch repo at the
+# path the door gives an after-the-fact file (`afterwards-q-0001/afterwards_layers.json` under a root `<mailbox>-afterwards`,
+# tools/decider/serve.py:416) and, for the control, at a path that is not one; and at a path beside a `trial-id` file (the
+# file the loop writes into a folder a trial kept, tools/ratchet/loop.py:64, with the shape `{"id": ...}`). Only the path
+# and the repo differ; the real record holds no such file in git.
+@pytest.mark.parametrize("path, extra, refused", [
+    ("q-1-afterwards/afterwards-q-0001/afterwards_layers.json", {}, True),
+    ("runs/q-1-afterwards/anything.json", {}, True),
+    ("kept/run-7/trades.jsonl", {"kept/run-7/trial-id": b'{"id": "trial-7"}\n'}, True),
+    ("kept/run-7/trades.jsonl", {}, False),
+    ("notes/condition-2.json", {}, False)])
+def test_a_record_under_an_afterwards_root_or_a_trials_kept_folder_is_an_outcome_record_by_where_it_lies(w, path, extra, refused):
+    cid = reg(w)
+    ready(w, cid)
+    raw = _git(w["root"], "show", f"{COMMIT}:{CLAIMS}/condition-2.json").stdout
+    dirs, c = _scratch_repo(w, {path: raw, **extra})
+    put = lambda d: d["inputs"][1].update(what="a file of a scratch repo", repo="scratch", path=path, commit=c, outcome_record=False)
+    f = check_file(w, cid, "s.json", put)
+    if refused:
+        with pytest.raises(defend.schema.Refused, match="not named in a release"):
+            verify.check(fresh(w), cid, f, REVIEWER, dirs)
+        assert not verify.checks_of(fresh(w), cid)
+    else:
+        verify.check(fresh(w), cid, f, REVIEWER, dirs)
+        assert verify.checks_of(fresh(w), cid)
+
+
 def test_a_check_answers_the_released_revision_not_the_one_current_later(w):
     cid = reg(w)
     ready(w, cid)
