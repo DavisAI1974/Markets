@@ -20,7 +20,7 @@ from tools.kgraph import context, extract, ingest_agent_runs, ingest_artifacts
 from tools.kgraph.ingest_agent_runs import RUNS_FILE
 from tools.kgraph.store import GraphStore
 
-from .realrecords import data_root
+from .realrecords import data_root, graph_at_commit
 
 MARKETS = Path(__file__).resolve().parents[2]
 PLATFORM = Path("/home/user/paper-trading-platform")
@@ -49,7 +49,11 @@ def world(tmp_path_factory):
     ingest_agent_runs.agent_runs(store)          # the newer runs become nodes of the scratch copy
     dirs = extract.repo_dirs(root, str(MARKETS), str(PLATFORM))
     before_problems = store.check_all()
-    text_before = context.build(store, None, 6000, dirs=dirs)["text"]
+    # the "before" text is built from the graph at markets-data f9c4212a, the last commit with no Artifact node (a83fd9bc added them)
+    gb = graph_at_commit(root, tmp_path_factory.mktemp("artgraph_before"), "f9c4212a")
+    store_b = GraphStore(root, graph_dir=gb)
+    ingest_agent_runs.agent_runs(store_b)
+    text_before = context.build(store_b, None, 6000, dirs=dirs)["text"]
     git_before = _heads(root)
     snap = ingest_artifacts.read_snapshot(root, dirs)
     git_after = _heads(root)
