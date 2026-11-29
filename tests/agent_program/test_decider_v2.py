@@ -1,0 +1,205 @@
+"""decider_v2 on real questions: the real journal of run 036ed575 (trade day 2023-10-02, its first minutes), read from the
+markets-data record branch at the NAMED commit below, and packets made by the packet's own code (tools.kgraph.signal_packet).
+No engine, no tape. Skipped with the reason when a checkout or the commit is missing.
+
+WHAT IS REAL AND WHAT IS NOT. No real question carries a `state` yet (nothing has been run on the tape with the data depth in:
+tests/agent_program/test_decider.py says so above its stand-in state). So each case below is a REAL question (a real signal row of the
+journal: its rule, side, trade_id, received time, quote) with exactly one thing ADDED: a `state` and its two `lines`. The values in that
+state are NOT market data; they are named inputs of a logic check (a sign, a size), used only inside a test's scratch folder, never
+written to any record. Each case's `# change:` line names everything added or set."""
+
+import ast
+import copy
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tools.decider.programs import decider_v1, decider_v2
+from tools.decider.programs.decider_v2 import decide
+from tools.kgraph import signal_packet as sp
+from tools.kgraph.store import GraphStore
+
+from .realrecords import data_root
+
+RUN = "036ed57524584afdaeb0bc60be6aaa71"
+# markets-data commit the journal is read at: the tip of origin/paper-runs/<RUN> when this file was written (a record branch; it holds the
+# run's journal and nothing else, so it does not grow).
+COMMIT = "55d8ab3d6590f4ab4403281793b7a39421c3ec61"
+PLATFORM = Path("/home/user/paper-trading-platform")
+SRC = Path(decider_v2.__file__)
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    root = data_root()
+    if not PLATFORM.exists():
+        pytest.skip(f"no paper-trading-platform checkout at {PLATFORM}")
+    r = subprocess.run(["git", "-C", str(root), "show", f"{COMMIT}:paper-trading/{RUN}/events.jsonl"], capture_output=True)
+    if r.returncode != 0:
+        pytest.skip(f"the commit {COMMIT} is not in the markets-data checkout")
+    path = tmp_path_factory.mktemp("j") / "events.jsonl"
+    path.write_bytes(r.stdout)
+    rows = sp.journal_from_file(path)
+    return {"rows": rows, "opens": sp.open_sequences(rows), "store": GraphStore(root), "journal": path}
+
+
+def _plain(world, rule, side):
+    """A real open signal of this rule and side that v2's three state-free conditions do not skip (so what a case shows is the
+    state's). Its packet is built with no question."""
+    for s in world["opens"]:
+        sig = next(r for r in world["rows"] if r["sequence"] == s)
+        if sig["rule"] == rule and sig.get("side") == side:
+            pk = sp.build(world["rows"], s, 6000, store=world["store"], platform_dir=PLATFORM)
+            if decide(pk)["action"] == "take":
+                return s, sig
+    pytest.skip(f"no real open signal of {rule} {side} that is not already skipped")
+
+
+def _state(m, now, before, bid_size, ask_size, width=20):
+    flow = {"width": width * 10**9, "trades": [], "size": [0, 0], "value": now}
+    return {"inputs": {"strategy_inputs": {"dipole": {"width": 60 * 10**9, "trades": [], "size": [0, 0], "value": None},
+                                           "exhaustion": flow},
+                       "tick": {"received": m, "bid": 10, "ask": 11, "trade": True, "price": 10, "aggressor": "B",
+                                "dipole": None, "exhaustion": now, "dipole_before": None, "exhaustion_before": before,
+                                "exhaustion_prior_read": None, "settlement": False, "quote_facts": [], "leg": None},
+                       "previous_trade_tick": {}},
+            "book": {"bid": [dict(price=10, size=bid_size, orders=1, queue=[])] if bid_size is not None else [],
+                     "ask": [dict(price=11, size=ask_size, orders=1, queue=[])] if ask_size is not None else []},
+            "left_out": [], "known_at_tape_ns": m}
+
+
+def case(world, rule, side, now=None, before=None, bid_size=5, ask_size=5, width=20, nth=0):
+    # change: the real signal row's question gets `state` (a stand-in: exhaustion value `now`, its value just before `before`, first-level
+    # sizes `bid_size` and `ask_size`, the line's width `width`) and `lines` (the same exhaustion value); every one of these values is
+    # named by the case and is not market data. Nothing else of the question or the journal is changed.
+    s, sig = _plain(world, rule, side)
+    m = sig["received"]
+    q = dict(sequence=s, rule=rule, side=side, trade_id=sig["trade_id"], tape_received_ns=m, exchange_ns=m - 5,
+             journal=str(world["journal"]),
+             lines={"dipole": {"value": None, "width_s": 60}, "exhaustion": {"value": now, "width_s": width}},
+             state=_state(m, now, before, bid_size, ask_size, width))
+    pk = sp.build(world["rows"], s, 6000, store=world["store"], platform_dir=PLATFORM, question=q)
+    assert sp.leakage_check(pk, store=world["store"], journal_rows=world["rows"]) == []
+    return pk
+
+
+def _valid(a, pk):
+    assert set(a) == {"action", "why", "rests_on"} and a["action"] in ("take", "skip")
+    assert isinstance(a["why"], str) and a["why"] and "\n" not in a["why"]
+    ids = {l["source"] for l in pk["lines"]}
+    assert a["rests_on"] and set(a["rests_on"]) <= ids
+
+
+def test_a_packet_with_no_state_is_answered_as_v1_answers_it_except_its_divergence_skip(world):
+    n = 0
+    for s in world["opens"]:
+        pk = sp.build(world["rows"], s, 6000, store=world["store"], platform_dir=PLATFORM)
+        a, b = decide(pk), decider_v1.decide(pk)
+        _valid(a, pk)
+        assert decide(pk) == a
+        if b["why"].startswith("[divergence]"):
+            continue
+        n += 1
+        assert a["action"] == b["action"] and a["rests_on"][:1] == b["rests_on"][:1]
+        if a["action"] == "skip":
+            assert a["why"] == b["why"]
+        else:
+            assert a["why"].startswith(decider_v2.TAKE_WHY) and "holds no state" in a["why"]
+    assert n
+
+
+def test_divergence_at_the_tick_is_a_sign_for_a_with_the_move_rule(world):
+    for rule, side, against, with_it in (("CL03", "buy", -0.1, 0.1), ("CL03", "sell", 0.1, -0.1), ("CL01", "sell", 0.3, -0.3),
+                                         ("CL06", "buy", -0.9, 0.9)):
+        pk = case(world, rule, side, now=against)
+        a = decide(pk)
+        _valid(a, pk)
+        assert a["action"] == "skip" and a["why"].startswith("[divergence-at-tick]") and "state:exhaustion" in a["rests_on"]
+        assert decide(case(world, rule, side, now=with_it))["action"] == "take"
+
+
+def test_divergence_has_no_threshold_the_smallest_nonzero_value_counts_and_zero_or_empty_does_not(world):
+    assert decide(case(world, "CL03", "buy", now=-1e-9))["why"].startswith("[divergence-at-tick]")
+    assert decide(case(world, "CL03", "buy", now=0.0))["action"] == "take"
+    a = decide(case(world, "CL03", "buy", now=None))
+    assert a["action"] == "take" and a["why"].startswith(decider_v2.TAKE_WHY)
+
+
+def test_divergence_is_read_only_for_the_20_second_line_and_only_for_the_with_the_move_rules(world):
+    assert decide(case(world, "CL03", "buy", now=-0.5, width=60))["action"] == "take"       # not the 20-second line
+    for rule, side in (("CL10", "buy"), ("CL04", "buy"), ("CL05", "sell"), ("CL17", "buy")):   # not in WITH_THE_MOVE
+        pk = case(world, rule, side, now=-0.5 if side == "buy" else 0.5)
+        assert not decide(pk)["why"].startswith("[divergence-at-tick]")
+    assert "CL10" not in decider_v2.WITH_THE_MOVE
+
+
+def test_the_leader_weakening_is_a_move_toward_balance_on_the_trades_own_side_not_a_crossing(world):
+    for rule, side, before, now in (("CL03", "buy", 0.6, 0.2), ("CL03", "sell", -0.6, -0.2), ("CL16", "buy", 0.6, 0.0)):
+        pk = case(world, rule, side, now=now, before=before)
+        a = decide(pk)
+        _valid(a, pk)
+        assert a["action"] == "skip" and a["why"].startswith("[leader-weakening]")
+        assert {"state:exhaustion", "state:before"} <= set(a["rests_on"])
+    for side, before, now in (("buy", 0.6, 0.6), ("buy", 0.2, 0.6), ("buy", -0.6, 0.2), ("buy", None, 0.2), ("sell", 0.6, -0.2)):
+        assert decide(case(world, "CL03", side, now=now, before=before))["action"] == "take"
+    crossed = decide(case(world, "CL03", "buy", now=-0.1, before=0.6))          # crossing: the divergence read, not this one
+    assert crossed["why"].startswith("[divergence-at-tick]")
+
+
+def test_the_book_leaning_against_the_trade_is_a_sign_of_the_first_levels(world):
+    for rule, side, bid, ask in (("CL03", "buy", 5, 7), ("CL03", "sell", 7, 5), ("CL15", "sell", 2, 1)):
+        pk = case(world, rule, side, bid_size=bid, ask_size=ask)
+        a = decide(pk)
+        _valid(a, pk)
+        assert a["action"] == "skip" and a["why"].startswith("[book-against]")
+        assert {"state:book:bid:1", "state:book:ask:1"} <= set(a["rests_on"])
+    for side, bid, ask in (("buy", 7, 5), ("buy", 5, 5), ("sell", 5, 7), ("sell", 5, 5)):
+        assert decide(case(world, "CL03", side, bid_size=bid, ask_size=ask))["action"] == "take"
+    for bid, ask in ((None, 7), (5, None)):                                       # a side with no level: nothing to read
+        assert decide(case(world, "CL03", "buy", bid_size=bid, ask_size=ask))["action"] == "take"
+
+
+def test_a_book_level_cut_from_the_text_is_read_from_the_packets_structure(world):
+    pk = case(world, "CL03", "buy", bid_size=5, ask_size=7)
+    cut = copy.deepcopy(pk)
+    cut["lines"] = [l for l in cut["lines"] if not l["source"].startswith("state:book")]
+    a = decide(cut)
+    assert a["action"] == "skip" and a["why"].startswith("[book-against]") and "state:book:ask:1" in a["rests_on"]
+
+
+def test_the_answer_with_nothing_to_go_on_is_one_named_constant(world, monkeypatch):
+    pk = case(world, "CL03", "buy")
+    assert decider_v2.NO_GROUND_ACTION == "take" and decide(pk)["action"] == "take"
+    monkeypatch.setattr(decider_v2, "NO_GROUND_ACTION", "skip")
+    a = decide(pk)
+    assert a["action"] == "skip" and a["why"].startswith(decider_v2.SKIP_WHY_NO_GROUND)
+    _valid(a, pk)
+
+
+def test_a_take_names_every_line_it_read(world):
+    a = decide(case(world, "CL03", "buy", now=0.4, before=0.4, bid_size=7, ask_size=5))
+    assert a["action"] == "take" and {"state:exhaustion", "state:before", "state:book:bid:1", "state:book:ask:1"} <= set(a["rests_on"])
+
+
+def test_pure_and_never_raises(world):
+    pk = case(world, "CL03", "buy", now=-0.2)
+    before = json.dumps(pk, sort_keys=True)
+    assert decide(pk) == decide(pk) and json.dumps(pk, sort_keys=True) == before
+    for bad in (None, {}, {"lines": None}, {"lines": [None, 3]}, {"lines": [{"text": 5, "source": "x"}]},
+                {"lines": [{"section": "signal", "text": "x", "source": "s"}]}, "text", 7,
+                {"lines": [{"section": "signal", "text": "p | rule=CL03; side=buy", "source": "s"}], "state": "x",
+                 "flow_lines": 5}):
+        a = decide(bad)
+        assert a["action"] == "take" and a["why"].startswith(decider_v2.TAKE_WHY)
+
+
+def test_the_program_carries_no_number_but_zero_and_one():
+    """No threshold: every number in the code is 0 or 1 (an index, a sign, a count); the 20-second line is named by the string "20"."""
+    nums = {n.value for n in ast.walk(ast.parse(SRC.read_text())) if isinstance(n, ast.Constant)
+            and isinstance(n.value, (int, float)) and not isinstance(n.value, bool)}
+    assert nums <= {0, 1}, nums
+    text = SRC.read_text()
+    assert "-0.20" not in text and "65" not in text
+    assert "import tools" not in text and "from tools" not in text      # run in -I mode with no Markets code on the path
