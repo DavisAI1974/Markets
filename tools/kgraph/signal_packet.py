@@ -931,7 +931,7 @@ def plane_since_layer(src, ps, key, prev_moment, moment, position=None, prev_pos
     lay = plane_layer(src, ps["commit"], key, info["paths"])
     mask = lay.placed_mask(moment, position)
     if prev_moment is not None:
-        mask &= ~lay.placed_mask(prev_moment, prev_position) if prev_position is not None else lay.known > prev_moment
+        mask &= ~lay.placed_mask(prev_moment, prev_position)       # exactly what the earlier file held: a row is in one file only
     idx = np.flatnonzero(mask)
     t = lay.known[idx]
     idx = idx[np.lexsort((idx, t))]
@@ -1357,7 +1357,10 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
     if q_meta is not None:
         full.update(book_bid=q_meta["book_bid"], book_ask=q_meta["book_ask"])
     fixed += foot(full)
-    left = budget_chars - len("\n".join(fixed)) - 2
+    # the foot's "N of M" per section prints the shown count, 0 here and up to M in the end: reserve its width
+    shown_width = sum(_digits(len(cand[s]) if s in cand else len(lines[s])) - 1
+                      for s in sections if s not in ("state_layers", "planes"))
+    left = budget_chars - len("\n".join(fixed)) - shown_width - 2
     if left < 0:
         raise ValueError(f"budget {budget} tokens is below the fixed part of the packet ({-left} characters short)")
     cut = {"planes": 0} if use_planes else {}

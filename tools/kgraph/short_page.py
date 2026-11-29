@@ -31,11 +31,21 @@ def _git(repo: Path, *args: str) -> str:
     return r.stdout.strip()
 
 
+def _git_raw(repo: Path, *args: str) -> str:
+    """Like _git but the output is not stripped (a porcelain line starts with a space)."""
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if r.returncode:
+        raise ShortPageError(f"git {' '.join(args)} in {repo} failed: {r.stderr.strip()}")
+    return r.stdout
+
+
 def repo_line(label: str, repo: Path) -> str:
     branch = _git(repo, "branch", "--show-current") or "detached"
     head = _git(repo, "rev-parse", "HEAD")
     date = _git(repo, "log", "-1", "--format=%cs", "HEAD")
-    return f"- {label}: branch {branch}, head {head[:7]} ({date})"
+    changed = [l[3:] for l in _git_raw(repo, "status", "--porcelain").splitlines()]
+    note = "  uncommitted changes: " + ", ".join(changed) if changed else "  (no uncommitted changes)"
+    return f"- {label}: branch {branch}, head {head[:7]} ({date})\n{note}"
 
 
 def newest_start_page(data: Path) -> str | None:
@@ -155,8 +165,9 @@ def standing_rules(markets: Path) -> str:
     if missing:
         raise ShortPageError(f"CLAUDE.md has no section named: {', '.join(missing)}")
     out = ["## 2. THE STANDING RULES", "",
-           "The bold lead of every rule bullet of Markets CLAUDE.md under five sections, word for word, each with its "
-           "line number in that file. The rest of each bullet is in the file."]
+           "The bold lead of every rule bullet of Markets CLAUDE.md under five sections, each with its line number in "
+           "that file, and under it the first sentence that follows the lead, both word for word. The rest of each "
+           "bullet is in the file at the line named."]
     for name in RULE_SECTIONS:
         start = heads[name]
         end = next((n for n in range(start + 1, len(lines)) if lines[n].startswith("## ")), len(lines))

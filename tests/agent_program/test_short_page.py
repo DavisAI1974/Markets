@@ -40,8 +40,9 @@ def clone_at(src, commit, dest, paths=()):
     subprocess.run(["git", "clone", "-q", "--no-checkout", "--shared", "--branch", BRANCH, str(src), str(dest)],
                    check=True, capture_output=True)
     _git(dest, "update-ref", "HEAD", _git(dest, "rev-parse", commit).strip())
-    if paths:
-        _git(dest, "checkout", "HEAD", "--", *paths)
+    # sparse: the files not wanted are skip-worktree, so `git status` of the clone is clean (the page reports changes)
+    _git(dest, "sparse-checkout", "set", "--no-cone", *(["/" + p for p in paths] or ["/.nothing-is-called-this"]))
+    _git(dest, "checkout", "HEAD", "--")
     return dest
 
 
@@ -260,3 +261,47 @@ def test_section2_every_sentence_is_the_start_of_what_follows_its_lead(page, che
         else:
             assert not nxt.startswith("  after the lead: "), n
     assert n_after >= 38
+
+
+def test_section2_the_longest_sentences_are_whole_not_capped(page):
+    # written out from CLAUDE.md at Markets 64b07f5 (lines 53, 170, 302), apart from the command's own cut
+    s = section(page, 2)
+    assert ("  after the lead: : 57,027 records = 114,054 INPUT/APPLIED entries -> 7,129 gzip blocks of 16 entries (20.9x), "
+            "verified in 715 s wall on GitHub run 34962256086 (parent + 3 affinity-bound workers); 19 prefixes "
+            "(`sunday_20260915_package/FB/actual-prefixes/`), each seed = the top T_CTX rows by receive time and cursor, "
+            "`derivable: true`.\n") in s
+    assert ("  after the lead: Every trade rule that came over from the crypto work is removed, together with the code "
+            "that factored it in: fee floors, net-of-cost gates, maker and taker fill assumptions, slippage, bps cost "
+            "thresholds and crypto-venue strategy rules.\n") in s
+    assert ("  after the lead: Every data file, table, workbook, CSV/parquet/gz/tar part, render, export, receipt bundle, "
+            "research result, handoff evidence and task output is committed to `markets-data` (index: its "
+            "`MARKET_DATA_INDEX.md`), never to this repo.\n") in s
+
+
+def test_section2_opening_words_say_what_it_gives(page):
+    s = section(page, 2)
+    assert ("The bold lead of every rule bullet of Markets CLAUDE.md under five sections, each with its line number in "
+            "that file, and under it the first sentence that follows the lead, both word for word. The rest of each "
+            "bullet is in the file at the line named.\n") in s
+
+
+# ---- uncommitted changes on the page ------------------------------------------------------------------------------
+
+def test_section1_each_checkout_says_it_has_no_uncommitted_changes_when_clean(page):
+    s = section(page, 1)
+    for label in ("paper-trading-platform", "Markets", "markets-data"):
+        i = s.index(f"- {label}: branch ")
+        assert s[i:].split("\n")[1] == "  (no uncommitted changes)", label
+
+
+# ---- SEPARATED SECTION (more): a real clone with one tracked file changed ------------------------------------------
+
+def test_a_checkout_with_a_changed_tracked_file_names_the_file(tmp_path):
+    # change: a fresh clone of Markets at 64b07f5 (the same one the checks make) with ONE tracked file, CLAUDE.md,
+    # changed by one appended line "an uncommitted line"; nothing committed, nothing else changed.
+    m = clone_at(MARKETS_SRC, MARKETS_COMMIT, tmp_path / "Markets", ["CLAUDE.md"])
+    with open(m / "CLAUDE.md", "a") as f:
+        f.write("an uncommitted line\n")
+    lines = sp.repo_line("Markets", m).split("\n")
+    assert lines[0].startswith(f"- Markets: branch {BRANCH}, head 64b07f5 (")
+    assert lines[1:] == ["  uncommitted changes: CLAUDE.md"]

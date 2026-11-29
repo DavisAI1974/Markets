@@ -447,15 +447,42 @@ def test_every_stored_plane_of_the_trade_day_is_named_in_the_foot_with_its_reaso
         print(f"\nseq {s}: layers {{name: rows}} =", {n: l["count"] for n, l in pk["layers"].items()})
 
 
+def _afterwards_root(mb):
+    """The root of the after-the-fact files (ruling on F3, 2026-11-29): beside the mailbox a decider is handed, not in it."""
+    return mb.parent / f"{mb.name}-afterwards"
+
+
 def _after_file(box):
-    """Where the door writes the after-the-fact file of a question: a sibling folder of the question's, not in it."""
-    return box.parent / f"afterwards-{box.name}" / "afterwards_layers.json"
+    """Where the door writes the after-the-fact file of a question: under a root of its own, outside the mailbox."""
+    return _afterwards_root(box.parent) / f"afterwards-{box.name}" / "afterwards_layers.json"
 
 
 def _after_file_of_decision(mb, decision_id):
-    """The after-the-fact file found from a decision's id alone (the learning side's way in): the sibling folder of the
-    question the id is of."""
-    return mb / f"afterwards-q-{int(decision_id.removeprefix('decision-'))}" / "afterwards_layers.json"
+    """The after-the-fact file found from a decision's id alone (the learning side's way in), under the root of its own."""
+    return _afterwards_root(mb) / f"afterwards-q-{int(decision_id.removeprefix('decision-'))}" / "afterwards_layers.json"
+
+
+def _the_mailbox_holds_no_afterwards_file_and_names_no_path_to_the_root(mb):
+    """No `afterwards` file is under the mailbox, and no file under it names the root (its path, or its name), read in
+    1 MB pieces so that planes_since.json (hundreds of MB) is read whole too."""
+    root = _afterwards_root(mb)
+    assert root.exists() and mb.resolve() not in root.resolve().parents and root.resolve() not in mb.resolve().parents
+    needles = [str(root).encode(), root.name.encode(), str(root.resolve()).encode()]
+    keep = max(len(n) for n in needles) - 1
+    for f in mb.rglob("*"):
+        assert "afterwards" not in f.name, f
+        if not f.is_file():
+            continue
+        tail = b""
+        with open(f, "rb") as fh:
+            while True:
+                piece = fh.read(1 << 20)
+                if not piece:
+                    break
+                chunk = tail + piece
+                for n in needles:
+                    assert n not in chunk, (f.name, n)
+                tail = chunk[-keep:]
 
 
 def _nothing_in_the_folder_points_to_the_afterwards_file(box):
@@ -567,6 +594,7 @@ def test_the_afterwards_file_is_written_beside_the_question_and_reaches_no_decid
     srv.once()
     assert not (box / "afterwards_layers.json").exists() and _after_file(box).exists()
     _nothing_in_the_folder_points_to_the_afterwards_file(box)
+    _the_mailbox_holds_no_afterwards_file_and_names_no_path_to_the_root(mb)
     doc = json.loads(_after_file(box).read_text())
     # joined by id: the file found from the decision's id is the one written for that question
     decision_id = f"decision-{q['sequence']}"
@@ -954,6 +982,7 @@ def test_the_door_writes_planes_afterwards_references_and_one_decision_per_line(
     srv = serve.Server(mb, world["root"], world["plat"], PLANES_BUDGET, "run:0090", planes=planes)
     srv.once()
     docs, counts = {}, {}
+    total_before = 0       # the question before: its packet's count of the plane's rows
     for s in world["picks"]:
         box = boxes[s]
         for f in ("state.json", "layers.json", "planes_since.json", "brief.md", "packet.json"):
@@ -985,7 +1014,9 @@ def test_the_door_writes_planes_afterwards_references_and_one_decision_per_line(
         assert aw["stored_planes"] and all(v["id_prefix"].startswith("afterwards:plane:") for v in aw["stored_planes"].values())
         rr = aw["stored_planes"]["calc-resting-facts"]
         last = pk["plane_ids"]["calc-resting-facts"]["ranges"][-1][1]
-        assert rr["row_ranges"][-1][0] == last and counts[s]["calc-resting-facts"] == pk["plane_ids"]["calc-resting-facts"]["count"]
+        assert rr["row_ranges"][-1][0] == last and counts[s]["calc-resting-facts"] == pk["plane_ids"]["calc-resting-facts"]["count"] - total_before
+        total_before = pk["plane_ids"]["calc-resting-facts"]["count"]       # a question's file holds the rows new since the one before
+    _the_mailbox_holds_no_afterwards_file_and_names_no_path_to_the_root(mb)         # the ruling on F3: the whole mailbox, once
     # the chain: each file holds only the rows made known since the previous question, and names the earlier files
     a, b, c = (docs[s] for s in world["picks"])
     assert a["since_moment_ns"] is None and a["earlier_files"] == []
@@ -1207,3 +1238,58 @@ def test_a_real_row_known_just_after_a_real_signals_tick_is_not_in_that_packet_a
         assert sp.plane_id(key, r) not in ids1 and sp.plane_id(key, r) in ids2, (kind, key, r)
         if lay.entry["strict"]:
             assert t < s2["received"]            # a strict group is placed only strictly before the signal's nanosecond
+
+
+# ---- the one separated section: a real record with exactly one thing changed (ticket 38, F1) ------------------------------
+
+def test_a_row_of_the_research_trace_first_steps_at_a_signals_own_nanosecond_is_not_placed_at_that_signal(world, planes):
+    """The by-time read of a first step stands on the last trade of its nanosecond (root/research_trace.py:8-11, :162-177), so
+    the layer is placed strictly before the signal's nanosecond. The real record holds no row of the layer that shares a real
+    signal's nanosecond on trade day 2023-10-02 (the count of such rows is asserted below, found by
+    np.intersect1d over every real signal's received time and the layer's first_step_received_ns), so the case is a real row with
+    exactly one thing changed."""
+    import numpy as np
+    commit, groups, _ = sp.plane_catalog(planes, "2023-10-02")
+    key = "research-trace-first-steps"
+    lay = sp.plane_layer(planes, commit, key, groups[key])
+    assert lay.entry["strict"] is True
+    sigs = [r for r in world["rows"] if r["kind"] == "signal"]
+    shared = np.flatnonzero(lay.eligible & np.isin(lay.known, [r["received"] for r in sigs]))
+    for i in shared:                                  # a real row at a signal's nanosecond, if the record ever holds one
+        for r in sigs:
+            if r["received"] == int(lay.known[i]):
+                assert not bool(lay.placed_mask(r["received"], r["position"])[i])
+    print(f"\nrows of {key} sharing a real signal's nanosecond: {len(shared)}")
+    sig = next(r for r in world["rows"] if r["sequence"] == world["picks"][1])
+    i = int(np.flatnonzero(lay.eligible & (lay.known < sig["received"]))[0])
+    # change: the real row i of research-trace-first-steps has first_step_received_ns set to the signal's own received
+    # nanosecond and first_step_position set to the position just before the signal's; nothing else of it
+    lay._t = lay.known.copy()
+    lay.pos = lay.pos.copy()
+    lay._t[i], lay.pos[i] = sig["received"], sig["position"] - 1
+    assert not bool(lay.placed_mask(sig["received"], sig["position"])[i])
+    assert bool(lay.placed_mask(sig["received"] + 1, sig["position"])[i])           # placed by a later nanosecond
+    lay.entry = dict(lay.entry, strict=False)                                       # the same row, placed with the tie-break
+    assert bool(lay.placed_mask(sig["received"], sig["position"])[i])
+
+
+# ---- F4 (reviewer run 286): a row exactly at the previous moment is in exactly one delta file ------------------------------
+
+def test_a_row_exactly_at_the_previous_moment_of_a_strict_layer_is_in_the_next_delta_and_not_the_previous(world, planes):
+    """Real rows of trade day 2023-10-02, no change: research-humps is placed strictly before a moment. Take a real row of it as
+    ended at the nanosecond T, the earlier header as one with no moment_position and its moment as T: the row is not placed
+    at T (strict), so it is in no earlier file, and at the last real signal's moment it is placed. Each row placed at that
+    moment is then either placed at T or in the delta file, never both and never neither."""
+    import numpy as np
+    pk = _build_p(world, planes, _stand_in_question(world, world["picks"][2]))
+    ps, key = pk["plane_source"], "research-humps"
+    lay = sp.plane_layer(planes, ps["commit"], key, ps["layers"][key]["paths"])
+    assert lay.entry["strict"]
+    moment = pk["moment_ns"]
+    i = int(np.flatnonzero(lay.eligible & (lay.known < moment))[len(np.flatnonzero(lay.eligible & (lay.known < moment))) // 2])
+    T = int(lay.known[i])
+    ids = [r["id"] for ch in sp.plane_since_layer(planes, ps, key, T, moment, pk["moment_position"], None) for r in ch]
+    assert sp.plane_id(key, i) in ids and not bool(lay.placed_mask(T)[i])
+    now, before = lay.placed_mask(moment, pk["moment_position"]), lay.placed_mask(T)
+    assert sorted(ids) == sorted(sp.plane_id(key, int(j)) for j in np.flatnonzero(now & ~before))
+    assert len(ids) + int((now & before).sum()) == int(now.sum()) and len(set(ids)) == len(ids)
