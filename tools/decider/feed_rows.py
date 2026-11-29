@@ -77,10 +77,14 @@ def _stretch_rows(rows_folder, trade_day, lo_ns, hi_ns, warm_ns, dest):
     import pyarrow.parquet as pq
     wrote = 0
     for path in tape.stored_row_files(rows_folder, trade_day):
-        keys = pq.read_table(path, columns=[POSITION, RECEIVED, EVENT])
+        keys = pq.read_table(path, columns=[POSITION, RECEIVED, EVENT, EXCHANGE])
         rec = keys.column(RECEIVED)
-        mask = pc.and_(pc.greater_equal(rec, lo_ns - warm_ns), pc.less(rec, hi_ns))
-        idx = [i for i, v in enumerate(mask.to_pylist()) if v]
+        if warm_ns is None:        # from the trade day's first row: the rows the gate passes for this trade day, up to `hi`
+            idx = [i for i, (r, x) in enumerate(zip(rec.to_pylist(), keys.column(EXCHANGE).to_pylist()))
+                   if r < hi_ns and tape.calculation_eligible(x) and tape.label(x)[1] == trade_day]
+        else:
+            mask = pc.and_(pc.greater_equal(rec, lo_ns - warm_ns), pc.less(rec, hi_ns))
+            idx = [i for i, v in enumerate(mask.to_pylist()) if v]
         if not idx:
             continue
         if warm_ns:
@@ -92,7 +96,7 @@ def _stretch_rows(rows_folder, trade_day, lo_ns, hi_ns, warm_ns, dest):
         wrote += len(idx)
         del table
     if not wrote:
-        raise ValueError(f"no stored row of {trade_day} has a received time in [{lo_ns - warm_ns}, {hi_ns})")
+        raise ValueError(f"no stored row of {trade_day} has a received time before {hi_ns} in the warm-up and stretch")
 
 
 @dataclass
@@ -104,7 +108,7 @@ class Tick:
     row: dict                              # all the columns of the stored row
     per_tick: dict = field(default_factory=dict)    # {layer: [row dicts at this position]} (tick kind, kept-back columns out)
     facts: list = field(default_factory=list)       # [(layer, row dict)] first known at this tick
-    carried_in: dict = field(default_factory=dict)  # first tick only: {layer: rows placed before it, handed with it}
+    carried_in: dict = field(default_factory=dict)  # first tick of the STRETCH only: {"span": [from, to], "rows": {layer: n}}
 
 
 class Walk:
@@ -112,7 +116,7 @@ class Walk:
     gate gives them; `warm_ticks` the rows before it; `not_handed` {layer: reason}; `handed` the layers that are yielded;
     `kept_back` {layer: {kind: [columns]}} the columns the table keeps afterwards or out (never yielded)."""
 
-    def __init__(self, rows_folder, trade_day: dt.date, from_ns: int, to_ns: int, *, warm_ns: int = 0, scratch=None):
+    def __init__(self, rows_folder, trade_day: dt.date, from_ns: int, to_ns: int, *, warm_ns=0, scratch=None):
         self.rows_folder, self.trade_day, self.from_ns, self.to_ns = Path(rows_folder), trade_day, from_ns, to_ns
         self._tmp = tempfile.mkdtemp(prefix="stretch-", dir=scratch)
         _stretch_rows(self.rows_folder, trade_day, from_ns, to_ns, warm_ns, self._tmp)
@@ -123,6 +127,8 @@ class Walk:
         self.warm_ticks = len(self._order) - self.rows_in_stretch
         self.carried_in: dict = {}
         self.documents = []
+        self.not_handed_columns: dict = {}      # {layer: [(column, kind)]} in-packet columns of another kind than the placing one
+        self.row_kinds: dict = {}
         self._plan()
 
     def close(self):
@@ -132,6 +138,11 @@ class Walk:
     def _plan(self):
         self.not_handed, self.kept_back, self.handed = {}, {}, ["rows"]
         self._tick, self._fact = {}, {}
+        by_kind = ka.split("rows", self.columns)             # the rows file goes through the table like every other layer
+        self.row_kinds = {c: k for k, cols in by_kind.items() for c in cols}
+        self.kept_back["rows"] = {k: by_kind[k] for k in ("afterwards", "out") if by_kind[k]}
+        self._row_columns = [c for c in self.columns if self.row_kinds[c] in ka.IN_PACKET]
+        self.not_handed_columns["rows"] = [(c, k) for c, k in self.row_kinds.items() if k in ka.IN_PACKET and k != "tick"]
         files = layer_files(self.rows_folder, self.trade_day)
         for layer, (kind, paths) in sorted(files.items()):
             if layer == "rows":
@@ -158,11 +169,12 @@ class Walk:
                 self.not_handed[layer] = "every column is kept afterwards or out by the known-at table"
                 continue
             use = by_kind[entry["kind"]]
+            self.not_handed_columns[layer] = [(c, k) for k in ka.IN_PACKET if k != entry["kind"] for c in by_kind[k]]
             if entry["kind"] == "tick":
                 key = entry["pos"]
                 self._tick[layer] = dict(paths=paths, key=key, columns=list(dict.fromkeys([key, *use])))
             else:
-                self._fact[layer] = dict(paths=paths, entry=entry, columns=list(use))
+                self._fact[layer] = dict(layer=layer, paths=paths, entry=entry, columns=list(use))
             self.handed.append(layer)
 
     # ------------------------------------------------------------------ reading the layers
@@ -185,17 +197,20 @@ class Walk:
         entry = spec["entry"]
         tcols = list(entry["time"]) if isinstance(entry["time"], tuple) else [entry["time"]]
         pcol = entry["pos"]
-        out = []
+        out, empty = [], 0
         for path in spec["paths"]:
             need = list(dict.fromkeys([*tcols, *([pcol] if pcol else []), *spec["columns"]]))
             for row in pq.read_table(path, columns=need).to_pylist():
                 times = [row[c] for c in tcols]
                 if any(t is None for t in times):
-                    continue          # a row with no such time belongs to the afterwards layer: never placed
+                    empty += 1        # a row with no such time is never placed: counted and named, not silently skipped
+                    continue
                 when = max(times)
                 p = row[pcol] if pcol else None
                 out.append(((when, -1 if p is None else p), row, {c: row[c] for c in spec["columns"]}))
         out.sort(key=lambda x: x[0])
+        if empty:
+            self.not_handed[f"{spec['layer']} (rows)"] = f"no time on the row: {empty} rows"
         return out
 
     def _known(self, entry, key, received, position):
@@ -215,9 +230,12 @@ class Walk:
         per = {layer: self._per_tick_rows(spec, lo, hi) for layer, spec in self._tick.items()}
         facts = {layer: self._fact_rows(spec) for layer, spec in self._fact.items()}
         at = {layer: 0 for layer in facts}
+        before: dict = {}           # fact rows handed at the ticks before the stretch (the warm-up)
+        before_span = None
+        first_received = None
         stream = tape.rows_for_calculations(self._tmp, self.trade_day, self.columns)
         for n, (position, values) in enumerate(stream):
-            row = dict(zip(self.columns, values))
+            row = {c: v for c, v in zip(self.columns, values) if self.row_kinds[c] in ka.IN_PACKET}
             received = row[RECEIVED]
             tick = Tick(position, received, row[EXCHANGE], self.from_ns <= received < self.to_ns, row)
             for layer, by_pos in per.items():
@@ -230,10 +248,20 @@ class Walk:
                     tick.facts.append((layer, items[i][2]))
                     i += 1
                 at[layer] = i
-                if n == 0 and i:
-                    tick.carried_in[layer] = i
-            if n == 0:
-                self.carried_in = dict(tick.carried_in)
+            handed_now = {}
+            for layer, _ in tick.facts:
+                handed_now[layer] = handed_now.get(layer, 0) + 1
+            if not tick.in_stretch:
+                for layer, k in handed_now.items():
+                    before[layer] = before.get(layer, 0) + k
+                if first_received is None:
+                    first_received = received
+                before_span = [first_received, received]
+            elif not self.carried_in:
+                if not before:                       # no warm-up: what the first tick of the stretch itself carries
+                    before, before_span = handed_now, [received, received]
+                tick.carried_in = dict(span=before_span, rows=dict(before))
+                self.carried_in = tick.carried_in
             yield tick
 
 
@@ -376,6 +404,22 @@ EVENT_KEYS = ("kind", "rule", "action", "reason", "trade_id", "position", "recei
 LINES = (("exhaustion", "exhaustion_20s"), ("dipole", "dipole_60s"))   # the two natural gas lines: inputs.py, stored columns
 TOLERANCE = 1e-9
 
+# The header of every output (summary.json["header"] and header.json): what this feeder's run differs in from a platform run.
+HEADER = dict(
+    rules=("CL01 and CL02 CANNOT ARM from stored rows: they arm on the cohort of orders at a best level a tick moved, and "
+           "no stored column holds those order numbers (claude_rules.py:138 reads entered_levels; the feeder hands {} and "
+           "counts the ticks where a best moved). A run of the feeder alone is a run of 30 rules, not 32. Nothing is "
+           "invented for them."),
+    in_session=("in_session is True on every message (the gate passes only trade-day rows), so the engine's trade-day end "
+                "(engine.py: a message that is not in_session at or after the end of the trade day) can never fire here: "
+                "an idea still open at the end is not closed by it."),
+    record_index=("record_index is None (the row's index inside its raw file is not stored), so every reference is "
+                  "[file sha256, None], not [sha256, index] as in a platform run's journal."),
+    warm_up=("ticks marked warm_up are rows before the stretch that seat the rules' own state; they are in ticks.jsonl with "
+             "what each rule said and are never counted as the stretch's."),
+)
+MAX_WARM_NS_WITHOUT_GO = 60_000_000_000
+
 
 def question_bytes(tick: Tick) -> int:
     """The bytes of what the tick hands over: the row whole, the per-tick column rows, the fact rows. Nothing is cut."""
@@ -422,12 +466,16 @@ class Feeder:
         self.line_differences = []
         self.ticks = 0
 
-    def tick(self, tick: Tick) -> dict:
-        """Hand the engine the tick; return the record (its gap and `kept_up` are filled when the next tick arrives)."""
-        started = time.perf_counter_ns()
+    def tick(self, tick: Tick, started=None, excluded_ns=0) -> dict:
+        """Hand the engine the tick; return the record (its gap and `kept_up` are filled when the next tick arrives).
+        `started` (perf_counter_ns) is when the walk began to read and join this tick's rows: `wall_ns` times the WHOLE of the
+        tick from there (rows, the question's bytes, the message, the engine, the record made and serialised), less
+        `excluded_ns` (a pace wait); `engine_ns` is the message plus Engine.tick alone."""
+        started = time.perf_counter_ns() if started is None else started
+        engine_started = time.perf_counter_ns()
         message = self.maker.make(tick.row)
         events = self.engine.tick(message)
-        wall = time.perf_counter_ns() - started
+        engine_ns = time.perf_counter_ns() - engine_started
         stored = (tick.per_tick.get("calc-research_columns") or [{}])[0]
         t = self.engine.last
         for name, column in LINES:
@@ -437,9 +485,9 @@ class Feeder:
                     self.lines_differ += 1
                     self.line_differences.append((tick.position, name, stored[column], t[name]))
         self.ticks += 1
-        return dict(
+        record = dict(
             n=self.ticks, position=tick.position, received=tick.received_ns, exchange=tick.exchange_ns,
-            in_stretch=tick.in_stretch,
+            in_stretch=tick.in_stretch, warm_up=not tick.in_stretch,
             handed=dict(row_columns=len(tick.row),
                         per_tick={layer: dict(rows=len(rows), columns=len(rows[0])) for layer, rows in tick.per_tick.items()},
                         fact_rows={layer: sum(1 for l, _ in tick.facts if l == layer) for layer in {l for l, _ in tick.facts}},
@@ -448,8 +496,11 @@ class Feeder:
             events=[journal_event(e) for e in events],
             position_now=paper_position(self.engine),
             best_bid=tick.row["best_bid"], best_ask=tick.row["best_ask"],
-            wall_ns=wall, gap_ns=None, kept_up=None,
+            wall_ns=None, engine_ns=engine_ns, gap_ns=None, kept_up=None,
         )
+        json.dumps(record, default=str)              # the record is made and serialised inside the timed tick
+        record["wall_ns"] = max(time.perf_counter_ns() - started - excluded_ns, engine_ns)
+        return record
 
 
 def run(walk: Walk, feeder: Feeder, out_dir: Path, *, pace=None, sleep=time.sleep, clock=time.monotonic_ns, first=None) -> dict:
@@ -468,9 +519,13 @@ def run(walk: Walk, feeder: Feeder, out_dir: Path, *, pace=None, sleep=time.slee
                 record["kept_up"] = "no next tick"
             sink.write(json.dumps(record, default=str) + "\n")
 
-        for tick in walk:
-            if tick.in_stretch and first is not None and n >= first:
+        steps = iter(walk)
+        while True:
+            fetched = time.perf_counter_ns()                       # the whole tick starts where its rows are read and joined
+            tick = next(steps, None)
+            if tick is None or (tick.in_stretch and first is not None and n >= first):
                 break
+            due = 0
             if pace == "tape" and tick.in_stretch:
                 if origin is None:
                     origin, started = tick.received_ns, clock()
@@ -478,23 +533,26 @@ def run(walk: Walk, feeder: Feeder, out_dir: Path, *, pace=None, sleep=time.slee
                 if due > 0:
                     sleep(due / 1e9)
                     waits.append(due)
+                else:
+                    due = 0
             n += tick.in_stretch
             if pending is not None:
                 flush(pending, tick.received_ns)
-            pending = feeder.tick(tick)
+            pending = feeder.tick(tick, started=fetched, excluded_ns=int(due))
         if pending is not None:
             flush(pending, None)
     summary = dict(
         ticks=feeder.ticks, rows_in_stretch=walk.rows_in_stretch, warm_ticks=walk.warm_ticks,
         wall_s=round((time.monotonic_ns() - began) / 1e9, 3), pace=pace, paced_waits=len(waits),
         not_handed=walk.not_handed, kept_back=walk.kept_back, handed=walk.handed, carried_in=walk.carried_in,
-        lines_compared=feeder.lines_compared, lines_differ_beyond_1e9=feeder.lines_differ,
+        header=HEADER, lines_compared=feeder.lines_compared, lines_differ_beyond_1e9=feeder.lines_differ,
         line_differences_first=feeder.line_differences[:20],
         entered_levels_missing_at_ticks_where_a_best_moved=feeder.maker.entered_levels_missing,
         fills_side_checked=feeder.maker.fill_side_checked, fills_side_disagreed=feeder.maker.fill_side_disagreed,
         max_rss_kb=__import__("resource").getrusage(__import__("resource").RUSAGE_SELF).ru_maxrss,
     )
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=1, default=str) + "\n")
+    (out_dir / "header.json").write_text(json.dumps(HEADER, indent=1) + "\n")
     return summary
 
 
@@ -510,6 +568,28 @@ def end_of_first(rows_folder, trade_day: dt.date, from_ns: int, to_ns: int, n: i
     """The `to` that holds at most the first n rows of the stretch: the received time of the (n+1)th, or `to`."""
     received = sorted(r for _, (r,) in tape.rows_for_calculations(rows_folder, trade_day, [RECEIVED]) if from_ns <= r < to_ns)
     return received[n] if len(received) > n else to_ns
+
+
+def resolve_warm(warm_ns, has_go: bool):
+    """The warm-up in nanoseconds: with a go file the default is from the trade day's first row (None); without one 60 s."""
+    return warm_ns if warm_ns is not None else (None if has_go else MAX_WARM_NS_WITHOUT_GO)
+
+
+class GoRefused(Exception):
+    pass
+
+
+def read_go_for(platform_dir, path, trade_day: dt.date, from_ns: int, to_ns: int) -> dict:
+    """The go file read by the platform's own `read_go` (paper_platform/answers.py:328), for this program, this trade day
+    and this stretch. The keys it must hold: go_id, given_by, his_words, given_at, allows = {program:
+    "tools.decider.feed_rows", trade_day: "YYYY-MM-DD", stretch: {from_ns: int, to_ns: int}, answers: true or false}."""
+    load_engine(platform_dir)
+    from paper_platform.answers import GoRefused as PlatformRefused, read_go
+    try:
+        return read_go(path, "tools.decider.feed_rows",
+                       dict(trade_day=trade_day.isoformat(), stretch=dict(from_ns=from_ns, to_ns=to_ns), answers=False))
+    except PlatformRefused as e:
+        raise GoRefused(str(e)) from None
 
 
 def inside_git(path: Path) -> bool:
@@ -542,19 +622,23 @@ def main(argv=None) -> int:
     a.add_argument("--expect-rows", type=int, help="the count of rows the stretch is told to hold; refuses to start if it differs")
     a.add_argument("--pace", choices=["tape"], help="tape: release each tick at its own received time from the first tick's; "
                                                     "without it the walk goes as fast as it can ('kept up' is written either way)")
-    a.add_argument("--warm-ns", type=int, default=60_000_000_000,
-                   help="rows before the stretch that only seat the rules' own state (default 60 s, the longest line span)")
+    a.add_argument("--warm-ns", type=int,
+                   help="rows before the stretch that seat the rules' own state. With a go file the default is FROM THE TRADE "
+                        "DAY'S FIRST ROW; without one the default is 60 seconds and nothing above 60 seconds is accepted")
     a.add_argument("--scratch", help="folder for the walk's scratch copy of the stretch's rows (default: the system temp)")
     args = a.parse_args(argv)
     day = dt.date.fromisoformat(args.trade_day)
     go = None
     if args.go:
-        go_path = Path(args.go)
-        if not go_path.is_file():
-            a.error(f"--go {args.go}: no such file")
-        go = hashlib.sha256(go_path.read_bytes()).hexdigest()
+        try:
+            go = read_go_for(args.platform, args.go, day, args.from_ns, args.to_ns)
+        except (GoRefused, FileNotFoundError) as e:
+            a.error(str(e))
     elif args.first is None or not 0 < args.first <= MAX_WITHOUT_GO:
         a.error(f"without a go file only --first N with N from 1 to {MAX_WITHOUT_GO} is run")
+    elif args.warm_ns is not None and args.warm_ns > MAX_WARM_NS_WITHOUT_GO:
+        a.error("without a go file --warm-ns is refused above 60 seconds")
+    warm = resolve_warm(args.warm_ns, go is not None)
     if inside_git(Path(args.out)):
         a.error(f"--out {args.out} is inside a git work tree: results go outside git")
     if args.expect_rows is not None:
@@ -563,14 +647,14 @@ def main(argv=None) -> int:
             a.error(f"the stretch holds {counted} rows, not the {args.expect_rows} it was told to hold: nothing is started")
         print(f"count proved before the start: {counted} rows in the stretch")
     to_ns = args.to_ns if args.first is None else end_of_first(args.rows, day, args.from_ns, args.to_ns, args.first)
-    walk_ = Walk(args.rows, day, args.from_ns, to_ns, warm_ns=args.warm_ns, scratch=args.scratch)
+    walk_ = Walk(args.rows, day, args.from_ns, to_ns, warm_ns=warm, scratch=args.scratch)
     try:
         summary = run(walk_, Feeder(args.platform, day), Path(args.out), pace=args.pace, first=args.first)
     finally:
         walk_.close()
     if go:
         s = json.loads((Path(args.out) / "summary.json").read_text())
-        s["go_file_sha256"] = go
+        s["go_id"], s["go_file_sha256"] = go["go_id"], go["sha256"]
         (Path(args.out) / "summary.json").write_text(json.dumps(s, indent=1, default=str) + "\n")
     print(json.dumps({k: summary[k] for k in ("ticks", "rows_in_stretch", "warm_ticks", "wall_s", "lines_compared",
                                               "lines_differ_beyond_1e9")}))

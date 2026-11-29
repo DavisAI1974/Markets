@@ -181,12 +181,19 @@ def test_the_count_of_the_stretch_is_the_count_the_walk_yields(first_ticks, fold
 # F2: the message for the platform's rules, made from one stored row
 
 PLATFORM = os.environ.get("PAPER_PLATFORM_DIR", "/home/user/wt/paper-trading-platform")
+PLATFORM_COMMIT = "de2d342"       # the platform commit the checks stand on (its branch tip when the feeder was built)
+JOURNAL_COMMIT = "83ba287f"       # markets-data commit that holds the first trial's journal (trials-20261129)
+JOURNAL = ("tasks/family-research-20261022/research-union-current/paper-trading-20261123/trials-20261129/"
+           "30-minute-test-decider-v2-89be2dcca36f406aa4490669cadbcdaf/events.jsonl")
 
 
 @pytest.fixture(scope="module")
 def engine_class():
     if not (Path(PLATFORM) / "paper_platform" / "engine.py").exists():
         pytest.skip(f"no platform checkout at {PLATFORM} (set PAPER_PLATFORM_DIR)")
+    head = subprocess.run(["git", "-C", PLATFORM, "rev-parse", "--short=7", "HEAD"], capture_output=True, text=True).stdout.strip()
+    if head != PLATFORM_COMMIT:
+        pytest.skip(f"the platform at {PLATFORM} is at {head or 'no commit'}, the checks stand on {PLATFORM_COMMIT}")
     return fr.load_engine(PLATFORM)
 
 
@@ -248,11 +255,13 @@ def test_the_trade_day_period_and_the_journal_s_file_fingerprint(warm_walk):
     from root import tape
     _, ticks = warm_walk
     assert {t.row["row_label"] for t in ticks} == {tape.TRADE_DAY}
-    journal = Path("/home/user/out/trial30-kept/events.jsonl")
-    if not journal.exists():
-        pytest.skip("the kept files of the 30 minute test are not unpacked at /home/user/out/trial30-kept")
+    # the first trial's journal read from markets-data at JOURNAL_COMMIT (not from an unpacked folder at no commit)
+    root = Path(os.environ.get("MARKETS_DATA", "/home/user/markets-data"))
+    r = subprocess.run(["git", "-C", str(root), "show", f"{JOURNAL_COMMIT}:{JOURNAL}"], capture_output=True, text=True)
+    if r.returncode:
+        pytest.skip(f"markets-data commit {JOURNAL_COMMIT} (the first trial's journal) is not in {root}")
     import json
-    first = json.loads(journal.read_text().splitlines()[1])
+    first = json.loads(r.stdout.splitlines()[1])
     assert first["reference"][0] == ticks[0].row["raw_file_fingerprint"]
 
 
@@ -359,3 +368,150 @@ def test_pace_tape_waits_add_up_to_the_tapes_own_gaps(warm_walk, engine_class, t
     fr.run(w, fr.Feeder(PLATFORM, DAY), tmp_path, pace="tape", sleep=sleep, clock=lambda: now[0])
     assert sum(waited) * 1e9 == pytest.approx(stretch[-1].received_ns - stretch[0].received_ns, abs=len(waited))
     assert len(waited) == len([1 for a, b in zip(stretch, stretch[1:]) if b.received_ns > a.received_ns])
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# the one pass on the reviewer's points (run 417)
+
+def test_p1_the_rows_file_goes_through_the_known_at_table(first_ticks):
+    w, _ = first_ticks
+    split = ka.split("rows", w.columns)
+    assert len(split["tick"]) == 408 and not split["afterwards"] and not split["out"]
+    assert w.row_kinds == {c: "tick" for c in w.columns}
+
+
+def test_p2_nothing_of_any_handed_layer_is_dropped_without_a_name_or_yielded_when_kept_back(first_ticks, folder):
+    w, ticks = first_ticks
+    for layer in w.handed:
+        if layer == "rows":
+            continue
+        spec = w._tick.get(layer) or w._fact[layer]
+        footer = set(fr._names(spec["paths"][0]))
+        kept = {c for cols in w.kept_back.get(layer, {}).values() for c in cols}
+        other = {c for c, _ in w.not_handed_columns.get(layer, [])}
+        assert footer == set(spec["columns"]) | kept | other, (layer, sorted(footer - set(spec["columns"]) - kept - other))
+        assert not set(spec["columns"]) & kept, layer
+    yielded = {}
+    for t in ticks:
+        for layer, rows in t.per_tick.items():
+            for row in rows:
+                yielded.setdefault(layer, set()).update(row)
+        for layer, row in t.facts:
+            yielded.setdefault(layer, set()).update(row)
+    assert yielded
+    for layer, cols in yielded.items():
+        kept = {c for cs in w.kept_back.get(layer, {}).values() for c in cs}
+        assert not cols & kept, (layer, sorted(cols & kept))
+
+
+def test_p3_a_fact_row_with_no_time_is_counted_and_named_not_handed(first_ticks):
+    import pyarrow.parquet as pq
+    w, _ = first_ticks
+    total = 0
+    for layer, spec in w._fact.items():
+        entry = spec["entry"]
+        times = list(entry["time"]) if isinstance(entry["time"], tuple) else [entry["time"]]
+        n = 0
+        for path in spec["paths"]:
+            tab = pq.read_table(path, columns=times).to_pylist()
+            n += sum(any(r[c] is None for c in times) for r in tab)
+        name = f"{layer} (rows)"
+        if n:
+            assert w.not_handed[name] == f"no time on the row: {n} rows", name
+        else:
+            assert name not in w.not_handed
+        total += n
+    print("fact rows with no time:", total)
+
+
+def test_p4_carried_in_sits_on_the_first_tick_of_the_stretch_with_its_span(warm_walk):
+    w, ticks = warm_walk
+    first = next(i for i, t in enumerate(ticks) if t.in_stretch)
+    assert first > 0
+    assert all(not t.carried_in for i, t in enumerate(ticks) if i != first)
+    c = ticks[first].carried_in
+    assert c["span"] == [ticks[0].received_ns, ticks[first - 1].received_ns]
+    expect = {}
+    for t in ticks[:first]:
+        for layer, _ in t.facts:
+            expect[layer] = expect.get(layer, 0) + 1
+    assert c["rows"] == expect and w.carried_in == c
+
+
+def test_p5_the_warm_up_is_from_the_trade_days_first_row_with_a_go_and_bounded_without(folder, to_ns, tmp_path, capsys):
+    from tools.decider.feed_rows import MAX_WARM_NS_WITHOUT_GO
+    assert MAX_WARM_NS_WITHOUT_GO == 60_000_000_000
+    with pytest.raises(SystemExit) as e:
+        fr.main(_args(folder, to_ns, tmp_path / "o", "--first", "1", "--warm-ns", str(1_800_000_000_000)))
+    assert e.value.code == 2 and "60 seconds" in capsys.readouterr().err
+    assert fr.resolve_warm(None, has_go=False) == MAX_WARM_NS_WITHOUT_GO
+    assert fr.resolve_warm(None, has_go=True) is None
+    w = fr.Walk(folder, DAY, FROM_NS, to_ns, warm_ns=None)          # built only: the engine is not started on these rows
+    try:
+        import pyarrow.parquet as pq
+        from root import tape
+        rows = pq.read_table(folder / f"rows-{DAY:%Y%m%d}-part000.parquet", columns=[fr.POSITION, fr.EXCHANGE]).to_pylist()
+        first = min(r[fr.POSITION] for r in rows if tape.calculation_eligible(r[fr.EXCHANGE]) and tape.label(r[fr.EXCHANGE])[1] == DAY)
+        assert w._order[0][0] == first and w.warm_ticks > 100 and w.rows_in_stretch <= FIRST
+    finally:
+        w.close()
+
+
+def _go(tmp_path, **over):
+    go = dict(go_id="go-check-1", given_by="main session", his_words="a stand-in sentence written for this check",
+              given_at="2026-11-29T00:00:00Z",
+              allows=dict(program="tools.decider.feed_rows", trade_day="2023-10-02",
+                          stretch=dict(from_ns=FROM_NS, to_ns=TO_NS), answers=False))
+    go["allows"].update(over)
+    path = tmp_path / f"go-{len(list(tmp_path.glob('go-*')))}.json"
+    path.write_text(json.dumps(go))
+    return path
+
+
+def test_p6_a_go_file_is_read_as_the_platform_reads_it(tmp_path, engine_class):
+    ok = fr.read_go_for(PLATFORM, _go(tmp_path), DAY, FROM_NS, TO_NS)
+    assert ok["go_id"] == "go-check-1" and len(ok["sha256"]) == 64
+    for bad in (dict(trade_day="2023-10-03"), dict(stretch=dict(from_ns=FROM_NS, to_ns=TO_NS + 1)), dict(program="paper_platform.trial")):
+        with pytest.raises(fr.GoRefused, match="not for this run"):
+            fr.read_go_for(PLATFORM, _go(tmp_path, **bad), DAY, FROM_NS, TO_NS)
+    junk = tmp_path / "junk.json"
+    junk.write_text("not json")
+    with pytest.raises(fr.GoRefused):
+        fr.read_go_for(PLATFORM, junk, DAY, FROM_NS, TO_NS)
+
+
+def test_p6_the_command_refuses_a_go_file_that_is_not_for_this_run(folder, to_ns, tmp_path, engine_class, capsys):
+    with pytest.raises(SystemExit) as e:
+        fr.main(_args(folder, to_ns, tmp_path / "o", "--go", str(_go(tmp_path, trade_day="2023-10-03"))))
+    assert e.value.code == 2 and "not for this run" in capsys.readouterr().err
+    stretch = _args(folder, to_ns, tmp_path / "o2", "--go", str(_go(tmp_path, stretch=dict(from_ns=FROM_NS, to_ns=to_ns))),
+                    "--first", "3", "--warm-ns", "60000000000")
+    assert fr.main(stretch) == 0
+    assert json.loads((tmp_path / "o2" / "summary.json").read_text())["go_id"] == "go-check-1"
+
+
+def test_p7_wall_is_the_whole_tick_and_the_engines_part_is_its_own_figure(records):
+    _, _, lines, _, _ = records
+    assert all(0 < l["engine_ns"] <= l["wall_ns"] for l in lines)
+    for line, nxt in zip(lines, lines[1:]):
+        assert line["kept_up"] == ("yes" if line["wall_ns"] < line["gap_ns"] else "no")
+
+
+def test_p8_on_a_fill_row_the_platforms_new_order_is_its_old_order(warm_walk):
+    _, ticks = warm_walk
+    maker, fills = fr.MessageMaker(), 0
+    for t in ticks:
+        m = maker.make(t.row)
+        if t.row["action"] == "F" and t.row["order_size_before"] is not None:
+            fills += 1
+            assert t.row["order_size_after"] == t.row["order_size_before"], t.position
+            assert m["order_change"]["new"] == m["order_change"]["old"], t.position
+    assert fills > 0
+
+
+def test_p9_p10_the_header_names_the_differences_and_the_two_rules_that_cannot_arm(records):
+    _, _, _, summary, _ = records
+    h = summary["header"]
+    text = " ".join(h.values()) if isinstance(h, dict) else h
+    for word in ("CL01", "CL02", "30 rules", "in_session", "record_index", "claude_rules.py:138"):
+        assert word in text, word
