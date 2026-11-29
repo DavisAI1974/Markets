@@ -351,3 +351,22 @@ def test_an_answer_with_no_decision_line_is_counted_not_lost(root, journal, tmp_
     assert facts["decider_answered"] == 3 and facts["decider_lines_written"] == 2
     assert facts["decider_answers_without_a_line"] == 1
 
+
+# ---- file_proposer: no outcome path of a trial that rested on inference alone ------------------------------------
+def test_an_inference_only_trial_has_no_outcome_path_shown(tmp_path, root, graph, clone):
+    keep = tmp_path / "keep"
+    program = load(tmp_path, clone, run={"command": PRINT_CMD + f" --keep {keep}", "cwd": ".", "timeout_s": 60, "env": {}})
+    # change: the two kept run folders and the two history rows are written here in the shape the loop writes them
+    # (trial-id file; id, n, rests_on of the row); the folders hold empty files with the three names the brief lists.
+    history = []
+    for n, rests in ((1, []), (2, [CLAIM_PLAIN])):
+        d = keep / f"run-{n}"
+        d.mkdir(parents=True)
+        (d / "trial-id").write_text(json.dumps({"id": f"t{n}", "n": n}) + "\n")
+        for f in ("events.jsonl", "trades.jsonl", "decisions.jsonl"):
+            (d / f).write_text("")
+        history.append({"id": f"t{n}", "n": n, "rests_on": rests})
+    out = proposer(tmp_path / "mb", program, root, graph).kept_records(history)
+    assert len(out) == 2
+    assert "the folder made by trial 1 is held" in out[0] and "inference" in out[0] and str(keep / "run-1") not in out[0]
+    assert f"the folder made by trial 2: {keep / 'run-2'} holds" in out[1]

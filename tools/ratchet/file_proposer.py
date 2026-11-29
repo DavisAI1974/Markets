@@ -130,7 +130,7 @@ class MailboxFileProposer(MailboxProposer):
         A folder is tied to its trial by the trial's own id, which the loop wrote inside it (`trial-id`) when it
         recorded the trial; the id is looked up in `history`. Nothing is guessed by order or by time: a folder that
         carries no id, or an id that no row of `history` has, is named as not matched to a trial, with no path (it may
-        be a held trial's). The folder of a trial that is held (`held`) is named as held with its reason, without
+        be a held trial's). The folder of a trial that rested on no claim (inference alone) is named as held, with no path. The folder of a trial that is held (`held`) is named as held with its reason, without
         its path. Nothing in a folder is read or summed here."""
         rows = {h["id"]: h for h in history if h.get("id")}
         keep = keep_folder(self.program.command)
@@ -150,6 +150,8 @@ class MailboxFileProposer(MailboxProposer):
                            + "): its path is not given")
                 continue
             reasons = self.held(h)
+            if not h.get("rests_on"):          # rested on inference alone (or no record): no claim of the graph clears its outcome
+                reasons.append("it rested on inference alone, so no claim of the graph says its outcome may be seen")
             if reasons:
                 out.append(f"- the folder made by trial {h['n']} is held: " + "; ".join(reasons))
                 continue
