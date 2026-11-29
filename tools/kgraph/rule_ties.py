@@ -1,0 +1,60 @@
+"""Tickets 07 and 08: the ties between a rule version and the claims read from the document it points at.
+
+  python3 -m tools.kgraph.rule_ties tie --run run:NNNN [--data] [--platform] [--graph-dir]
+  python3 -m tools.kgraph.rule_ties cited-claims --claim-file <file> [--graph-dir]
+
+tie    For each rule version of the own platform, by code only: the document it points at (the url of its own
+       DERIVED_FROM link to a Source `src:link:<url>`, read beside the rule file's `evidence` field at the version's
+       own commit; where they differ it is said and the rule file's field is used); the claims of the graph read from
+       that document; the sections of the document, AT THE COMMIT THE RULE NAMES, whose heading names the rule as a
+       whole word; and one DERIVED_FROM link from the rule version to every claim whose quote stands inside one of
+       those sections. Every claim of the sections is tied: nothing ranked, capped, sampled or averaged. The second
+       run writes nothing new. Nothing existing is changed or removed.
+cited-claims   For each `cited` ground of a claim file: the claims of the graph read from the cited document whose
+       quote stands inside the cited lines at the cited commit, or holds the cited quote.
+"""
+
+from __future__ import annotations
+
+import re
+
+_URL = re.compile(r"^https://github\.com/[^/]+/(?P<repo>[^/]+)/blob/(?P<commit>[0-9a-f]{40})/(?P<path>.+)$")
+
+
+def parse_url(url: str) -> dict:
+    """The repository, the commit and the path of a github blob url; refused, naming it, when it is not one."""
+    m = _URL.match(url or "")
+    if not m:
+        raise ValueError(f"not a github blob url with a full commit: {url!r}")
+    return m.groupdict()
+
+
+def compare_document(link_url: str, field_url: str | None) -> dict:
+    """The document a rule version points at: the url of its graph link beside the rule file's `evidence` field.
+    Where they differ, that is said, and the rule file's field is the one used."""
+    field = field_url or None
+    differs = field is not None and field != link_url
+    used = field if differs else link_url
+    out = dict(parse_url(used), link_url=link_url, field_url=field, differs=differs, said=None)
+    if differs:
+        out["said"] = f"the graph's link and the rule file's evidence field differ; the rule file's is used ({field})"
+    return out
+
+
+def document_of(store, rv_id: str, platform_dir) -> dict:
+    """The document one rule version of the own platform points at (ticket 07 point 1)."""
+    from .sources import git
+    rv = store.node(rv_id)
+    links = sorted(e["dst"][len("src:link:"):] for e in store.edges("DERIVED_FROM")
+                   if e["src"] == rv_id and e["dst"].startswith("src:link:"))
+    if len(links) != 1:
+        raise ValueError(f"{rv_id}: {len(links)} links to a document (src:link:), not one: {links}")
+    try:
+        import json
+        text = git(platform_dir, "show", f"{rv['attrs']['commit']}:paper_platform/rules/{rv['attrs']['rule']}.json")
+        field = json.loads(text).get("evidence")
+    except (RuntimeError, ValueError):
+        field = None
+    out = compare_document(links[0], field)
+    out["rule_file_read"] = field is not None
+    return out
