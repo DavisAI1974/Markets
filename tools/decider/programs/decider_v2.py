@@ -14,11 +14,18 @@ import json
 import math
 import re
 
-# TAKE OR SKIP WHEN THE PACKET GIVES NO GROUND is Greg's to answer (on his sheet). One line: the platform today takes.
-NO_GROUND_ACTION = "take"
+# TAKE OR SKIP WHEN THE PACKET GIVES NO GROUND (Greg, 2026-11-29, asked "skip or take when a packet gives no ground":
+# "If we don't have a good signal we should skip", then "Do what is best"; the main session's choice on those words).
+# ONE RULE: the rule's own signal is the ground to take; the decider skips when something in the packet speaks against
+# the signal, and says what; it SKIPS when the packet does not hold what it needs to read at the signal's tick (no signal
+# line, no state at the tick): it cannot read, so it does not trade; with the state there and nothing against, the
+# signal stands and the answer is take. So the "no ground" case is two named things, not one constant:
+CANNOT_READ_ACTION = "skip"
+STANDS_ACTION = "take"
 
+# tools/kgraph/ingest_decisions.py line 63 ties a take to a claim by exactly these words: they must not change.
 TAKE_WHY = "no ground in the packet to skip; the rule's own signal stands"
-SKIP_WHY_NO_GROUND = "no ground in the packet to take; the rule's own signal is set aside"
+SKIP_WHY_CANNOT_READ = "the packet does not hold what is needed to read at the signal's tick; the rule's own signal is not taken"
 
 # Rules whose SIDE text puts the trade WITH the move the quote just made (so the price drift's sign is the trade's own).
 # v1's list (CL01 "BUY for the best offer up", CL03 the same, CL06 "BUY when both stepped up", CL13 "BUY when a buyer
@@ -71,9 +78,14 @@ def _order(line):
     return (line.get("known_at_ns") or 0, line.get("sequence") or 0)
 
 
-def _no_ground(extra, ids):
-    why = (TAKE_WHY if NO_GROUND_ACTION == "take" else SKIP_WHY_NO_GROUND) + (f" ({extra})" if extra else "")
-    return {"action": NO_GROUND_ACTION, "why": why, "rests_on": list(dict.fromkeys(ids))}
+def _cannot_read(missing, ids):
+    """The packet does not hold what is needed to read at the signal's tick: skip, saying exactly what was missing."""
+    return {"action": CANNOT_READ_ACTION, "why": f"{SKIP_WHY_CANNOT_READ} ({missing})", "rests_on": list(dict.fromkeys(ids))}
+
+
+def _stands(ids):
+    """The state is there and no condition speaks against the signal: the rule's own signal stands."""
+    return {"action": STANDS_ACTION, "why": TAKE_WHY, "rests_on": list(dict.fromkeys(ids))}
 
 
 def _skip(why, ids):
@@ -83,17 +95,15 @@ def _skip(why, ids):
 def decide(packet):
     try:
         return _decide(packet)
-    except Exception as e:  # a packet this reader cannot read gets the plain answer, with the reason said
-        return {"action": NO_GROUND_ACTION,
-                "why": f"{TAKE_WHY if NO_GROUND_ACTION == 'take' else SKIP_WHY_NO_GROUND} "
-                       f"(the packet could not be read: {type(e).__name__})", "rests_on": []}
+    except Exception as e:  # a packet this reader cannot read: it cannot read, so it skips, with the reason said
+        return _cannot_read(f"the packet could not be read: {type(e).__name__}", [])
 
 
 def _decide(packet):
     lines = [l for l in packet.get("lines", []) if isinstance(l, dict) and l.get("text") and l.get("source")]
     sig = next((l for l in lines if l.get("section") == "signal"), None)
     if sig is None:
-        return {"action": NO_GROUND_ACTION, "why": f"{TAKE_WHY} (the packet holds no signal line)", "rests_on": []}
+        return _cannot_read("the packet holds no signal line", [])
     f = _fields(sig["text"])
     side = f.get("side")
     sig_id = sig["source"]
@@ -130,11 +140,11 @@ def _decide(packet):
         return _skip(f"[crossed-quote] the best offer {ask} is at or below the best bid {bid} at the signal.", [sig_id])
 
     # The data at the signal's own tick (ticket 38). With no `state:` line there is nothing of it to read: the answer
-    # is the plain no-ground answer, and v1's divergence skip (which carries a crypto figure) is not carried.
+    # is the cannot-read skip (Greg, 2026-11-29), and v1's divergence skip (which carries a crypto figure) is not carried.
     by_id = {l["source"]: l for l in lines}
     if not any(i.startswith("state:") for i in by_id) and not packet.get("state"):
-        return _no_ground("the packet holds no state at the signal's tick; v2 reads none of it",
-                          [sig_id] + [l["source"] for l in lines if l.get("section") == "rule"][:1])
+        return _cannot_read("the packet holds no state at the signal's tick",
+                            [sig_id] + [l["source"] for l in lines if l.get("section") == "rule"][:1])
 
     read = [sig_id]
     sgn = 1 if side == "buy" else -1 if side == "sell" else None
@@ -205,7 +215,7 @@ def _decide(packet):
                              f"{asz} at the offer, which leans against it.", [sig_id, bid_id, ask_id])
 
     rule_line = next((l["source"] for l in lines if l.get("section") == "rule"), None)
-    return _no_ground("", read + ([rule_line] if rule_line else []))
+    return _stands(read + ([rule_line] if rule_line else []))
 
 
 def _exhaustion_now(packet, by_id):

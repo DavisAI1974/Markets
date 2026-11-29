@@ -52,7 +52,7 @@ def _plain(world, rule, side):
         sig = next(r for r in world["rows"] if r["sequence"] == s)
         if sig["rule"] == rule and sig.get("side") == side:
             pk = sp.build(world["rows"], s, 6000, store=world["store"], platform_dir=PLATFORM)
-            if decide(pk)["action"] == "take":
+            if not decide(pk)["why"].startswith("["):      # no state in this packet: the answer is the cannot-read skip, not a condition's
                 return s, sig
     pytest.skip(f"no real open signal of {rule} {side} that is not already skipped")
 
@@ -92,7 +92,7 @@ def _valid(a, pk):
     assert a["rests_on"] and set(a["rests_on"]) <= ids
 
 
-def test_a_packet_with_no_state_is_answered_as_v1_answers_it_except_its_divergence_skip(world):
+def test_a_packet_with_no_state_is_answered_as_v1_answers_it_except_its_divergence_skip_and_its_take(world):
     n = 0
     for s in world["opens"]:
         pk = sp.build(world["rows"], s, 6000, store=world["store"], platform_dir=PLATFORM)
@@ -102,12 +102,34 @@ def test_a_packet_with_no_state_is_answered_as_v1_answers_it_except_its_divergen
         if b["why"].startswith("[divergence]"):
             continue
         n += 1
-        assert a["action"] == b["action"] and a["rests_on"][:1] == b["rests_on"][:1]
-        if a["action"] == "skip":
-            assert a["why"] == b["why"]
-        else:
-            assert a["why"].startswith(decider_v2.TAKE_WHY) and "holds no state" in a["why"]
+        assert a["rests_on"][:1] == b["rests_on"][:1]
+        if b["action"] == "skip":
+            assert a["action"] == "skip" and a["why"] == b["why"]
+        else:       # v1 takes here; v2 cannot read the state at the tick, so it skips and says what is missing (Greg, 2026-11-29)
+            assert a["action"] == "skip" and a["why"].startswith(decider_v2.SKIP_WHY_CANNOT_READ) and "holds no state" in a["why"]
     assert n
+
+
+def test_a_real_signal_row_whose_packet_holds_no_state_gives_skip_with_the_cannot_read_why(world):
+    for s in world["opens"]:
+        pk = sp.build(world["rows"], s, 6000, store=world["store"], platform_dir=PLATFORM)
+        a = decide(pk)
+        if not a["why"].startswith("["):        # not skipped by one of the three state-free conditions
+            break
+    else:
+        pytest.skip("every real open signal is skipped by a state-free condition")
+    assert not any(l["source"].startswith("state:") for l in pk["lines"]) and not pk.get("state")
+    _valid(a, pk)
+    assert a["action"] == "skip" and a["why"].startswith(decider_v2.SKIP_WHY_CANNOT_READ)
+    assert "holds no state at the signal's tick" in a["why"] and not a["why"].startswith(decider_v2.TAKE_WHY)
+
+
+def test_a_packet_with_no_signal_line_gives_skip_with_the_cannot_read_why(world):
+    pk = copy.deepcopy(case(world, "CL03", "buy"))
+    pk["lines"] = [l for l in pk["lines"] if l.get("section") != "signal"]
+    a = decide(pk)
+    assert a["action"] == "skip" and a["why"].startswith(decider_v2.SKIP_WHY_CANNOT_READ) and "holds no signal line" in a["why"]
+    assert a["rests_on"] == []
 
 
 def test_divergence_at_the_tick_is_a_sign_for_a_with_the_move_rule(world):
@@ -190,13 +212,13 @@ def test_a_book_level_cut_from_the_text_is_read_from_the_packets_structure(world
     assert a["action"] == "skip" and a["why"].startswith("[book-against]") and "state:book:ask:1" in a["rests_on"]
 
 
-def test_the_answer_with_nothing_to_go_on_is_one_named_constant(world, monkeypatch):
-    pk = case(world, "CL03", "buy")
-    assert decider_v2.NO_GROUND_ACTION == "take" and decide(pk)["action"] == "take"
-    monkeypatch.setattr(decider_v2, "NO_GROUND_ACTION", "skip")
+def test_the_two_no_ground_cases_are_two_named_things_and_a_signal_with_its_state_and_nothing_against_is_take(world):
+    assert decider_v2.CANNOT_READ_ACTION == "skip" and decider_v2.STANDS_ACTION == "take"
+    pk = case(world, "CL03", "buy")        # the state is there (a stand-in, marked), nothing in it speaks against the signal
     a = decide(pk)
-    assert a["action"] == "skip" and a["why"].startswith(decider_v2.SKIP_WHY_NO_GROUND)
     _valid(a, pk)
+    assert a["action"] == "take" and a["why"] == decider_v2.TAKE_WHY       # the words tools/kgraph/ingest_decisions.py ties a take by
+    assert decider_v2.TAKE_WHY == "no ground in the packet to skip; the rule's own signal stands"
 
 
 def test_a_take_names_every_line_it_read(world):
@@ -214,7 +236,7 @@ def test_pure_and_never_raises(world):
                 {"lines": [{"section": "signal", "text": "p | rule=CL03; side=buy", "source": "s"}], "state": "x",
                  "flow_lines": 5}):
         a = decide(bad)
-        assert a["action"] == "take" and a["why"].startswith(decider_v2.TAKE_WHY)
+        assert a["action"] == "skip" and a["why"].startswith(decider_v2.SKIP_WHY_CANNOT_READ)
 
 
 def test_the_program_carries_no_number_but_zero_and_one():
