@@ -442,3 +442,75 @@ def test_withdraw_link_refuses_without_a_reason_or_a_run_or_a_link_and_keeps_the
     assert _cli(w, "withdraw-link", "--edge", l["id"], "--reason", "x") == 2                # no run
     assert _cli(w, "withdraw-link", "--edge", "e:nothinglikeit", "--reason", "x", "--run", REVIEWER2) == 2
     assert [e for e in fresh(w).edges("CONTRADICTS") if e["id"] == l["id"]]                  # still live
+
+
+# ---- [15]: OPEN CONFLICTS in the session text, `defend conflicts`; each registered claim's place in the process -----
+from tools.kgraph import context as kcontext      # noqa: E402
+
+
+def _section(text, title):
+    """The lines of a block of the session text's head: they follow the title line, up to the next blank line. (The block
+    does not begin with '## ': a '- ' line under a '## ' title is a claim line to the other checks of the session text.)"""
+    lines = text.splitlines()
+    i = next(k for k, l in enumerate(lines) if l.startswith(title))
+    j = next((k for k in range(i + 1, len(lines)) if not lines[k].strip()), len(lines))
+    return lines[i + 1:j]
+
+
+def test_the_session_text_says_no_open_conflict_is_on_record_when_there_is_none(w):
+    s = fresh(w)
+    live = len(s.edges("CONTRADICTS"))
+    sec = _section(kcontext.build(s, None, 20000)["text"], "OPEN CONFLICTS:")
+    if live:
+        pytest.skip(f"the graph at {COMMIT} already holds {live} live CONTRADICTS links")
+    assert sec == ["- No open conflict is on record."]
+
+
+def test_open_conflicts_show_each_live_link_and_each_model_assisted_observation_waiting(w):
+    cid, l = _seen_link(w)
+    ma = reg(w, "condition-2")
+    ready(w, ma)
+    run_check(w, ma, _quoting(w, ma, "ma2.json", lambda d: d["checks"][0].update(check_type="model-assisted")))
+    s = fresh(w)
+    sec = _section(kcontext.build(s, None, 20000)["text"], "OPEN CONFLICTS:")
+    mine = [x for x in sec if l["id"] in x]
+    assert len(mine) == 1 and l["src"] in mine[0] and cid in mine[0] and "revision 1" in mine[0] and l["attrs"]["check"] in mine[0]
+    wait = [x for x in sec if x.startswith("- waiting for a human reading") and ma in x]
+    assert len(wait) == 1 and "SUPPORTED_WITHIN_SCOPE" in wait[0]
+    assert "No open conflict is on record" not in "\n".join(sec)
+    assert _cli_out(w) == verify.conflicts_lines(s)                                  # `defend conflicts` lists them all
+    assert _cli(w, "withdraw-link", "--edge", l["id"], "--reason", "a reading of the wrong file", "--run", REVIEWER2) == 0
+    sec2 = _section(kcontext.build(fresh(w), None, 20000)["text"], "OPEN CONFLICTS:")
+    assert not [x for x in sec2 if l["id"] in x]                                       # a withdrawn link is no longer an open conflict
+
+
+def _cli_out(w):
+    import io, contextlib
+    b = io.StringIO()
+    with contextlib.redirect_stdout(b):
+        assert _cli(w, "conflicts") == 0
+    return b.getvalue().splitlines()
+
+
+def test_open_conflicts_are_held_to_eight_per_cent_of_the_budget_and_say_how_many_are_not_shown(w):
+    cid, l = _seen_link(w)
+    s = fresh(w)
+    full = verify.conflicts_lines(s)
+    assert len(full) >= 1
+    one = verify.open_conflicts_lines(s, 100000)
+    assert all(x in one for x in full) and not one[-1].startswith("- " + str(len(full)) + " more")
+    tiny = verify.open_conflicts_lines(s, 10)            # 8 per cent of 40 characters: none of the lines fits
+    assert not any(x in tiny for x in full)
+    assert tiny[-1].startswith(f"- {len(full)} more not shown") and "python3 -m tools.kgraph.defend conflicts" in tiny[-1]
+    mid_chars = int((len(full[0]) + 1) / 0.08 / kcontext.CHARS_PER_TOKEN) + 2
+    assert full[0] in verify.open_conflicts_lines(s, mid_chars)
+
+
+def test_each_registered_claim_is_shown_with_its_place_in_the_process_in_plain_words(w):
+    cid = reg(w)
+    place = lambda: [x for x in _section(kcontext.build(fresh(w), None, 20000)["text"], "REGISTERED CLAIMS") if cid in x]
+    assert len(place()) == 1 and "registered and not yet challenged" in place()[0]
+    ready(w, cid)
+    assert "challenged and not yet checked after a trial" in place()[0]
+    run_check(w, cid, check_file(w, cid))
+    assert "checked, with 2 checks on record" in place()[0]

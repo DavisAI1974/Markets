@@ -279,3 +279,70 @@ def withdraw_link(store: GraphStore, edge_id: str, reason: str | None, run: str 
     except schema.Refused as e:
         defend._retain(store, "withdraw-link", run, str(e), {"edge": edge_id, "reason_given": reason})
         raise
+
+
+# ---- ticket 06: open conflicts and where each registered claim stands ----------------------------------------------
+CONFLICT_SHARE = 0.08           # of the session text's budget (tickets 06 and 26)
+CONFLICTS_CMD = "python3 -m tools.kgraph.defend conflicts"
+
+
+def _short(t, n=100) -> str:
+    return " ".join(str(t).split())[:n]
+
+
+def conflicts_lines(store: GraphStore) -> list[str]:
+    """Every open conflict, each its own line: first each live CONTRADICTS link, then each seen observation of a
+    model-assisted check that waits for a human reading. Nothing is counted into one figure."""
+    out = []
+    for e in sorted(store.edges("CONTRADICTS"), key=lambda x: x["id"]):
+        src = store.node(e["src"])
+        a = e["attrs"]
+        said = f'"{_short(src["attrs"].get("text"))}"' if src and src["type"] == "Claim" else "(not a claim of this graph)"
+        extra = (f" at revision {a['claim_revision']}, check {a['check']}, falsifier '{_short(a.get('falsifier'), 80)}'"
+                 if "check" in a else "")
+        out.append(f"- {e['src']} contradicts {e['dst']}{extra}: {said} (link {e['id']})")
+    for x in waiting(store):
+        o = x["observation"]
+        q = _short(o["observed_at"]["quote"])
+        out.append(f"- waiting for a human reading: check {x['check']} on {x['claim']} revision {x['claim_revision']}, "
+                   f"event {_short(o['event'], 80)}: '{q}' (a model-assisted check writes no link)")
+    return out
+
+
+def open_conflicts_lines(store: GraphStore, budget_tokens: int) -> list[str]:
+    from .context import CHARS_PER_TOKEN
+    lines = conflicts_lines(store)
+    out = ["", "OPEN CONFLICTS:"]
+    if not lines:
+        return out + ["- No open conflict is on record."]
+    room, shown = int(budget_tokens * CHARS_PER_TOKEN * CONFLICT_SHARE), 0
+    for l in lines:
+        if shown + len(l) + 1 > room:
+            break
+        out.append(l)
+        shown += len(l) + 1
+    left = len(lines) - (len(out) - 2)
+    if left:
+        out.append(f"- {left} more not shown ({len(lines)} on record); `{CONFLICTS_CMD}` lists them all.")
+    return out
+
+
+def place(store: GraphStore, c: dict) -> str:
+    """Where one registered claim (at its current revision) stands, in plain words."""
+    rev = c["rev"]
+    if not any(e["attrs"].get("claim_revision") == rev for e in defend.challenges_of(store, c["id"])):
+        return "registered and not yet challenged"
+    mine = [e for e in checks_of(store, c["id"]) if e["attrs"]["claim_revision"] == rev]
+    if not mine:
+        return "challenged and not yet checked after a trial"
+    left = len(c["attrs"]["falsifiers"]) - len({e["attrs"]["falsifier"] for e in mine})
+    return (f"checked, with {len(mine)} check{'s' if len(mine) != 1 else ''} on record"
+            + (f" ({left} falsifier{'s' if left != 1 else ''} with no check yet)" if left > 0 else ""))
+
+
+def registered_lines(store: GraphStore) -> list[str]:
+    out = ["", "REGISTERED CLAIMS (where each stands in the process, a plain statement, no grade):"]
+    cs = [c for c in sorted(store.nodes("Claim"), key=lambda n: n["id"]) if c["attrs"].get("registration") == defend.REGISTRATION]
+    for c in cs:
+        out.append(f"- {c['id']} revision {c['rev']}: {_short(c['attrs']['exact_claim'])}: {place(store, c)}")
+    return out + ([] if cs else ["- No claim is registered."])

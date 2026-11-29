@@ -405,6 +405,8 @@ def build(store: GraphStore, task: str | None, budget_tokens: int, hops: int = 1
 
     # CURRENT VERSIONS (ticket 25): from the Artifact nodes only; part of the fixed head, so counted in `fixed`
     head += current_versions_lines(store, budget_tokens)
+    from . import verify        # (here, not at the top: verify.py imports defend, which imports this tree's other modules)
+    head += verify.open_conflicts_lines(store, budget_tokens) + verify.registered_lines(store)     # tickets 06 and 26
 
     def foot(cut_ids: list[str]) -> list[str]:
         kinds: dict[str, int] = {}

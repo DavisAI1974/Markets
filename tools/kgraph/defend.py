@@ -877,7 +877,7 @@ def undefended(store: GraphStore) -> list[str]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("verb", choices=("register", "challenge-brief", "challenge", "show", "undefended", "check", "unchecked", "withdraw-link"))
+    ap.add_argument("verb", choices=("register", "challenge-brief", "challenge", "show", "undefended", "check", "unchecked", "withdraw-link", "conflicts"))
     for f in ("--claim-file", "--claim", "--file", "--brief", "--out", "--run", "--data", "--graph-dir", "--edge", "--reason"):
         ap.add_argument(f)
     a = ap.parse_args(argv)
@@ -898,6 +898,9 @@ def main(argv=None) -> int:
         elif a.verb == "withdraw-link":
             from . import verify
             print(json.dumps(verify.withdraw_link(store, a.edge, a.reason, a.run)))
+        elif a.verb == "conflicts":
+            from . import verify
+            print("\n".join(verify.conflicts_lines(store)) or "No open conflict is on record.")
         elif a.verb == "unchecked":
             from . import verify
             print("\n".join(verify.unchecked(store)))
