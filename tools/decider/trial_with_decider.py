@@ -10,7 +10,9 @@ it, stops the door, copies `decisions.jsonl` beside the trial's kept files, and 
 object: the trial's own last line unchanged under `trial`, and under `figures` the trial's own `figures` plus four
 counts read from `decisions.jsonl` (decider_asked, decider_take, decider_skip, decider_skip_by_code: the skips
 this code answered, not the program). Each is a count of what was written; none is a result.
-If the trial or the door fails it exits non-zero and says why.
+If the trial or the door fails it exits non-zero and says why. Nothing of the mailbox is deleted: with the trial's `kept` folder the whole
+mailbox is copied to `<kept>/decider-mailbox` (every per-question file, rejected decisions with their reasons, decisions.jsonl);
+without it the mailbox folder stays where it is and its path is printed under `decider_mailbox`.
 
 A real trial runs the engine on the stored tape. It is started by the ratchet loop or by Greg's go, never by a check.
 `--dry` starts nothing: it prints the two commands it would run and the checks it made (the program compiles and
@@ -106,6 +108,39 @@ def decision_counts(path: Path) -> dict:
             "decider_skip_by_code": sum(l["action"] == "skip" and l["answered_by"] == "this code" for l in lines)}
 
 
+def mailbox_facts(mailbox: Path) -> dict:
+    """What the mailbox holds, each item named: the answers, the decision lines written, the answers with no line yet,
+    every decision the door rejected with its reason, every packet it refused with its breach. Counts of what is there."""
+    mailbox = Path(mailbox)
+    answered = len(list(mailbox.glob("q-*/answer.json")))
+    log = mailbox / "decisions.jsonl"
+    written = len([l for l in log.read_text(encoding="utf8").splitlines() if l.strip()]) if log.exists() else 0
+    rejected = []
+    for f in sorted(mailbox.glob("q-*/decision.rejected.json")):
+        try:
+            reason = json.loads(f.read_text(encoding="utf8")).get("reason")
+        except ValueError:
+            reason = "(the file is not JSON)"
+        rejected.append({"question": f.parent.name, "reason": reason})
+    refused = []
+    for f in sorted(mailbox.glob("q-*/refused.json")):
+        try:
+            breach = json.loads(f.read_text(encoding="utf8")).get("breach")
+        except ValueError:
+            breach = "(the file is not JSON)"
+        refused.append({"question": f.parent.name, "breach": breach})
+    return {"decider_answered": answered, "decider_lines_written": written,
+            "decider_answers_without_a_line": max(0, answered - written),
+            "decider_rejected": rejected, "decider_refused": refused}
+
+
+def keep_mailbox(mailbox: Path, kept: Path) -> Path:
+    """Copy the whole mailbox (every per-question file, decisions.jsonl) into <kept>/decider-mailbox. Nothing is left out."""
+    dest = Path(kept) / "decider-mailbox"
+    shutil.copytree(mailbox, dest)
+    return dest
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--program", required=True)
@@ -176,11 +211,21 @@ def main(argv=None) -> int:
         print(f"the trial's last line is not JSON: {last[:300]}", file=sys.stderr)
         return 5
     log = mailbox / "decisions.jsonl"
-    if doc.get("kept") and log.exists():
-        shutil.copyfile(log, Path(doc["kept"]) / "decisions.jsonl")
+    facts = mailbox_facts(mailbox)
+    if facts["decider_answers_without_a_line"]:
+        print(f"{facts['decider_answers_without_a_line']} answers have no line in decisions.jsonl after the wait; every "
+              f"per-question file is kept", file=sys.stderr)
+    where = None
+    if doc.get("kept"):
+        if log.exists():
+            shutil.copyfile(log, Path(doc["kept"]) / "decisions.jsonl")
+        where = keep_mailbox(mailbox, Path(doc["kept"]))
+        shutil.rmtree(mailbox, ignore_errors=True)          # only after the whole copy stands in the kept folder
+    else:
+        where = mailbox                                      # nothing was kept by the trial: the mailbox itself stays, named below
     figs = dict(doc.get("figures", {}), **decision_counts(log))
-    shutil.rmtree(mailbox, ignore_errors=True)
-    print(json.dumps({"trial": doc, "figures": figs}, separators=(",", ":")))
+    print(json.dumps({"trial": doc, "figures": figs, "decider_records": facts, "decider_mailbox": str(where)},
+                     separators=(",", ":")))
     return 0
 
 
