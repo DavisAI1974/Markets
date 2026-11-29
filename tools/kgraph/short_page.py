@@ -31,11 +31,21 @@ def _git(repo: Path, *args: str) -> str:
     return r.stdout.strip()
 
 
+def _git_raw(repo: Path, *args: str) -> str:
+    """Like _git but the output is not stripped (a porcelain line starts with a space)."""
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if r.returncode:
+        raise ShortPageError(f"git {' '.join(args)} in {repo} failed: {r.stderr.strip()}")
+    return r.stdout
+
+
 def repo_line(label: str, repo: Path) -> str:
     branch = _git(repo, "branch", "--show-current") or "detached"
     head = _git(repo, "rev-parse", "HEAD")
     date = _git(repo, "log", "-1", "--format=%cs", "HEAD")
-    return f"- {label}: branch {branch}, head {head[:7]} ({date})"
+    changed = [l[3:] for l in _git_raw(repo, "status", "--porcelain").splitlines()]
+    note = "  uncommitted changes: " + ", ".join(changed) if changed else "  (no uncommitted changes)"
+    return f"- {label}: branch {branch}, head {head[:7]} ({date})\n{note}"
 
 
 def newest_start_page(data: Path) -> str | None:
