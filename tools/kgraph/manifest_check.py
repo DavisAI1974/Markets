@@ -145,7 +145,7 @@ def _manifests_not_path_read(read: dict[str, list]) -> list[str]:
     return lines
 
 
-def main(argv: list[str] | None = None) -> int:
+def _list_main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="which files added in a markets-data range have a manifest entry")
     ap.add_argument("--data", required=True, help="a markets-data checkout")
     ap.add_argument("--range", required=True, dest="rng", help="A..B: the commits after A up to B")
@@ -231,6 +231,94 @@ def main(argv: list[str] | None = None) -> int:
           f"manifests_read={len(read)} manifests_shape_not_read={len(not_read)} "
           f"manifests_with_entries_not_read={len(unread)}")
     return 0
+
+
+def _held_by(entries: list, manifest: str, path: str) -> bool:
+    """True when an entry of the manifest names the file, as written or joined to the manifest's folder."""
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        for k in PATH_KEYS:
+            v = e.get(k)
+            if isinstance(v, str) and not v.endswith("/") and any(full == path for full, _ in _spellings(manifest, v)):
+                return True
+    return False
+
+
+def write_entries(data: Path, folder: str, source: str) -> tuple[int, int, list[str]]:
+    """Add to <folder>/MANIFEST.json one entry for each committed file under the folder that has none.
+    Returns (added, already_there, refused_names). Bytes and sha256 come from the committed blob at HEAD.
+    A file with uncommitted changes is refused by name and nothing is written."""
+    folder = folder.strip("/")
+    own = f"{folder}/MANIFEST.json"
+    st = _git(data, "status", "--porcelain", "-z", "--", folder).decode("utf-8", "surrogateescape").split("\0")
+    dirty, i = [], 0
+    while i < len(st):
+        rec = st[i]
+        i += 1
+        if len(rec) < 4:
+            continue
+        code, name = rec[:2], rec[3:]
+        if code[0] in "RC":
+            i += 1                              # a rename or copy carries its old name as the next field
+        if code != "??" and name != own:
+            dirty.append(name)
+    if dirty:
+        return 0, 0, sorted(dirty)
+    names = sorted(n for n in _tree(data, "HEAD") if n.startswith(folder + "/") and n != own)
+    mpath = Path(data) / own
+    doc = json.loads(mpath.read_text(encoding="utf-8")) if mpath.exists() else None
+    if doc is None:
+        doc = {"what": f"the files of {folder}", "files": []}
+        entries = doc["files"]
+    else:
+        entries = _entries(doc)
+        if entries is None:
+            raise Unreadable(f"{own} is of a shape that is not read (no list under 'files' or 'entries')")
+    there = add = 0
+    for n in names:
+        if _held_by(entries, own, n):
+            there += 1
+            continue
+        blob = _blob(data, "HEAD", n)
+        entries.append({"path": n, "bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest(), "source": source})
+        add += 1
+    if add:
+        mpath.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return add, there, []
+
+
+def _write_main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="manifest_check write",
+                                 description="add a MANIFEST.json entry for every committed file of a folder that has none")
+    ap.add_argument("--data", required=True, help="a markets-data checkout")
+    ap.add_argument("--folder", required=True, help="the folder, from the checkout's root")
+    ap.add_argument("--source", required=True, help="where these files come from")
+    a = ap.parse_args(argv)
+    data = Path(a.data)
+    try:
+        _git(data, "rev-parse", "--git-dir")
+        add, there, dirty = write_entries(data, a.folder, a.source)
+    except Unreadable as e:
+        print(f"cannot write the manifest of {a.folder} in {data}: {e}")
+        return 2
+    if dirty:
+        print(f"refused, nothing written: {len(dirty)} file(s) with uncommitted changes: " + ", ".join(dirty))
+        return 2
+    if add == 0:
+        print(f"nothing to write: every committed file of {a.folder} already has an entry (added=0 already_there={there})")
+    else:
+        print(f"wrote {a.folder}/MANIFEST.json: added={add} already_there={there}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "write":
+        return _write_main(argv[1:])
+    if argv and argv[0] == "list":
+        argv = argv[1:]
+    return _list_main(argv)
 
 
 if __name__ == "__main__":
