@@ -168,3 +168,49 @@ def test_brief_budget_shows_the_head_and_names_the_rest(world):
     assert 0 < len(body) < 217
     assert [int(t.split()[1]) for t in body] == [l["sequence"] for l in world["lines"]][: len(body)]
     assert f"Shown: {len(body)} of 217" in text[-1] and str(world["out"]) in text[-1]
+
+
+# ---- the one separated section: real records with exactly the named thing changed ------------------------------
+
+def test_a_decision_left_out_by_the_join_is_marked_on_its_line(world, tmp_path):
+    """Two decision lines for one sequence (a restart): the first is used, the second is NOT silently absent."""
+    s = next(r for r in world["rows"] if r["kind"] == "signal" and r["action"] == "open")
+    # change: two decision lines made for the real signal's own sequence (the first is the one the join keeps, the second
+    # differs in action, why and by); the signal row itself is the real journal row.
+    first = {"sequence": s["sequence"], "action": "skip", "why": "first", "by": "A"}
+    second = {"sequence": s["sequence"], "action": "take", "why": "second", "by": "B"}
+    f = tmp_path / "decisions.jsonl"
+    f.write_text(json.dumps(first) + "\n" + json.dumps(second) + "\n")
+    (line,) = aw.build_lines([s], str(f))
+    assert line["decision"]["action"] == "skip" and line["decision"]["why"] == "first"
+    assert line["decision_rows_left_out"] == [second]
+    (alone,) = aw.build_lines([s], {s["sequence"]: first})
+    assert alone["decision_rows_left_out"] == []
+
+
+def test_a_journal_answer_left_out_by_the_join_is_marked_on_its_line(world):
+    s = next(r for r in world["rows"] if r["kind"] == "signal" and r["action"] == "open")
+    # change: two `answer` rows (kind answer, asked_at_sequence = the real signal's sequence) placed beside the real row
+    a1 = {"kind": "answer", "asked_at_sequence": s["sequence"], "action": "skip", "by": "A", "why": "one", "applied": True}
+    a2 = {"kind": "answer", "asked_at_sequence": s["sequence"], "action": "take", "by": "B", "why": "two", "applied": True}
+    (line,) = aw.build_lines([s, a1, a2])
+    assert line["journal_answer"]["why"] == "one"
+    assert line["journal_answer_rows_left_out"] == [a2]
+
+
+def test_market_after_stops_at_the_signals_own_trade_day(world):
+    """A series that runs past 17:00 ET of the signal's trade day: the next trade day's quotes are not scanned."""
+    s = next(r for r in world["rows"] if r["kind"] == "signal" and r["action"] == "open")
+    t0 = s["received"]
+    end = aw.trade_day_end_ns(t0)
+    assert sp.trade_day_of(end - sp.NS) == sp.trade_day_of(t0) and end > t0
+    # change: three quote lines appended after the real signal's time: one inside the trade day, one in the 17:00-18:00 ET
+    # halt, one in the next trade day (a far higher bid and a far lower ask than any real quote of the run)
+    inside = {"received_ns": t0 + 1, "bid": 100, "ask": 110}
+    halt = {"received_ns": end + 1, "bid": 900, "ask": 910}
+    nxt = {"received_ns": end + 3600 * 10**9 + 1, "bid": 999, "ask": 1}
+    ql = [inside, halt, nxt]
+    qt = [x["received_ns"] for x in ql]
+    m = aw.market_after(ql, qt, t0, None, None)
+    assert m["highest_bid"]["price"] == 100 and m["lowest_ask"]["price"] == 110
+    assert m["scan_to_ns"] == end and m["quote_lines_after_the_trade_day_not_scanned"] == 2

@@ -346,7 +346,10 @@ def lines_of_entry(lines, n):
 
 def test_a_figure_not_on_the_claims_entry_and_a_greg_not_named_on_his_lines_are_marked_not_dropped(tmp_path):
     root = data_root()
-    reads = sorted((root / "graph/reads").glob("run-*.json"))
+    # A read is what a scout RETURNED (a dict with "pieces"). `extract prompt` also writes the list of the
+    # brief's pieces beside the brief as "<name>.pieces.json" (extract.py, the `--out` line): that is not a
+    # read and is never handed to `load_result` (it takes it as `--pieces`).
+    reads = sorted(f for f in (root / "graph/reads").glob("run-*.json") if not f.name.endswith(".pieces.json"))
     if not reads:
         pytest.skip("no real reads in this markets-data checkout")
     store = GraphStore(root, graph_dir=tmp_path / "graph")
