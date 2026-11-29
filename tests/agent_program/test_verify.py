@@ -294,3 +294,48 @@ def test_an_observation_that_breaks_the_shape_is_refused_and_nothing_is_written(
     with pytest.raises(defend.schema.Refused, match=why):
         run_check(w, cid, check_file(w, cid, name, mutate))
     assert not verify.checks_of(fresh(w), cid)
+
+
+# ---- [12]: a quoted line is not searched for verdict words; the reviewer's own words are --------------------------
+# ---- the one separated section: cases the real record does not hold -------------------------------------------------
+PLAN = "research/kalshi/FRANKIE_INDEPENDENT_SCIENTIFIC_VERIFIER_PLAN.md"
+
+
+def _label_line(w):
+    """(commit, line number, the real line) of a real file of this repository whose own words hold a verifier-plan label."""
+    here = verify.repo_dirs(w["root"], None, None)["Markets"]
+    c = subprocess.run(["git", "-C", str(here), "log", "-1", "--format=%H", "--", PLAN], capture_output=True, text=True).stdout.strip()
+    if not c:
+        pytest.skip(f"{PLAN} is not in this Markets checkout")
+    for n, l in enumerate(_git(here, "show", f"{c}:{PLAN}").stdout.decode().splitlines(), 1):
+        if "SUPPORTED_WITHIN_SCOPE" in l:
+            return c, n, l
+    pytest.skip("no line of the plan holds a label")
+
+
+def _quoting(w, cid, name, extra=None):
+    c, n, line = _label_line(w)
+
+    def mut(d):
+        # change: the first observation of the first entry is marked seen:true at a real line of the verifier plan that
+        # holds the words SUPPORTED_WITHIN_SCOPE (the real record holds no seen observation); nothing else is changed.
+        d["inputs"].append({"what": "the verifier plan", "repo": "Markets", "path": PLAN, "commit": c})
+        d["checks"][0]["observations"][0] = {"event": "the plan's own line", "seen": True, "observed_at": {
+            "input": "the verifier plan", "lines": f"{n}-{n}", "quote": line}}
+        if extra:
+            extra(d)
+    return check_file(w, cid, name, mut)
+
+
+def test_a_quoted_line_is_not_searched_for_verdict_words_and_the_reviewers_own_words_are(w):
+    cid = reg(w)
+    ready(w, cid)
+    for name, extra, why in (("w1.json", lambda d: d["checks"][0]["what_was_observed"].append("the line says SUPPORTED_WITHIN_SCOPE"), "SUPPORTED_WITHIN_SCOPE"),
+                             ("w2.json", lambda d: d["checks"][0]["observations"][1].update(event="REFUTED_WITH_EVIDENCE"), "REFUTED_WITH_EVIDENCE"),
+                             ("w3.json", lambda d: d["checks"][0]["observations"][0]["observed_at"].update(statement="it is SUPPORTED_WITHIN_SCOPE"), "SUPPORTED_WITHIN_SCOPE")):
+        with pytest.raises(defend.schema.Refused, match=why):
+            run_check(w, cid, _quoting(w, cid, name, extra))
+    assert not verify.checks_of(fresh(w), cid)
+    run_check(w, cid, _quoting(w, cid, "w4.json"))                     # the same words in `quote`: written
+    ev = [e for e in verify.checks_of(fresh(w), cid) if e["attrs"]["falsifier_index"] == 0][0]
+    assert "SUPPORTED_WITHIN_SCOPE" in ev["attrs"]["observations"][0]["observed_at"]["quote"]
