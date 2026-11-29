@@ -798,3 +798,20 @@ def test_a_correcting_line_of_a_run_with_no_plan_takes_the_session_of_the_line_i
     new = _newest(scratch / PAPER / "agent-runs.jsonl", 107)
     assert new["session"] == first["session"], f"first line {first['session']!r}, new line {new['session']!r}, transcript's own {harness_id!r}"
     assert new["session"] != harness_id, f"the transcript's own harness id is {harness_id!r}"
+
+
+def test_a_correcting_line_carries_the_fields_it_does_not_restate_and_names_them(scratch, paper):
+    """Run 119's first line holds data_commits; its correcting line (record line 261, markets-data 090116cc) does not."""
+    path = scratch / PAPER / "agent-runs.jsonl"
+    earlier = _lines_of(path, 119)
+    first = earlier[0]
+    assert "data_commits" in first and "data_commits" not in earlier[-1]
+    assert main(_append_args(scratch, paper / "transcripts/run-0119.jsonl.gz", 119, "--corrects", "x")) == 0
+    new = _newest(path, 119)
+    assert new["data_commits"] == first["data_commits"]
+    carried = new["carried_from_earlier_lines"]
+    assert "data_commits" in carried
+    # every key an earlier line held is now held; the carried ones are exactly those the new line did not make itself
+    assert {k for l in earlier for k in l} <= set(new)
+    for k in carried:
+        assert new[k] == next(l[k] for l in reversed(earlier) if k in l)

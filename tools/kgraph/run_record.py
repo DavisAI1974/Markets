@@ -300,6 +300,16 @@ def cmd_append(a):
         line["tickets"] = [t for t in a.tickets.split(",") if t]
     if a.corrects:
         line["corrects"] = a.corrects
+        # every key an earlier line of the run holds and this line does not is copied from the newest earlier line
+        # that holds it, and named in one field
+        carried = []
+        for r in reversed([r for r in _records(base) if r["run"] == a.run]):
+            for k, v in r.items():
+                if k not in line and k != "carried_from_earlier_lines":
+                    line[k] = v
+                    carried.append(k)
+        if carried:
+            line["carried_from_earlier_lines"] = carried
     with (base / "agent-runs.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(line, ensure_ascii=False) + "\n")
     print(f"appended run {a.run} to {base / 'agent-runs.jsonl'}")
