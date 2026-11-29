@@ -40,3 +40,105 @@ def test_decision_and_afterwards_are_node_types_with_the_required_attrs_and_noth
         schema.check_node({"id": "afterwards:x", "type": "Afterwards", "attrs": {**aok, "known_only_afterwards": False}})
     with pytest.raises(schema.Refused):
         schema.check_node({"id": "afterwards:x", "type": "Afterwards", "attrs": {"run": R0, "sequence": 1}})
+
+
+# ---- the real records: a real decisions.jsonl and the real after-the-fact lines of the same run ------------------------
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    from tools.decider import afterwards as aw
+    from tools.decider import replay_questions as rq
+    from tools.kgraph.extract import repo_dirs
+    root = data_root()
+    r = subprocess.run(["git", "-C", str(root), "show", f"origin/paper-runs/{R0}:paper-trading/{R0}/events.jsonl"], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"no record branch for {R0} in {root}")
+    platform = repo_dirs(root, None, None).get("paper-trading-platform")
+    if platform is None:
+        pytest.skip("no paper-trading-platform checkout")
+    d = tmp_path_factory.mktemp("ingdec")
+    graph0 = graph_at_commit(root, d)
+    journal = d / "events.jsonl"
+    journal.write_bytes(r.stdout)
+    program = "tools/decider/programs/decider_v1.py"
+    outs = []
+    for name, extra in (("first", ["--limit", "12"]), ("same-run", ["--from-sequence", "1671", "--limit", "1"])):
+        g = d / f"graph-{name}"
+        shutil.copytree(graph0, g)
+        out = d / name
+        rq.main(["--data", str(root), "--journal", str(journal), "--platform", str(platform), "--budget", "20000",
+                 "--program", program, "--out", str(out), "--graph-dir", str(g), *extra])
+        outs.append(out / "decisions.jsonl")
+    decisions = d / "decisions.jsonl"
+    decisions.write_text("".join(p.read_text(encoding="utf8") for p in outs), encoding="utf8")
+    after = d / "afterwards.jsonl"
+    aw.main(["--journal", str(journal), "--out", str(after)])
+    rows = [json.loads(t) for t in decisions.read_text(encoding="utf8").splitlines()]
+    return dict(root=root, d=d, graph0=graph0, journal=journal, decisions=decisions, after=after, rows=rows)
+
+
+@pytest.fixture()
+def store(world, tmp_path):
+    from tools.kgraph.store import GraphStore
+    g = tmp_path / "graph"
+    shutil.copytree(world["graph0"], g)
+    return GraphStore(world["root"], graph_dir=g)
+
+
+def test_the_real_decisions_hold_takes_and_a_skip_with_its_tag(world):
+    acts = [(r["sequence"], r["action"]) for r in world["rows"]]
+    assert len(acts) == 13 and acts[-1] == (1671, "skip") and {a for _, a in acts[:-1]} == {"take"}
+    assert world["rows"][-1]["why"].startswith("[same-run]")
+
+
+# ---- [2]: the loader: one Decision node for each line, the line whole -------------------------------------------------
+def test_each_line_of_decisions_jsonl_is_one_decision_node_holding_the_line_whole(world, store):
+    import hashlib
+    from tools.kgraph import ingest_decisions as ing
+    res = ing.load(store, R0, world["decisions"])
+    nodes = [n for n in store.nodes("Decision") if n["attrs"]["run"] == R0]
+    assert len(nodes) == len(world["rows"]) == res["decisions"]
+    sha = hashlib.sha256(world["decisions"].read_bytes()).hexdigest()
+    for n, (i, row) in zip(sorted(nodes, key=lambda x: x["attrs"]["line_number"]), enumerate(world["rows"], 1)):
+        a = n["attrs"]
+        assert a["line"] == row and a["sequence"] == row["sequence"] and a["action"] == row["action"]
+        assert a["line_number"] == i and a["file_sha256"] == sha
+        assert n["id"] == f"decision:{R0}:{row['sequence']}"
+    again = ing.load(store, R0, world["decisions"])
+    assert again["decisions"] == res["decisions"] and again["written"]["new"] == again["written"]["revised"] == 0     # adds nothing
+
+
+def test_every_line_is_loaded_a_refused_or_an_unreadable_one_too_with_its_reason(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing
+    refused = [r for r in world["rows"] if r["action"] == "skip"][-1]
+    # change: the real skip line of sequence 1671 gets `skip_reason` set to a refusal's words ("the packet failed its own leak
+    # check") and `answered_by` "this code", as `Server.refuse` writes them; a second real line is cut in half so that it is
+    # not JSON; a third real line has `action` taken out. Nothing else of any line is changed.
+    r2 = {**refused, "sequence": 5001, "skip_reason": "the packet failed its own leak check: x", "answered_by": "this code"}
+    cut = json.dumps(world["rows"][0], sort_keys=True)[:60]
+    r3 = {k: v for k, v in world["rows"][1].items() if k != "action"}
+    f = tmp_path / "decisions.jsonl"
+    f.write_text("".join(t + "\n" for t in (json.dumps(r2), cut, json.dumps(r3))), encoding="utf8")
+    res = ing.load(store, R0, f)
+    by = {n["id"]: n["attrs"] for n in store.nodes("Decision")}
+    assert len(by) == 3 and res["decisions"] == 3 and res["invalid"] == 2
+    assert by[f"decision:{R0}:5001"]["line"] == r2 and by[f"decision:{R0}:5001"]["line"]["skip_reason"].startswith("the packet failed")
+    bad = by[f"decision:{R0}:line-2"]
+    assert bad["action"] == "invalid" and "not JSON" in bad["invalid_reason"] and bad["raw"] == cut
+    bad3 = by[f"decision:{R0}:{r3['sequence']}"]
+    assert bad3["action"] == "invalid" and "action" in bad3["invalid_reason"] and bad3["line"] == r3
+
+
+# ---- the one separated section: cases the real record does not hold ---------------------------------------------------
+def test_a_second_line_for_the_same_sequence_is_its_own_revision_and_the_first_is_kept(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing
+    first = world["rows"][0]
+    # change: the real line of sequence 1 is written a second time with `why` changed to another sentence and `action`
+    # changed to "skip"; nothing else of the line is changed.
+    second = {**first, "action": "skip", "why": "[same-run] a later line for the same sequence"}
+    f = tmp_path / "decisions.jsonl"
+    f.write_text(json.dumps(first, sort_keys=True) + "\n" + json.dumps(second, sort_keys=True) + "\n", encoding="utf8")
+    res = ing.load(store, R0, f)
+    nid = f"decision:{R0}:{first['sequence']}"
+    hist = store.history(nid)
+    assert [h["attrs"]["line"] for h in hist] == [first, second] and [h["attrs"]["line_number"] for h in hist] == [1, 2]
+    assert store.node(nid)["rev"] == 2 and res["decisions"] == 2
