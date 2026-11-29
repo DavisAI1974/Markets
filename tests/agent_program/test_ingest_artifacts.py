@@ -91,6 +91,19 @@ def test_a_builders_outcome_text_names_the_author(world):
     assert sorted(mine) == ["commit:Markets:04f4378612", "run:0087"]
 
 
+def test_a_builders_text_must_claim_a_commit_not_merely_name_it(world):
+    runs = world["snap"]["runs"]
+    text = lambda n: str(runs[n][1].get("outcome") or "")
+    # run 229 names 1757145 and 95400eb as measured facts and says it was blocked before any commit
+    assert "before any commit" in text(229).lower() and {"1757145", "95400eb"} <= set(ingest_artifacts.HEX_RE.findall(text(229)))
+    assert ingest_artifacts._claimed_tokens(text(229)) == set()
+    # run 130 pushed Markets b245ee3 and 6de2e47; run 88 pushed 6fdd4e1, ad57e2b, 131a9dc, 1e9a7c5
+    assert {"b245ee3", "6de2e47"} <= ingest_artifacts._claimed_tokens(text(130))
+    assert {"6fdd4e1", "ad57e2b", "131a9dc", "1e9a7c5"} <= ingest_artifacts._claimed_tokens(text(88))
+    # run 90: "committed and pushed by the main session as platform a646619": the run did not make it
+    assert "a646619" in text(90) and "a646619" not in ingest_artifacts._claimed_tokens(text(90))
+
+
 def test_a_reviewers_task_text_is_not_authorship(world):
     # record: the task texts of five reviewer runs (79, 82, 86, 101, 103) name Codex's head 47fa1c5; they read it
     a = world["store"].node("artifact:paper-trading-platform:codex-branch")["attrs"]

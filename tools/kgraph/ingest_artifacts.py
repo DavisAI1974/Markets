@@ -134,6 +134,32 @@ def _field_tokens(d: dict) -> list:
     return [(r, s) for r, s in out if s]
 
 
+# Step (b): a builder's outcome text credits the run with a commit only when it CLAIMS the commit as the run's
+# own work. The words are those the main session's outcome texts use (read from the real record). A commit the
+# text merely names (a fact measured, another run's commit, a commit the main session made) is not claimed.
+CLAIM_WORDS = ("committed", "pushed", "on github from it")                  # "committed and pushed", "Pushed before the stop"
+CLAIM_LEADS = ("markets", "markets-data", "paper-trading-platform", "platform")   # "Markets 06ced22, 890c18e", "platform 227f4dd"
+NOT_ITS_OWN = ("main session", "measured", "changed", "none of")           # a clause that says someone else made it, or reports a fact
+NO_COMMIT = ("no commit", "before any commit", "nothing committed", "nothing was committed")   # the run made no commit: nothing is claimed
+
+
+def _claimed_tokens(text: str) -> set:
+    """The hex tokens of an outcome text that the run claims as its own commits (see CLAIM_WORDS)."""
+    low = text.lower()
+    if any(w in low for w in NO_COMMIT):
+        return set()
+    out = set()
+    for seg in re.split(r"\.\s|\n", text):
+        sl = seg.lower()
+        if any(w in sl for w in NOT_ITS_OWN):
+            continue
+        for m in HEX_RE.finditer(seg):
+            before = sl[:m.start()]
+            if any(w in before for w in CLAIM_WORDS) or re.search(r"(?<![\w-])(%s)\s" % "|".join(map(re.escape, CLAIM_LEADS)), before):
+                out.add(m.group(1))
+    return out
+
+
 def _is_builder(d: dict) -> bool:
     agent = d.get("agent_type") or re.sub(r"[^A-Za-z0-9]", "", str(d.get("role") or "").split(" ")[0].split(",")[0])
     return str(agent).lower() == "builder"
@@ -161,7 +187,7 @@ def authorship(repo: str, sha: str, runs: dict, info: dict, sessions: dict) -> d
         return _two(named, sha)
     # (b) the outcome text of a builder
     named = [run_id(n) for n, (_, d) in sorted(runs.items())
-             if _is_builder(d) and any(sha.startswith(t) for t in HEX_RE.findall(str(d.get("outcome") or "")))]
+             if _is_builder(d) and any(sha.startswith(t) for t in _claimed_tokens(str(d.get("outcome") or "")))]
     if len(named) == 1:
         return {"authoring_run": named[0], "authoring_basis": "outcome text of a builder: read from the run's "
                                                                "outcome text, not from a field"}
