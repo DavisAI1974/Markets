@@ -37,6 +37,9 @@ NODE_TYPES = {
     "Render": (("path",), "one stored picture or page"),
     "Order": (("run", "order_ref"), "one intended or sent order of a paper run"),
     "Fill": (("run", "fill_ref", "price"), "one fill as the broker reported it; bid and offer beside it, never a mid"),
+    "Decision": (("run", "sequence", "action"), "one line of a decider's decisions.jsonl, whole: known at its own tick"),
+    "Afterwards": (("run", "sequence", "known_only_afterwards"),
+                   "one after-the-fact line of a decision, whole; known only afterwards, never shown to a decider"),
 }
 
 EDGE_TYPES = {
@@ -130,6 +133,8 @@ def check_node(node: dict) -> None:
                 raise Refused(f"{where}: a mid price is never stored ({banned})")
     else:
         _need(a, required, where)
+    if t == "Afterwards" and a["known_only_afterwards"] is not True:
+        raise Refused(f"{where}: known_only_afterwards must be true")
     if t == "Task" and a["state"] not in TASK_STATES:
         raise Refused(f"{where}: state {a['state']!r} is not one of {TASK_STATES}")
     # write rule 2 (every artifact has an authoring run and a version) and rule 3 (every evaluation
