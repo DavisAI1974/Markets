@@ -237,14 +237,14 @@ def test_the_answer_of_a_tick_is_read_from_the_journal_rows_written_since_the_ti
     run, rows, ticks, signals, header = decided
     by_seq = {r["sequence"]: r for r in rows}
     seen = []
-    rows = [r for r in rows if r["kind"] != "flow line"]       # the page's own rows (P6) are not a tick's answer
+    rows = [r for r in rows if r["kind"] not in ("flow line", "open trade")]       # the page's own rows (P6) are not a tick's answer
     for t in ticks:
         seen += [j["sequence"] for j in t["journal_rows"]]
         assert t["said"] == ("+".join(dict.fromkeys(a["kind"] for a in t["answer"])) or "nothing")
         if t["answer"] and t["answer"][0]["kind"] == "open":
             assert by_seq[t["answer"][0]["sequence"]]["action"] == "open" and t["answer"][0]["rule"]
     after = header["deciders"]["journal_rows_written_at_the_stop_after_the_last_tick"]
-    expected = [r["sequence"] for r in rows if r["sequence"] > 0 and r["kind"] != "flow line"]   # every row after the start row ...
+    expected = [r["sequence"] for r in rows if r["sequence"] > 0 and r["kind"] not in ("flow line", "open trade")]   # every row after the start row ...
     assert seen == expected[:len(expected) - after] and after > 0         # ... but the stop's own rows (flattening), after the last tick
     assert {r["kind"] for r in rows[len(rows) - after:]} <= {"status", "signal", "paper order", "order status", "fill"}
     assert any(t["said"] != "nothing" for t in ticks)
@@ -547,3 +547,25 @@ def test_at_the_tapes_pace_the_journal_writer_is_given_newest_only(folder, platf
         assert _main_with(dict(http=stand, url="http://stand-in"), folder, platform, data,
                           "--publish-url", "git@github.com:DavisAI1974/markets-data", *more) == 0
     assert made == [dict(newest_only=True), dict(newest_only=False)]
+
+
+# ================================================================================ F4 (run side): a row for each open trade, each tick
+def test_an_open_trade_has_a_row_each_tick_with_its_open_profit_against_the_price_its_exit_reads(decided):
+    run, rows, ticks, signals, header = decided
+    open_rows = [r for r in rows if r["kind"] == "open trade"]
+    assert open_rows
+    for r in open_rows:
+        fills = [f for f in rows if f["kind"] == "fill" and f["trade_id"] == r["trade_id"] and f["rule"] == r["rule"]
+                 and f["sequence"] < r["sequence"]]
+        held = sum(f["quantity"] if f["side"] == "buy" else -f["quantity"] for f in fills)
+        cash = sum(-f["fill_price"] * f["quantity"] if f["side"] == "buy" else f["fill_price"] * f["quantity"] for f in fills)
+        tick = next(t for t in ticks if t["position"] == r["position"])
+        quote = tick["best_bid"] if held > 0 else tick["best_ask"]
+        assert held == r["held"] != 0 and r["quote_side"] == ("bid" if held > 0 else "ask") and r["quote"] == quote
+        assert r["open_profit"] == cash + held * quote and r["highest_open_profit"] >= r["open_profit"]
+        assert r["received"] == tick["received"] and tick["in_stretch"]
+    # one a tick, only while the trade holds a contract: no row at a tick where the trade is flat
+    seen = {}
+    for r in open_rows:
+        assert (r["trade_id"], r["position"]) not in seen
+        seen[(r["trade_id"], r["position"])] = r
