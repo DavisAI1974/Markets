@@ -32,6 +32,7 @@ from .store import GraphStore, sha
 RULE_FILES = ("tasty/paper/rules_cl.py", "tasty/paper/rules_cx.py")
 # The old runner's two rule files live on this branch of the platform, not in the history of the checkout's head.
 RULE_REF = "origin/claude/tasty-runner"
+OWN_RULES_DIR = "paper_platform/rules"      # the own platform's rule files, followed on the checkout's own head
 REPO = "paper-trading-platform"
 LOOP_PROGRAM = Path(__file__).resolve().parents[1] / "ratchet" / "programs" / "paper_rules.md"
 
@@ -65,7 +66,20 @@ def load(dag: ExpDag, store: GraphStore, platform_dir) -> dict:
                  "Linked: the paper runs that ran under it.",
             key=f"rule-version:{c}", written_by=by)
         ids[c] = parent
-    nodes = {n["id"]: n for n in (commit_node(REPO, platform_dir, c) for c in commits)}
+    own = git(platform_dir, "log", "--reverse", "--format=%H", "--", OWN_RULES_DIR).split()
+    parent = None                                   # a separate chain after the old one
+    for c in own:
+        files = [f for f in git(platform_dir, "show", "--format=", "--name-only", c).split()
+                 if f.startswith(OWN_RULES_DIR + "/")]
+        parent = dag.push(
+            hypothesis=git(platform_dir, "log", "-1", "--format=%s", c), status="recorded", parent=parent,
+            change={"repo": REPOS[REPO], "commit": c}, metrics=[],
+            environment={"what": "one edit of the own paper platform's rule files", "platform": "own paper platform",
+                         "rule_files_changed": files, "files_changed": len(files)},
+            note="A rule version of the own platform. It carries no figure: nothing from the sandbox feed is scored.",
+            key=f"rule-version:{c}", written_by=by)
+        ids[c] = parent
+    nodes = {n["id"]: n for n in (commit_node(REPO, platform_dir, c) for c in commits + own)}
     edges = []
     for rv in store.nodes("Entity"):
         if rv["attrs"].get("entity_kind") != "rule version":
@@ -89,7 +103,7 @@ def load(dag: ExpDag, store: GraphStore, platform_dir) -> dict:
     graph = store.write(list(nodes.values()), edges, written_by=by)
     if len(dag.lines()) != before:
         dag.rebuild()
-    return {"rule_versions": commits, "trial_ids": ids, "in_force": in_force,
+    return {"rule_versions": commits, "own_rule_versions": own, "trial_ids": ids, "in_force": in_force,
             "runs_whose_commit_is_not_in_the_checkout": sorted(c for c, v in in_force.items() if v is None),
             "written": {"trials_new_or_revised": len(dag.lines()) - before, "graph": graph}}
 

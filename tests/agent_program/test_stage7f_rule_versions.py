@@ -41,7 +41,7 @@ def test_each_edit_of_the_rules_is_a_trial_in_the_order_it_was_made(made):
     assert rule_versions.RULE_REF == "origin/claude/tasty-runner"
     assert len(commits) == 5 and report["rule_versions"] == commits
     assert len(commits) >= 5 and report["rule_versions"] == commits
-    trials = [t for t in dag.log() if (t.get("key") or "").startswith("rule-version:")]
+    trials = [t for t in dag.log() if (t.get("key") or "").startswith("rule-version:")][:len(commits)]   # the old chain
     assert [t["change"]["commit"] for t in trials] == commits
     assert trials[0]["parent"] is None
     assert [t["parent"] for t in trials[1:]] == [t["id"] for t in trials[:-1]]          # each on the one before
@@ -57,6 +57,26 @@ def test_the_old_walk_refuses_when_its_branch_is_not_in_the_checkout(made, tmp_p
     with pytest.raises(RuntimeError) as e:
         rule_versions.load(dag, store, tmp_path)
     assert rule_versions.RULE_REF in str(e.value)
+
+
+def test_each_edit_of_the_own_platforms_rule_files_is_a_trial_after_the_old_chain(made):
+    store, dag, plat, report = made
+    own = _git(plat, "log", "--reverse", "--format=%H", "--", rule_versions.OWN_RULES_DIR).split()
+    assert [c[:7] for c in own] == ["1757145", "95400eb"] and report["own_rule_versions"] == own
+    trials = [t for t in dag.log() if (t.get("key") or "").startswith("rule-version:")]
+    old, mine = trials[:-2], trials[-2:]
+    assert len(old) == 5 and [t["change"]["commit"] for t in mine] == own
+    assert [t["key"] for t in mine] == [f"rule-version:{c}" for c in own]
+    assert mine[0]["parent"] is None and mine[1]["parent"] == mine[0]["id"]      # a separate chain
+    assert old[0]["parent"] is None                                                # the old five as they were
+    for t, c in zip(mine, own):
+        assert t["hypothesis"] == _git(plat, "log", "-1", "--format=%s", c) and t["status"] == "recorded"
+        assert t["metrics"] == []
+        files = [f for f in _git(plat, "show", "--format=", "--name-only", c).splitlines()
+                 if f.startswith(rule_versions.OWN_RULES_DIR + "/")]
+        assert t["environment"]["platform"] == "own paper platform"
+        assert t["environment"]["rule_files_changed"] == files
+    assert [len(t["environment"]["rule_files_changed"]) for t in mine] == [30, 2]
 
 
 def test_each_paper_run_is_tied_to_the_rule_version_it_ran_under(made):
