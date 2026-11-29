@@ -514,3 +514,124 @@ def test_each_registered_claim_is_shown_with_its_place_in_the_process_in_plain_w
     assert "challenged and not yet checked after a trial" in place()[0]
     run_check(w, cid, check_file(w, cid))
     assert "checked, with 2 checks on record" in place()[0]
+
+
+# ---- [19] [20] [21]: `defend disposition`: a person's reading, quoted from a file in git; no agent states a confidence ----
+PLAN06 = f"{PAPER}/tickets-44-20261124/PLAN_03b_04_05_06_v2.md"
+
+
+def _words(w):
+    """(source spec, commit) of a real file of markets-data at COMMIT whose line 107 holds the words 'highly confident'.
+    # change: these words (Greg's on confidence in general, in the plan) stand in for his disposition ON ONE CLAIM, which the
+    # record does not hold yet: the real file and the real lines, the claim they are recorded against is the changed thing."""
+    return f"markets-data:{PLAN06}@{COMMIT}"
+
+
+def _disp(w, cid, *extra, run=REVIEWER2, lines="107-107"):
+    return _cli(w, "disposition", "--claim", cid, "--source", _words(w), "--lines", lines, "--run", run, *extra)
+
+
+def _checked(w):
+    cid = reg(w)
+    ready(w, cid)
+    run_check(w, cid, check_file(w, cid))
+    return cid
+
+
+def test_a_disposition_is_one_evaluation_quoting_the_file_naming_the_challenges_and_checks_and_writes_no_new_revision(w):
+    cid = _checked(w)
+    s0 = fresh(w)
+    claim, revisions, withdrawn = s0.node(cid), len(s0.history(cid)), len(s0.edges(withdrawn=True)) - len(s0.edges())
+    assert _disp(w, cid, "--confidence", "highly confident") == 0
+    s = fresh(w)
+    ds = [e for e in s.nodes("Evaluation") if str(e["attrs"].get("rubric", "")).startswith("human-reviewed disposition v1")
+          and any(x["src"] == e["id"] and x["dst"] == cid for x in s.edges("EVALUATES"))]
+    assert len(ds) == 1
+    a = ds[0]["attrs"]
+    raw = _git(w["root"], "show", f"{COMMIT}:{PLAN06}").stdout.decode().splitlines()
+    assert a["quote"] == raw[106] and "highly confident" in a["quote"] and a["confidence"] == "highly confident"
+    assert (a["line_start"], a["line_end"], a["repo"], a["path"]) == (107, 107, "markets-data", PLAN06)
+    assert a["commit"] == _git(w["root"], "rev-parse", COMMIT).stdout.decode().strip() and len(a["sha256"]) == 64
+    assert sorted(a["challenges"]) == sorted(e["id"] for e in defend.challenges_of(s, cid))
+    assert sorted(a["checks"]) == sorted(e["id"] for e in verify.checks_of(s, cid)) and len(a["checks"]) == 2
+    assert a["claim_revision"] == claim["rev"] and a["reviewer"] == REVIEWER2 and a["what_remains_open"]
+    assert not {"verdict", "passed", "failed"} & set(a)
+    assert s.node(cid) == claim and len(s.history(cid)) == revisions                       # no new revision of the claim
+    assert len(s.edges(withdrawn=True)) - len(s.edges()) == withdrawn                      # nothing was withdrawn
+
+
+def test_a_disposition_with_no_confidence_given_records_none_and_a_low_one_removes_nothing(w):
+    cid = _checked(w)
+    assert _disp(w, cid) == 0
+    d = next(e for e in fresh(w).nodes("Evaluation") if str(e["attrs"].get("rubric", "")).startswith("human-reviewed"))
+    assert d["attrs"]["confidence"] is None
+    assert _disp(w, cid, "--confidence", "0 confidence") == 0                        # a claim at none stays with everything
+    s = fresh(w)
+    assert s.node(cid) and len(verify.checks_of(s, cid)) == 2 and len(defend.challenges_of(s, cid)) == 1
+
+
+@pytest.mark.parametrize("stage", ["registered", "challenged", "one_falsifier"])
+def test_a_disposition_is_refused_until_the_claim_is_contested_and_every_falsifier_has_a_check(w, stage, capsys):
+    cid = reg(w)
+    if stage != "registered":
+        ready(w, cid)
+    if stage == "one_falsifier":
+        run_check(w, cid, check_file(w, cid, "one.json", lambda d: None))     # both entries written; then a revision with a third falsifier
+        raw = json.loads(_git(w["root"], "show", f"{COMMIT}:{CLAIMS}/condition-1.json").stdout)
+        raw["falsifiers"].append({"observation": "a third falsifier written after the checks", "record": "the program file"})
+        raw["outcome_visibility"] = {"outcome_seen": True, "what": "the released records were handed to a reviewer"}
+        f = w["tmp"] / "rev2.json"
+        f.write_text(json.dumps(raw))
+        defend.register(fresh(w), f, PROPOSER)
+        chal(w, cid, REVIEWER2)                                                  # contested at revision 2, but not checked
+    n = len(kept(w, "disposition"))
+    assert _disp(w, cid, "--confidence", "highly confident") == 2
+    assert len(kept(w, "disposition")) == n + 1
+    assert not [e for e in fresh(w).nodes("Evaluation") if str(e["attrs"].get("rubric", "")).startswith("human-reviewed")]
+    assert "refused" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("extra,lines,why", [
+    (("--confidence", "certain beyond doubt"), "107-107", "confidence"),          # his words only: the confidence must stand in the quoted lines
+    ((), "107-9999", "lines"),
+    ((), "0-3", "lines"),
+    ((), "x", "lines"),
+])
+def test_a_disposition_quotes_real_lines_and_a_confidence_that_is_in_them(w, extra, lines, why, capsys):
+    cid = _checked(w)
+    assert _disp(w, cid, *extra, lines=lines) == 2 and why in capsys.readouterr().err
+    assert not [e for e in fresh(w).nodes("Evaluation") if str(e["attrs"].get("rubric", "")).startswith("human-reviewed")]
+
+
+def test_no_agent_states_a_confidence_in_a_claim_a_challenge_or_a_check_and_nothing_of_the_kind_is_in_the_brief(w):
+    raw = json.loads(_git(w["root"], "show", f"{COMMIT}:{CLAIMS}/condition-1.json").stdout)
+    raw["confidence"] = "high"
+    f = w["tmp"] / "conf.json"
+    f.write_text(json.dumps(raw))
+    with pytest.raises(defend.schema.Refused, match="unknown key confidence"):
+        defend.register(fresh(w), f, PROPOSER)
+    cid = reg(w)
+    assert "confidence" not in defend.brief(fresh(w), cid).lower()
+    s = fresh(w)
+    w["n"] += 1
+    b, c = w["tmp"] / f"b{w['n']}.md", w["tmp"] / f"c{w['n']}.json"
+    b.write_text(defend.brief(s, cid), encoding="utf-8")
+    c.write_text(json.dumps({"alternatives": ["a"], "falsifiers": [{"observation": "o", "record": "r"}], "distinguishing_observation": "d",
+                             "what_was_checked": ["x"], "what_was_observed": ["y"], "what_remains_open": ["z"], "objections": [],
+                             "saw_proposer_reasoning": False, "what_i_opened": [], "confidence": "high"}))
+    with pytest.raises(defend.schema.Refused, match="unknown key confidence"):
+        defend.challenge(s, cid, c, REVIEWER, b)
+    ready(w, cid)
+    with pytest.raises(defend.schema.Refused, match="unknown key confidence"):
+        run_check(w, cid, check_file(w, cid, "k.json", lambda d: d.update(confidence="high")))
+
+
+def test_the_session_text_shows_the_newest_disposition_beside_the_claims_place_in_the_process(w):
+    cid = _checked(w)
+    assert _disp(w, cid, "--confidence", "highly confident") == 0
+    line = [x for x in _section(kcontext.build(fresh(w), None, 20000)["text"], "REGISTERED CLAIMS") if cid in x]
+    assert len(line) == 1 and "checked, with 2 checks on record" in line[0]
+    assert "newest disposition" in line[0] and "highly confident" in line[0] and PLAN06.rsplit("/", 1)[1] in line[0]
+    assert _disp(w, cid) == 0                                                          # a later one with no confidence given
+    line = [x for x in _section(kcontext.build(fresh(w), None, 20000)["text"], "REGISTERED CLAIMS") if cid in x][0]
+    assert "no confidence given" in line

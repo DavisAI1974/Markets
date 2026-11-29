@@ -344,5 +344,93 @@ def registered_lines(store: GraphStore) -> list[str]:
     out = ["", "REGISTERED CLAIMS (where each stands in the process, a plain statement, no grade):"]
     cs = [c for c in sorted(store.nodes("Claim"), key=lambda n: n["id"]) if c["attrs"].get("registration") == defend.REGISTRATION]
     for c in cs:
-        out.append(f"- {c['id']} revision {c['rev']}: {_short(c['attrs']['exact_claim'])}: {place(store, c)}")
+        d = newest_disposition(store, c["id"])
+        out.append(f"- {c['id']} revision {c['rev']}: {_short(c['attrs']['exact_claim'])}: {place(store, c)}"
+                   + (f"; newest disposition: {'confidence ' + repr(d['attrs']['confidence']) if d['attrs']['confidence'] else 'no confidence given'}, "
+                      f"his words '{_short(d['attrs']['quote'], 80)}' ({d['attrs']['path'].rsplit('/', 1)[-1]} lines "
+                      f"{d['attrs']['line_start']}-{d['attrs']['line_end']}, recorded by {d['attrs']['reviewer']})" if d else ""))
     return out + ([] if cs else ["- No claim is registered."])
+
+
+# ---- [19] [20] [21]: a human-reviewed disposition ------------------------------------------------------------------
+DISPOSITION_RUBRIC = ("human-reviewed disposition v1: a person's own words on one claim, quoted by code from the file in git "
+                      "where they are recorded, with the confidence he gave if he gave one; it names the challenges and the "
+                      "checks on record at that moment; it writes no new revision and moves nothing")
+
+
+def dispositions_of(store: GraphStore, claim_id: str) -> list[dict]:
+    return [e for e in (store.node(x["src"]) for x in store.edges("EVALUATES") if x["dst"] == claim_id)
+            if e and e["attrs"].get("rubric") == DISPOSITION_RUBRIC]
+
+
+def newest_disposition(store: GraphStore, claim_id: str) -> dict | None:
+    ds = dispositions_of(store, claim_id)
+    return max(ds, key=lambda e: (store.history(e["id"])[-1]["written_at"], e["id"])) if ds else None
+
+
+def disposition(store: GraphStore, claim_id: str, source: str | None, lines: str | None, confidence: str | None,
+                run: str | None, dirs: dict | None = None) -> dict:
+    try:
+        return _disposition(store, claim_id, source, lines, confidence, run, dirs)
+    except defend.NotRetained:
+        raise
+    except schema.Refused as e:
+        defend._retain(store, "disposition", run, str(e), {"claim": claim_id, "source_spec": source, "lines": lines,
+                                                           "confidence": confidence})
+        raise
+
+
+def _disposition(store, claim_id, source, lines, confidence, run, dirs) -> dict:
+    c = defend._registered(store, claim_id)
+    defend._agent_run(store, run)
+    rev = c["rev"]
+    chs = [e for e in defend.challenges_of(store, claim_id) if e["attrs"]["claim_revision"] == rev]
+    if not chs:
+        raise schema.Refused(f"claim: {claim_id} revision {rev} has not been contested; a disposition is recorded after "
+                             "an independent challenge and the checks")
+    done = {e["attrs"]["falsifier"] for e in checks_of(store, claim_id) if e["attrs"]["claim_revision"] == rev}
+    open_ = [f["observation"] for f in c["attrs"]["falsifiers"] if f["observation"] not in done]
+    if open_:
+        raise schema.Refused(f"claim: {len(open_)} falsifier(s) of {claim_id} revision {rev} have no check yet (first: "
+                             f"{open_[0][:80]!r}); `defend unchecked` lists them")
+    repo, path, ref = outcome._parse(source or "")
+    dirs = dirs or repo_dirs(store.data_root, None, None)
+    if repo not in dirs:
+        raise schema.Refused(f"source: repo {repo!r} has no local checkout")
+    try:
+        a, b = (int(x) for x in str(lines).split("-"))
+    except ValueError:
+        raise schema.Refused("lines: --lines is 'a-b' (the first and the last line of his words)") from None
+    try:
+        full = git(dirs[repo], "rev-parse", "--verify", ref + "^{commit}")
+        raw = defend._blob(dirs[repo], full, path)
+    except RuntimeError:
+        raise schema.Refused(f"source: {repo}:{path} at {ref} is not in the checkout") from None
+    ls = defend._lines(raw)
+    if not (1 <= a <= b <= len(ls)):
+        raise schema.Refused(f"lines: {a}-{b} is not within the {len(ls)} lines of {path}")
+    quote = "\n".join(ls[a - 1:b])
+    conf = None
+    if confidence is not None:
+        conf = confidence.strip()
+        if not conf or conf not in quote:
+            raise schema.Refused("confidence: the confidence recorded is the one he gave, and it must stand in the quoted "
+                                 f"lines {a}-{b}; {confidence!r} does not")
+    defend._labels({"confidence": conf}, "disposition")
+    eid = "eval:" + sha([claim_id, rev, DISPOSITION_RUBRIC, repo, path, full, a, b, conf, run])
+    opens = [x for e in chs + checks_of(store, claim_id) for x in e["attrs"]["what_remains_open"]]
+    attrs = {"rubric": DISPOSITION_RUBRIC, "check_type": "human-reviewed disposition", "claim_revision": rev,
+             "what_was_checked": [f"his words at {repo}:{path} lines {a}-{b} (commit {full}), read by code from git"],
+             "what_was_observed": ["the words are in the `quote` field, as the file holds them"],
+             "what_remains_open": opens, "quote": quote, "confidence": conf, "repo": repo, "path": path, "commit": full,
+             "sha256": hashlib.sha256(raw).hexdigest(), "line_start": a, "line_end": b, "reviewer": run,
+             "challenges": sorted(e["id"] for e in chs),
+             "checks": sorted(e["id"] for e in checks_of(store, claim_id) if e["attrs"]["claim_revision"] == rev),
+             "method": "tools.kgraph.verify disposition", "method_version": code_stamp("tools.kgraph.verify"),
+             "location": f"{repo}:{path}", "scope": c["attrs"]["scope"], "input_hash": c["content_sha"],
+             "expected_observation": "none: a disposition records a person's words and is no check",
+             "reproducibility": f"git show {full}:{path}, lines {a}-{b}", "exceptions": []}
+    res = store.write([{"id": eid, "type": "Evaluation", "attrs": attrs}],
+                      [link("EVALUATES", eid, claim_id), link("PRODUCED", run, eid)], written_by=run)
+    res["claim"], res["evaluation"] = claim_id, eid
+    return res

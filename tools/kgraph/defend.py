@@ -877,8 +877,8 @@ def undefended(store: GraphStore) -> list[str]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("verb", choices=("register", "challenge-brief", "challenge", "show", "undefended", "check", "unchecked", "withdraw-link", "conflicts"))
-    for f in ("--claim-file", "--claim", "--file", "--brief", "--out", "--run", "--data", "--graph-dir", "--edge", "--reason"):
+    ap.add_argument("verb", choices=("register", "challenge-brief", "challenge", "show", "undefended", "check", "unchecked", "withdraw-link", "conflicts", "disposition"))
+    for f in ("--claim-file", "--claim", "--file", "--brief", "--out", "--run", "--data", "--graph-dir", "--edge", "--reason", "--source", "--lines", "--confidence"):
         ap.add_argument(f)
     a = ap.parse_args(argv)
     store = GraphStore(a.data, graph_dir=a.graph_dir)
@@ -898,6 +898,9 @@ def main(argv=None) -> int:
         elif a.verb == "withdraw-link":
             from . import verify
             print(json.dumps(verify.withdraw_link(store, a.edge, a.reason, a.run)))
+        elif a.verb == "disposition":
+            from . import verify
+            print(json.dumps(verify.disposition(store, a.claim, a.source, a.lines, a.confidence, a.run)))
         elif a.verb == "conflicts":
             from . import verify
             print("\n".join(verify.conflicts_lines(store)) or "No open conflict is on record.")
