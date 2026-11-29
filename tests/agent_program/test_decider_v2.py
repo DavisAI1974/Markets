@@ -227,6 +227,39 @@ def test_a_take_names_every_line_it_read(world):
                                                       "state:book:ask:1"} <= set(a["rests_on"])
 
 
+def _tick(pk):
+    return next(l for l in pk["lines"] if l.get("section") == "signal")["known_at_ns"]
+
+
+def test_a_state_whose_time_is_not_the_signals_tick_is_not_read_the_cannot_read_skip(world):
+    base = case(world, "CL03", "buy", now=-0.5)         # read on its own, this state skips on the divergence
+    t = _tick(base)
+    assert decide(base)["why"].startswith("[divergence-at-tick]") and all(
+        l["known_at_ns"] == t for l in base["lines"] if l["source"].startswith("state:"))
+    # change: every `state:` line of the real packet gets `known_at_ns` set (earlier than the signal's tick by one, later by one, or
+    # holding no time) and so does the packet's `state` `known_at_tape_ns`; nothing else of the packet is changed.
+    for new_time in (t - 1, t + 1, None):
+        pk = copy.deepcopy(base)
+        for l in pk["lines"]:
+            if l["source"].startswith("state:"):
+                l["known_at_ns"] = new_time
+        pk["state"]["known_at_tape_ns"] = new_time
+        a = decide(pk)
+        _valid(a, pk)
+        assert a["action"] == "skip" and a["why"].startswith(decider_v2.SKIP_WHY_CANNOT_READ), a
+        assert "time" in a["why"] and not a["why"].startswith("[")
+    # change: one single `state:` line (state:book:ask:1) gets its `known_at_ns` set to the tick plus one; nothing else is changed.
+    pk = copy.deepcopy(base)
+    next(l for l in pk["lines"] if l["source"] == "state:book:ask:1")["known_at_ns"] = t + 1
+    a = decide(pk)
+    assert a["action"] == "skip" and a["why"].startswith(decider_v2.SKIP_WHY_CANNOT_READ) and "state:book:ask:1" in a["rests_on"]
+    # change: the packet's `lines` lose every `state:` line and its `state` gets `known_at_tape_ns` set to the tick plus one.
+    pk = copy.deepcopy(base)
+    pk["lines"] = [l for l in pk["lines"] if not l["source"].startswith("state:")]
+    pk["state"]["known_at_tape_ns"] = t + 1
+    assert decide(pk)["why"].startswith(decider_v2.SKIP_WHY_CANNOT_READ)
+
+
 def test_pure_and_never_raises(world):
     pk = case(world, "CL03", "buy", now=-0.2)
     before = json.dumps(pk, sort_keys=True)
