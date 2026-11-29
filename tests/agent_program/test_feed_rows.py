@@ -254,3 +254,108 @@ def test_the_trade_day_period_and_the_journal_s_file_fingerprint(warm_walk):
     import json
     first = json.loads(journal.read_text().splitlines()[1])
     assert first["reference"][0] == ticks[0].row["raw_file_fingerprint"]
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# F3: the tick record, and F4: the command
+
+import json
+import sys
+
+
+@pytest.fixture(scope="module")
+def records(warm_walk, engine_class, tmp_path_factory):
+    w, ticks = warm_walk
+    out = tmp_path_factory.mktemp("out")
+    feeder = fr.Feeder(PLATFORM, DAY)
+    summary = fr.run(w, feeder, out)
+    lines = [json.loads(x) for x in (out / "ticks.jsonl").read_text().splitlines()]
+    return w, ticks, lines, summary, feeder
+
+
+def test_one_line_for_every_tick_with_what_was_handed_and_what_the_rules_said(records):
+    w, ticks, lines, summary, _ = records
+    assert len(lines) == len(ticks) == summary["ticks"]
+    for line, t in zip(lines, ticks):
+        assert (line["position"], line["received"]) == (t.position, t.received_ns)
+        assert line["handed"]["row_columns"] == 408 and line["handed"]["question_bytes"] > 0
+        assert line["said"] == "nothing" or line["events"]
+        assert (line["said"] == "nothing") == (not line["events"])
+        assert isinstance(line["position_now"], list) and line["wall_ns"] > 0
+        assert (line["best_bid"], line["best_ask"]) == (t.row["best_bid"], t.row["best_ask"])
+        for e in line["events"]:
+            assert set(fr.EVENT_KEYS) <= set(e) and e["kind"] == "signal" and e["bid"] == t.row["best_bid"] and e["ask"] == t.row["best_ask"]
+    assert not any(k in line for line in lines for k in ("fee", "slippage", "fill", "with_or_against", "steps_left"))
+
+
+def test_kept_up_is_the_wall_time_against_the_gap_to_the_next_ticks_own_received_time(records):
+    _, ticks, lines, _, _ = records
+    for line, nxt in zip(lines, lines[1:]):
+        assert line["gap_ns"] == nxt["received"] - line["received"]
+        assert line["kept_up"] == ("yes" if line["wall_ns"] < line["gap_ns"] else "no")
+    assert lines[-1]["gap_ns"] is None and lines[-1]["kept_up"] == "no next tick"
+
+
+def test_nothing_known_only_afterwards_is_in_the_tick_record(records):
+    w, _, lines, _, _ = records
+    text = "\n".join(json.dumps(x) for x in lines)
+    for layer, kinds in w.kept_back.items():
+        for kind, columns in kinds.items():
+            if layer == "calc-research_columns":
+                assert not [c for c in columns if f'"{c}"' in text]
+
+
+def test_the_two_gas_lines_are_laid_side_by_side(records):
+    _, _, _, summary, feeder = records
+    assert summary["lines_compared"] > 0 and summary["lines_differ_beyond_1e9"] == feeder.lines_differ
+    assert summary["entered_levels_missing_at_ticks_where_a_best_moved"] >= 0
+
+
+def _args(folder, to_ns, out, *extra):
+    return ["--rows", str(folder), "--platform", PLATFORM, "--trade-day", "2023-10-02", "--from-ns", str(FROM_NS), "--to-ns", str(to_ns),
+            "--out", str(out), *extra]
+
+
+def test_the_command_refuses_without_a_go_file_anything_but_first_fifty_or_fewer(folder, to_ns, tmp_path, capsys):
+    for extra in ([], ["--first", "51"], ["--first", "0"]):
+        with pytest.raises(SystemExit) as e:
+            fr.main(_args(folder, to_ns, tmp_path / "o", *extra))
+        assert e.value.code == 2
+    assert "without a go file" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        fr.main(["--help"])
+    assert "WITHOUT --go" in capsys.readouterr().out
+
+
+def test_the_command_proves_the_count_first_and_runs_first_n(folder, to_ns, tmp_path, engine_class, capsys):
+    with pytest.raises(SystemExit) as e:
+        fr.main(_args(folder, to_ns, tmp_path / "bad", "--first", "5", "--expect-rows", "1"))
+    assert e.value.code == 2 and not (tmp_path / "bad").exists()
+    counted = fr.count_rows(folder, DAY, FROM_NS, to_ns)
+    assert fr.main(_args(folder, to_ns, tmp_path / "ok", "--first", "5", "--expect-rows", str(counted))) == 0
+    lines = (tmp_path / "ok" / "ticks.jsonl").read_text().splitlines()
+    summary = json.loads((tmp_path / "ok" / "summary.json").read_text())
+    assert summary["rows_in_stretch"] == 5 and len([x for x in map(json.loads, lines) if x["in_stretch"]]) == 5
+    assert f"count proved before the start: {counted} rows" in capsys.readouterr().out
+
+
+def test_the_command_refuses_an_out_folder_inside_git(folder, to_ns, capsys):
+    with pytest.raises(SystemExit) as e:
+        fr.main(_args(folder, to_ns, Path(fr.__file__).parent / "o", "--first", "5"))
+    assert e.value.code == 2 and "inside a git work tree" in capsys.readouterr().err
+
+
+def test_pace_tape_waits_add_up_to_the_tapes_own_gaps(warm_walk, engine_class, tmp_path):
+    """On the first 50 rows with a clock that moves only when the feeder waits: the waits are the tape's gaps."""
+    w, ticks = warm_walk
+    stretch = [t for t in ticks if t.in_stretch]
+    now = [0]
+    waited = []
+
+    def sleep(s):
+        waited.append(s)
+        now[0] += int(round(s * 1e9))
+
+    fr.run(w, fr.Feeder(PLATFORM, DAY), tmp_path, pace="tape", sleep=sleep, clock=lambda: now[0])
+    assert sum(waited) * 1e9 == pytest.approx(stretch[-1].received_ns - stretch[0].received_ns, abs=len(waited))
+    assert len(waited) == len([1 for a, b in zip(stretch, stretch[1:]) if b.received_ns > a.received_ns])

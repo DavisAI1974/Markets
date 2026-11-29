@@ -361,3 +361,221 @@ def load_engine(platform_dir):
         sys.path.insert(0, path)
     from paper_platform.engine import Engine
     return Engine
+
+
+# ====================================================================================================================
+# F3: THE TICK RECORD, one line of a jsonl file for every tick
+# ====================================================================================================================
+import hashlib
+import json
+import subprocess
+import time
+
+EVENT_KEYS = ("kind", "rule", "action", "reason", "trade_id", "position", "received", "exchange", "reference", "bid", "ask",
+              "side")        # the keys of the platform's journal "signal" row (events.jsonl; engine.event(), engine.py:47)
+LINES = (("exhaustion", "exhaustion_20s"), ("dipole", "dipole_60s"))   # the two natural gas lines: inputs.py, stored columns
+TOLERANCE = 1e-9
+
+
+def question_bytes(tick: Tick) -> int:
+    """The bytes of what the tick hands over: the row whole, the per-tick column rows, the fact rows. Nothing is cut."""
+    return len(json.dumps(dict(row=tick.row, per_tick=tick.per_tick, facts=tick.facts), default=str,
+                          separators=(",", ":")).encode())
+
+
+def journal_event(e: dict) -> dict:
+    """An engine event in the keys of the journal's signal row; whatever else the event carries goes under `details`."""
+    out = {k: e.get(k) for k in EVENT_KEYS if k != "kind"}
+    out = {"kind": "signal", **out}
+    if isinstance(out["reference"], tuple):
+        out["reference"] = list(out["reference"])
+    out["details"] = {k: v for k, v in e.items() if k not in EVENT_KEYS}
+    return out
+
+
+def paper_position(engine) -> list:
+    """The paper position as it stands: every idea the engine holds, with the tick and the bid and offer it was opened at."""
+    out = []
+    for where, book in (("open", engine.open), ("unmonitored", engine.unmonitored)):
+        for key, idea in book.items():
+            q = idea.get("q") or {}
+            out.append(dict(trade_id=key, rule=idea.get("rule"), side=idea.get("side"), held=where,
+                            opened_position=idea.get("opened_at"), opened_received=q.get("received"),
+                            opened_bid=q.get("bid"), opened_ask=q.get("ask")))
+    return out
+
+
+def differs(stored, made) -> bool:
+    if stored is None or made is None:
+        return (stored is None) != (made is None)
+    return abs(float(stored) - float(made)) > TOLERANCE
+
+
+class Feeder:
+    """The platform's own Engine, fed one message per tick; one record per tick. No fill model, no fee, no slippage: an opened
+    or closed idea is the engine's event with the row's best bid and best offer beside it, each on its own."""
+
+    def __init__(self, platform_dir, trade_day: dt.date, run_id="feed-rows"):
+        self.engine = load_engine(platform_dir)(trade_day, run_id)
+        self.maker = MessageMaker()
+        self.lines_compared = self.lines_differ = 0
+        self.line_differences = []
+        self.ticks = 0
+
+    def tick(self, tick: Tick) -> dict:
+        """Hand the engine the tick; return the record (its gap and `kept_up` are filled when the next tick arrives)."""
+        started = time.perf_counter_ns()
+        message = self.maker.make(tick.row)
+        events = self.engine.tick(message)
+        wall = time.perf_counter_ns() - started
+        stored = (tick.per_tick.get("calc-research_columns") or [{}])[0]
+        t = self.engine.last
+        for name, column in LINES:
+            if t is not None and column in stored:
+                self.lines_compared += 1
+                if differs(stored[column], t[name]):
+                    self.lines_differ += 1
+                    self.line_differences.append((tick.position, name, stored[column], t[name]))
+        self.ticks += 1
+        return dict(
+            n=self.ticks, position=tick.position, received=tick.received_ns, exchange=tick.exchange_ns,
+            in_stretch=tick.in_stretch,
+            handed=dict(row_columns=len(tick.row),
+                        per_tick={layer: dict(rows=len(rows), columns=len(rows[0])) for layer, rows in tick.per_tick.items()},
+                        fact_rows={layer: sum(1 for l, _ in tick.facts if l == layer) for layer in {l for l, _ in tick.facts}},
+                        carried_in=tick.carried_in, question_bytes=question_bytes(tick)),
+            said="nothing" if not events else f"{len(events)} event(s)",
+            events=[journal_event(e) for e in events],
+            position_now=paper_position(self.engine),
+            best_bid=tick.row["best_bid"], best_ask=tick.row["best_ask"],
+            wall_ns=wall, gap_ns=None, kept_up=None,
+        )
+
+
+def run(walk: Walk, feeder: Feeder, out_dir: Path, *, pace=None, sleep=time.sleep, clock=time.monotonic_ns, first=None) -> dict:
+    """Walk the stretch, one tick at a time; write ticks.jsonl (one line per tick) and summary.json into `out_dir`.
+    pace='tape': each stretch tick is released at its own received time measured from the first stretch tick's."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    waits, pending, started, origin, n = [], None, None, None, 0
+    began = time.monotonic_ns()
+    with open(out_dir / "ticks.jsonl", "w") as sink:
+        def flush(record, next_received):
+            if next_received is not None:
+                record["gap_ns"] = next_received - record["received"]
+                record["kept_up"] = "yes" if record["wall_ns"] < record["gap_ns"] else "no"
+            else:
+                record["kept_up"] = "no next tick"
+            sink.write(json.dumps(record, default=str) + "\n")
+
+        for tick in walk:
+            if tick.in_stretch and first is not None and n >= first:
+                break
+            if pace == "tape" and tick.in_stretch:
+                if origin is None:
+                    origin, started = tick.received_ns, clock()
+                due = (tick.received_ns - origin) - (clock() - started)
+                if due > 0:
+                    sleep(due / 1e9)
+                    waits.append(due)
+            n += tick.in_stretch
+            if pending is not None:
+                flush(pending, tick.received_ns)
+            pending = feeder.tick(tick)
+        if pending is not None:
+            flush(pending, None)
+    summary = dict(
+        ticks=feeder.ticks, rows_in_stretch=walk.rows_in_stretch, warm_ticks=walk.warm_ticks,
+        wall_s=round((time.monotonic_ns() - began) / 1e9, 3), pace=pace, paced_waits=len(waits),
+        not_handed=walk.not_handed, kept_back=walk.kept_back, handed=walk.handed, carried_in=walk.carried_in,
+        lines_compared=feeder.lines_compared, lines_differ_beyond_1e9=feeder.lines_differ,
+        line_differences_first=feeder.line_differences[:20],
+        entered_levels_missing_at_ticks_where_a_best_moved=feeder.maker.entered_levels_missing,
+        fills_side_checked=feeder.maker.fill_side_checked, fills_side_disagreed=feeder.maker.fill_side_disagreed,
+        max_rss_kb=__import__("resource").getrusage(__import__("resource").RUSAGE_SELF).ru_maxrss,
+    )
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=1, default=str) + "\n")
+    return summary
+
+
+# ====================================================================================================================
+# F4: THE COMMAND
+# ====================================================================================================================
+def count_rows(rows_folder, trade_day: dt.date, from_ns: int, to_ns: int) -> int:
+    """The rows of the stretch as the gate gives them (received time in [from, to)); reads one column, no row is handed."""
+    return sum(1 for _, (r,) in tape.rows_for_calculations(rows_folder, trade_day, [RECEIVED]) if from_ns <= r < to_ns)
+
+
+def end_of_first(rows_folder, trade_day: dt.date, from_ns: int, to_ns: int, n: int) -> int:
+    """The `to` that holds at most the first n rows of the stretch: the received time of the (n+1)th, or `to`."""
+    received = sorted(r for _, (r,) in tape.rows_for_calculations(rows_folder, trade_day, [RECEIVED]) if from_ns <= r < to_ns)
+    return received[n] if len(received) > n else to_ns
+
+
+def inside_git(path: Path) -> bool:
+    p = Path(path)
+    while not p.exists():
+        p = p.parent
+    r = subprocess.run(["git", "-C", str(p), "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True)
+    return r.returncode == 0 and r.stdout.strip() == "true"
+
+
+MAX_WITHOUT_GO = 50
+
+
+def main(argv=None) -> int:
+    import argparse
+    a = argparse.ArgumentParser(
+        prog="python3 -m tools.decider.feed_rows",
+        description="Hand the stored rows of one trade day to the platform's 32 rules one tick at a time and write one line "
+                    "of ticks.jsonl for every tick. WITHOUT --go it refuses anything but --first N with N at most "
+                    f"{MAX_WITHOUT_GO}: a run of the whole stretch needs the go file the main session gives. Stored rows only: "
+                    "no tape file, no engine run of the platform's own, no model.")
+    a.add_argument("--rows", required=True, help="folder that holds rows-<day>-partNNN.parquet and the column files")
+    a.add_argument("--platform", required=True, help="folder that holds paper_platform/ (used as it stands, never written)")
+    a.add_argument("--trade-day", required=True, help="YYYY-MM-DD")
+    a.add_argument("--from-ns", required=True, type=int, help="received nanoseconds, included")
+    a.add_argument("--to-ns", required=True, type=int, help="received nanoseconds, not included")
+    a.add_argument("--out", required=True, help="folder outside every git work tree: ticks.jsonl and summary.json go here")
+    a.add_argument("--first", type=int, help=f"only the first N rows of the stretch (N at most {MAX_WITHOUT_GO} without --go)")
+    a.add_argument("--go", help="the go file of the main session (its sha256 is written into summary.json)")
+    a.add_argument("--expect-rows", type=int, help="the count of rows the stretch is told to hold; refuses to start if it differs")
+    a.add_argument("--pace", choices=["tape"], help="tape: release each tick at its own received time from the first tick's; "
+                                                    "without it the walk goes as fast as it can ('kept up' is written either way)")
+    a.add_argument("--warm-ns", type=int, default=60_000_000_000,
+                   help="rows before the stretch that only seat the rules' own state (default 60 s, the longest line span)")
+    a.add_argument("--scratch", help="folder for the walk's scratch copy of the stretch's rows (default: the system temp)")
+    args = a.parse_args(argv)
+    day = dt.date.fromisoformat(args.trade_day)
+    go = None
+    if args.go:
+        go_path = Path(args.go)
+        if not go_path.is_file():
+            a.error(f"--go {args.go}: no such file")
+        go = hashlib.sha256(go_path.read_bytes()).hexdigest()
+    elif args.first is None or not 0 < args.first <= MAX_WITHOUT_GO:
+        a.error(f"without a go file only --first N with N from 1 to {MAX_WITHOUT_GO} is run")
+    if inside_git(Path(args.out)):
+        a.error(f"--out {args.out} is inside a git work tree: results go outside git")
+    if args.expect_rows is not None:
+        counted = count_rows(args.rows, day, args.from_ns, args.to_ns)
+        if counted != args.expect_rows:
+            a.error(f"the stretch holds {counted} rows, not the {args.expect_rows} it was told to hold: nothing is started")
+        print(f"count proved before the start: {counted} rows in the stretch")
+    to_ns = args.to_ns if args.first is None else end_of_first(args.rows, day, args.from_ns, args.to_ns, args.first)
+    walk_ = Walk(args.rows, day, args.from_ns, to_ns, warm_ns=args.warm_ns, scratch=args.scratch)
+    try:
+        summary = run(walk_, Feeder(args.platform, day), Path(args.out), pace=args.pace, first=args.first)
+    finally:
+        walk_.close()
+    if go:
+        s = json.loads((Path(args.out) / "summary.json").read_text())
+        s["go_file_sha256"] = go
+        (Path(args.out) / "summary.json").write_text(json.dumps(s, indent=1, default=str) + "\n")
+    print(json.dumps({k: summary[k] for k in ("ticks", "rows_in_stretch", "warm_ticks", "wall_s", "lines_compared",
+                                              "lines_differ_beyond_1e9")}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
