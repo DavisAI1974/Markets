@@ -129,6 +129,22 @@ def test_every_line_is_loaded_a_refused_or_an_unreadable_one_too_with_its_reason
     assert bad3["action"] == "invalid" and "action" in bad3["invalid_reason"] and bad3["line"] == r3
 
 
+def test_an_invalid_line_says_bears_on_none_registered_and_that_nothing_could_be_looked_for_and_why(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing
+    # change: the first real line of decisions.jsonl is cut to its first 60 characters so that it is not JSON; the second real
+    # line has `action` taken out (it keeps its own sequence). Nothing else of either line is changed.
+    cut = json.dumps(world["rows"][0], sort_keys=True)[:60]
+    r3 = {k: v for k, v in world["rows"][1].items() if k != "action"}
+    f = tmp_path / "decisions.jsonl"
+    f.write_text("".join(t + "\n" for t in (cut, json.dumps(r3))), encoding="utf8")
+    assert ing.load(store, R0, f)["invalid"] == 2
+    for nid in (f"decision:{R0}:line-1", f"decision:{R0}:{r3['sequence']}"):
+        a = store.node(nid)["attrs"]
+        assert a["action"] == "invalid" and a["bears_on"] == "none registered"
+        assert a["looked_for"] == {"nothing_could_be_looked_for": a["invalid_reason"]}
+        assert not [e for e in store.edges("DERIVED_FROM") if e["src"] == nid]
+
+
 # ---- the one separated section: cases the real record does not hold ---------------------------------------------------
 def test_a_second_line_for_the_same_sequence_is_its_own_revision_and_the_first_is_kept(world, store, tmp_path):
     from tools.kgraph import ingest_decisions as ing

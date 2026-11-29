@@ -154,7 +154,10 @@ def load(store: GraphStore, run: str, decisions, afterwards=None) -> dict:
         node = _decision(run, n, text, sha, Path(decisions).name)
         invalid += node["attrs"]["action"] == "invalid"
         edges = []
-        if isinstance(node["attrs"].get("line"), dict) and node["attrs"]["action"] != "invalid":
+        if node["attrs"]["action"] == "invalid":        # nothing can be looked for in a line that cannot be read as a decision
+            node["attrs"]["looked_for"] = {"nothing_could_be_looked_for": node["attrs"]["invalid_reason"]}
+            node["attrs"]["bears_on"] = "none registered"
+        elif isinstance(node["attrs"].get("line"), dict):
             looked = _looked_for(node["attrs"])
             claims = _claims_for(store, looked)
             node["attrs"]["looked_for"] = looked
