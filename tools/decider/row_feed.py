@@ -94,14 +94,17 @@ class RowFeed:
                         for f in files]
         self.rows_fed = 0
         self.last_row = None
+        self.last_apply_ns = 0
         self.rules_saw_gate_places = []     # the places whose message the platform marked in_session: what its rules read
 
     def pairs(self):
         """(row, message) for every stored row in place order from place 0."""
         stream = self._tape_class(self.trade_day, self.instrument_id)
         for row in stored_rows(self.rows_folder, self.trade_day, self.to_ns):
+            began = time.perf_counter_ns()
             message = stream.apply(fields_of(row, self.instrument_id), source_sha256=row["raw_file_fingerprint"], index=None,
                                    local_ns=time.time_ns())
+            self.last_apply_ns = time.perf_counter_ns() - began
             self.rows_fed += 1
             self.last_row = row
             if message["in_session"]:

@@ -31,6 +31,7 @@ from pathlib import Path
 
 from tools.decider import feed_rows as fr
 from tools.decider import row_feed as rf
+from tools.decider import row_deciders as rd
 
 PROGRAM = "tools.decider.paper_from_rows"
 PLAN = "ngx3-12be6ea6e40347def5f574b1c2f36093bba99200-giveback20.json"
@@ -134,7 +135,7 @@ def main(argv=None) -> int:
     return run(args, a)
 
 
-def run(args, parser, make_decider=None, finish=None) -> int:
+def run(args, parser, finish=None) -> int:
     day = dt.date.fromisoformat(args.trade_day)
     go = None
     if args.go:
@@ -152,8 +153,9 @@ def run(args, parser, make_decider=None, finish=None) -> int:
                                                                        "execution_plans" / args.plan), to_ns=to_bound)
     source = Source(feed, args.from_ns, to_bound, pace=args.pace)
     began = time.monotonic_ns()
-    session = build_session(args, day, plan, plan_source, source, go)
-    extra = make_decider(session, feed, source, args, day, to_bound) if make_decider else None
+    driver = rd.Driver(args.rows, day, args.from_ns, to_bound, feed, source)
+    session = build_session(args, day, plan, plan_source, source, go, decider=driver.decider, on_event=driver.on_event)
+    driver.attach(session)
     writer = None
     if args.publish_url:
         from paper_platform.journal_publication import GitJournal
@@ -163,7 +165,7 @@ def run(args, parser, make_decider=None, finish=None) -> int:
         session.on_event = writer.on_event
         writer.start()
     try:
-        run_session(session, to_bound, step=extra.step if extra else None)
+        run_session(session, to_bound, step=driver.step)
         while session.state == "active" and (expiry := session.engine.next_expiry_ns) is not None and expiry < to_bound:
             session.advance_clock(expiry)
     finally:
@@ -181,8 +183,9 @@ def run(args, parser, make_decider=None, finish=None) -> int:
         rules_saw_only_gate_places=feed.rules_saw_gate_places == gate, gate_places_before_the_end=len(gate),
         stopped=session.state, journal_rows_by_kind=kinds, pace=args.pace, published=bool(args.publish_url),
         wall_s=round((time.monotonic_ns() - began) / 1e9, 3), max_rss_kb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    header["deciders"] = driver.finish()
     if finish is not None:
-        header.update(finish(session, extra))
+        header.update(finish(session, driver))
     (session.folder / "program-header.json").write_text(json.dumps(header, indent=1, default=str) + "\n")
     print(json.dumps(header, default=str))
     return 0

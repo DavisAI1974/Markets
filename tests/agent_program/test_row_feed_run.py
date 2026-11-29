@@ -207,3 +207,127 @@ def test_the_rules_saw_only_the_places_the_rows_gate_passes_and_the_stretch_stop
     assert header["rules_saw_only_gate_places"] is True
     assert header["rows_in_stretch_run"] <= FIRST and header["count_proved_before_the_first_tick"] == 2271
     assert header["rows_fed_from_place_0"] > 7000 and header["go"] is None
+
+
+# ================================================================================================= P4: the deciders
+@pytest.fixture(scope="module")
+def decided(first_50):
+    run, rows, out = first_50
+    ticks = [json.loads(l) for l in (run / "ticks.jsonl").read_text().splitlines()]
+    signals = [json.loads(l) for l in (run / "signals.jsonl").read_text().splitlines()]
+    return run, rows, ticks, signals, json.loads(next(l for l in out.splitlines() if l.startswith("{")))
+
+
+def test_one_record_line_for_every_tick_the_rows_gate_passes_with_the_whole_tick_timed(decided, folder):
+    from tools.decider import row_feed as rf
+    run, rows, ticks, signals, header = decided
+    gate = rf.gate_places(folder, DAY, header["run_to_ns"])
+    assert [t["position"] for t in ticks] == gate and header["deciders"]["ticks"] == len(gate)
+    assert sum(t["in_stretch"] for t in ticks) == header["rows_in_stretch_run"] == 50
+    for t in ticks:
+        assert set(t) >= {"n", "position", "received", "exchange", "in_stretch", "warm_up", "handed", "said", "answer", "journal_rows",
+                          "position_now", "best_bid", "best_ask", "book_ns", "rows_ns", "venue_ns", "rules_ns", "decider_ns",
+                          "wall_ns", "gap_ns", "kept_up"}
+        assert t["wall_ns"] >= t["book_ns"] + t["venue_ns"] + t["rules_ns"] + t["decider_ns"] - 1_000
+        assert t["handed"]["question_bytes"] > 0 and t["handed"]["row_columns"] == 408
+    assert ticks[-1]["kept_up"] == "no next tick" and all(t["kept_up"] in ("yes", "no") for t in ticks[:-1])
+
+
+def test_the_answer_of_a_tick_is_read_from_the_journal_rows_written_since_the_tick_before(decided):
+    run, rows, ticks, signals, header = decided
+    by_seq = {r["sequence"]: r for r in rows}
+    seen = []
+    for t in ticks:
+        seen += [j["sequence"] for j in t["journal_rows"]]
+        assert t["said"] == ("+".join(dict.fromkeys(a["kind"] for a in t["answer"])) or "nothing")
+        if t["answer"] and t["answer"][0]["kind"] == "open":
+            assert by_seq[t["answer"][0]["sequence"]]["action"] == "open" and t["answer"][0]["rule"]
+    after = header["deciders"]["journal_rows_written_at_the_stop_after_the_last_tick"]
+    expected = [r["sequence"] for r in rows if r["sequence"] > 0]       # every row after the start row ...
+    assert seen == expected[:len(expected) - after] and after > 0         # ... but the stop's own rows (flattening), after the last tick
+    assert {r["kind"] for r in rows[len(rows) - after:]} <= {"status", "signal", "paper order", "order status", "fill"}
+    assert any(t["said"] != "nothing" for t in ticks)
+    assert not [t for t in ticks if t["warm_up"] and t["journal_rows"]]       # nothing journaled while warming
+
+
+def test_the_second_decider_answers_every_opening_signal_it_is_asked_and_a_skip_places_no_order(decided):
+    run, rows, ticks, signals, header = decided
+    questions = [r for r in rows if r["kind"] == "question"]
+    answers = {r["asked_at_sequence"]: r for r in rows if r["kind"] == "answer"}
+    assert len(questions) == len(signals) == len(answers) and signals
+    assert header["deciders"]["questions"] == len(signals) and header["deciders"]["timer_signals"] == 0
+    for s in signals:
+        a = answers[s["sequence"]]
+        assert a["action"] == s["answer"] == "take" or s["answer"] in ("skip", "none")
+        assert s["guard_problems"] == [] and s["answer"] in ("take", "skip")
+        base = s["trade_id"]
+        orders = [r for r in rows if r["kind"] == "paper order" and str(r.get("trade_id", "")).split("/")[0] == base]
+        assert bool(orders) == (s["answer"] == "take"), (s["rule"], s["answer"], len(orders))
+
+
+def test_the_three_counts_stand_beside_every_signals_answer(decided):
+    run, rows, ticks, signals, header = decided
+    for s in signals:
+        c = s["counts"]
+        assert set(c) == {"earlier_read", "book_fallback", "width_as_text"}
+        assert c["earlier_read"]["time_is_its_own"] is False and c["earlier_read"]["time_a_whole_number"] is True
+        assert c["book_fallback"]["bid"]["fell_back"] is False and c["book_fallback"]["ask"]["fell_back"] is False
+        assert c["width_as_text"] == dict(widths_handed_as_line_text=2, widths_handed_as_anything_else=0)
+        assert s["question_bytes"] > 0
+
+
+def test_nothing_known_afterwards_reaches_a_question_and_the_guard_names_the_stored_row(decided, folder):
+    """Each line's known time is not after the signal's moment; each `state:` line carries the stored row's own received
+    nanosecond; each column used is one the known-at table hands; the fingerprint is the stored row's, read again here."""
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+    from tools.decider import row_feed as rf, row_deciders as rd
+    from tools.kgraph import known_at as ka
+    run, rows, ticks, signals, header = decided
+    table = pq.read_table(folder / f"rows-{DAY:%Y%m%d}-part000.parquet", columns=list(rf.BOOK_COLUMNS))
+    by_seq = {r["sequence"]: r for r in rows}
+    for s in signals:
+        moment = by_seq[s["sequence"]]["received"]
+        stored = table.filter(pc.equal(table.column("position_on_tape"), s["row_named"])).to_pylist()[0]
+        assert rd.fingerprint(stored) == s["row_fingerprint"] and stored["received_time_ns"] == moment
+        for l in s["lines"]:
+            assert l["known_at_ns"] <= moment
+            if l["row_kind"] == "state":
+                assert l["known_at_ns"] == stored["received_time_ns"]
+    for layer, cols in (("rows", rd.ROWS_USED), (rd.RESEARCH, ("exhaustion_20s", "dipole_60s"))):
+        assert all(k in ka.IN_PACKET for k in rd.columns_in_packet_kind(layer, cols).values())
+    with pytest.raises(rd.AlignmentError):         # a column the table keeps afterwards is refused, never handed
+        rd.columns_in_packet_kind(rd.RESEARCH, ("leg__exhaustion_20s_at_end",))
+
+
+def test_the_header_names_the_run_and_the_row_for_row_differences(decided):
+    run, rows, ticks, signals, header = decided
+    d = header["deciders"]
+    assert d["row_for_row_differences"] == 0 and d["lines_compared"] > 0 and "tick_timing_ns" in d and d["largest_question_bytes"] > 0
+    assert header["max_rss_kb"] > 0 and header["wall_s"] > 0 and header["rules_saw_only_gate_places"] is True
+
+
+# ------------------------------------------------------------------------------------------ SEPARATED: a real row changed
+def test_a_timer_signal_is_handed_the_last_row_before_it_marked_and_the_program_cannot_read_it(decided, folder):
+    # change: the real signal of the first question is asked as if a timer had fired it: its state lines are those of the row
+    # BEFORE its tick (the last row before a timer, with a received nanosecond of its own, earlier than the tick's), marked; nothing else of the packet is changed. The signal's own moment
+    # (the tick's) is then later than the state's time, which decider_v2 as it stands answers as "cannot read".
+    from tools.decider import row_deciders as rd, feed_rows as fr
+    run, rows, ticks, signals, header = decided
+    sig = next(r for r in rows if r["kind"] == "signal" and r["sequence"] == signals[0]["sequence"])
+    w = fr.walk(folder, DAY, FROM_NS, sig["received"] + 1, warm_ns=None)
+    try:
+        seen = list(w)
+    finally:
+        w.close()
+    tick = seen[-1]
+    assert tick.received_ns == sig["received"]
+    i = max(k for k, t in enumerate(seen[:-1]) if t.received_ns < tick.received_ns)   # the last row with an earlier received time
+    prev, before_prev = seen[i], seen[i - 1]
+    packet = rd.build_packet(sig, [r for r in rows if r["sequence"] < sig["sequence"]], sig["run"], prev, before_prev,
+                             marked="timer signal: the last row before it")
+    assert all(l.get("marked") for l in packet["lines"] if l.get("row_kind") == "state") and packet["marked"]
+    from tools.decider.programs import decider_v2
+    answer = decider_v2.decide(packet)
+    assert answer["action"] == "skip" and "is not the signal's tick" in answer["why"]
+    assert rd.check_packet(packet, sig, prev.received_ns, True) == []      # nothing known afterwards: only earlier

@@ -1,0 +1,384 @@
+"""THE DECIDERS AT THE TICK (tickets 40, 41, 05). Added to the platform's own session by `tools.decider.paper_from_rows`.
+
+AT EVERY TICK of the run (every row the rows gate passes, the warm-up before 18:30 included, marked) the decider is handed:
+the tick's row through the known-at table (`tools.decider.feed_rows.Walk`: the row's at-tick columns, each column file's row,
+the fact rows known since the tick before; what the table keeps `afterwards` or `out` is never handed; nothing cut), the
+venue's own paper position (paper_execution RuleVenue.inventory), and the journal rows written since the tick before. Its
+answer is read from those rows: nothing; open (naming the rule); stay; close (naming the rule). One line of ticks.jsonl for
+every tick, the whole tick timed (the row's read and join, the book, the venue, the rules, the decider).
+
+AT A RULE'S OPENING SIGNAL the platform asks its decider at its own hook (session.py `_ask_decider`); the answer is the second
+decider's own program, `tools/decider/programs/decider_v2.decide`, NOT CHANGED. Its packet is made here from the stored row and
+the rows before it: each `state:` line carries the row's own known time (its received nanosecond); no line's text is cut and no
+budget is applied (signal_packet.py's 110-character cut and token budget are not used). A skip places no order, a take lets the
+platform place it (session.py `record`). The guard is the fingerprint of the stored row the question names.
+
+A signal fired by a timer between two rows has no row at its own moment: it is handed the LAST ROW BEFORE IT, marked, and
+counted; the program as it stands answers that it cannot read it.
+
+HIS "A": three counts are written beside every signal's answer, from what the program was handed (the program untouched):
+  earlier_read: decider_v2.py:283, `type(t) is not int or type(tick) is not int or t > tick` on the `state:before` line's own
+                `known_at_ns`. Tests only that the line holds a whole-number time not after the signal's tick. The line's time is
+                handed as the signal's tick (decider_v2.py:168 skips any state line whose time is not the signal's tick), so the
+                earlier read has no time of its own as the program sees it; the read's own time rides in the line's text.
+  book_fallback: decider_v2.py:310, in `_book_size`: when there is no `state:book:<side>:1` line it takes
+                `packet.state.book[side][0].size` with no check of the level or the price. Counted per side: whether the
+                program was handed no such line and a `state` it would fall back on, and whether the line's price equals the
+                signal's own quote (a check the program never makes).
+  width_as_text: decider_v2.py:292, `str(flow_lines.exhaustion.width_s) == "20"`, and :288, `width_s` of the `state:exhaustion`
+                line, compared as the TEXT of the line. Counts the widths handed as anything but line text (a `flow_lines`
+                entry, a `state.inputs...exhaustion.width` number): this packet hands none.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+
+from tools.decider import feed_rows as fr
+from tools.decider import row_feed as rf
+from tools.decider.programs import decider_v2
+from tools.kgraph import known_at as ka
+from tools.kgraph import signal_packet as sp
+
+BY = "decider_v2 from the stored rows"
+RESEARCH = "calc-research_columns"
+ROWS_USED = ("best_bid", "best_ask", "best_bid_size", "best_bid_orders", "best_ask_size", "best_ask_orders", "price", "side", "action")
+
+
+class AlignmentError(RuntimeError):
+    pass
+
+
+def fingerprint(row: dict) -> str:
+    """The fingerprint of a stored row: sha256 of its book columns (place, both times, action, side, price, size, order number,
+    flags, sequence, best bid and offer, the raw file's own fingerprint and the label), canonical JSON."""
+    return hashlib.sha256(json.dumps({c: row[c] for c in rf.BOOK_COLUMNS}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _v(x):
+    return "null" if x is None else json.dumps(x, sort_keys=True, ensure_ascii=False)
+
+
+def _flow(tick, column, width_s):
+    value = (tick.per_tick.get(RESEARCH) or [{}])[0].get(column)
+    return value, f"{'exhaustion' if column.startswith('exh') else 'dipole'}; value={'empty' if value is None else _v(value)}; width_s={width_s}"
+
+
+def state_lines(tick, before_tick, marked=None):
+    """The `state:` lines of one stored row, each with the row's own known time (its received nanosecond). `before_tick` is the
+    tick before it (the earlier read of the lines), or None."""
+    known = tick.received_ns
+    out = []
+
+    def add(src, body):
+        line = {"section": "data_at_signal", "text": f"{src} | {body}", "source": src, "sequence": None, "run": None,
+                "known_at_ns": known, "basis": "the stored row's own received nanosecond", "row_kind": "state"}
+        if marked:
+            line["marked"] = marked
+        out.append(line)
+    dipole, dipole_text = _flow(tick, "dipole_60s", 60)
+    exhaustion, exhaustion_text = _flow(tick, "exhaustion_20s", 20)
+    add("state:dipole", dipole_text)
+    add("state:exhaustion", exhaustion_text)
+    r = tick.row
+    add("state:tick", f"bid={_v(r['best_bid'])}; ask={_v(r['best_ask'])}; trade={_v(r['price'] if r['action'] == 'T' else None)}; "
+                      f"price={_v(r['price'])}; aggressor={_v(r['side'])}; action={_v(r['action'])}")
+    if before_tick is not None:
+        before = (before_tick.per_tick.get(RESEARCH) or [{}])[0]
+        add("state:before", f"dipole_before={_v(before.get('dipole_60s'))}; exhaustion_before={_v(before.get('exhaustion_20s'))}; "
+                            f"read_at_ns={before_tick.received_ns}")
+    for side in ("bid", "ask"):
+        add(f"state:book:{side}:1", f"side={side}; level=1; price={_v(r[f'best_{side}'])}; size={_v(r[f'best_{side}_size'])}; "
+                                    f"orders={_v(r[f'best_{side}_orders'])}")
+    return out
+
+
+def build_packet(sig_row, prior_rows, run, tick, before_tick, marked=None):
+    """The packet decider_v2.decide reads: the signal's own journal line, every earlier journal line of the run (signal, paper
+    order, fill; the same rule's in `same_rule`), and the state lines of the stored row. Nothing is cut."""
+    sl = sp.row_line(sig_row, run)
+    sl["section"] = "signal"
+    lines = [sl]
+    if marked:
+        sl["marked"] = marked
+    for r in prior_rows:
+        if r["kind"] in sp.ROW_FIELDS and r["sequence"] < sig_row["sequence"]:
+            line = sp.row_line(r, run)
+            line["section"] = "same_rule" if r.get("rule") == sig_row.get("rule") else "other_rules"
+            lines.append(line)
+    lines += state_lines(tick, before_tick, marked)
+    packet = {"lines": lines, "rule": sig_row.get("rule")}
+    if marked:
+        packet["marked"] = marked
+    return packet
+
+
+def three_counts(packet, tick_ns):
+    """HIS "A": the three counts, from the packet the program was handed (see the module's words)."""
+    by_id = {l["source"]: l for l in packet["lines"]}
+    before = by_id.get("state:before")
+    t = before.get("known_at_ns") if before else None
+    sig = next((l for l in packet["lines"] if l.get("section") == "signal"), {})
+    f = decider_v2._fields(sig.get("text", ""))
+    quote = dict(bid=decider_v2._int(f.get("bid")), ask=decider_v2._int(f.get("ask")))
+    flow = packet.get("flow_lines")
+    state = packet.get("state")
+    return dict(
+        earlier_read=dict(line_handed=before is not None, time_a_whole_number=type(t) is int,
+                          time_not_after_the_signals_tick=type(t) is int and t <= tick_ns,
+                          time_is_its_own=type(t) is int and t != tick_ns,
+                          own_time_in_text=decider_v2._fields(before["text"]).get("read_at_ns") if before else None),
+        book_fallback={side: dict(fell_back=f"state:book:{side}:1" not in by_id and isinstance(state, dict)
+                                  and isinstance(state.get("book"), dict) and bool(state["book"].get(side)),
+                                  line_handed=f"state:book:{side}:1" in by_id,
+                                  line_price_equals_signal_quote=(decider_v2._int(decider_v2._fields(by_id[f"state:book:{side}:1"]["text"]).get("price"))
+                                                                  == quote[side]) if f"state:book:{side}:1" in by_id else None)
+                       for side in ("bid", "ask")},
+        width_as_text=dict(widths_handed_as_line_text=sum(1 for i in ("state:exhaustion", "state:dipole") if i in by_id),
+                           widths_handed_as_anything_else=int(isinstance(flow, dict)) + int(isinstance(state, dict))),
+    )
+
+
+def check_packet(packet, sig_row, tick_ns, timer):
+    """Nothing known afterwards: every line's time is not after the signal's tick (a timer's: the signal's own moment); every
+    journal line's sequence is below the signal's; every state line carries the row's own time. Returns the problems."""
+    problems = []
+    moment = sig_row["received"]
+    for l in packet["lines"]:
+        t = l.get("known_at_ns")
+        if type(t) is not int or t > moment:
+            problems.append(f"{l['source']}: known at {t}, after the signal's moment {moment}")
+        if l.get("row_kind") == "state" and t != tick_ns:
+            problems.append(f"{l['source']}: not the row's own time {tick_ns}")
+        if l.get("section") != "signal" and l.get("sequence") is not None and l["sequence"] >= sig_row["sequence"]:
+            problems.append(f"{l['source']}: not before the signal's sequence")
+    return problems
+
+
+_KINDS: dict = {}
+
+
+def columns_in_packet_kind(layer, columns):
+    """Every column named by this build is one the known-at table hands (kind in IN_PACKET): proved with the table."""
+    for c in columns:
+        _KINDS.setdefault((layer, c), ka.resolve(layer, [c])[c]["kind"])
+        if _KINDS[(layer, c)] not in ka.IN_PACKET:
+            raise AlignmentError(f"{layer}.{c} is kept {_KINDS[(layer, c)]}: it is never handed")
+    return {c: _KINDS[(layer, c)] for c in columns}
+
+
+class Decider:
+    """The platform's `decider`: `.ask(question)` -> the answer. The second decider's program, as it stands."""
+
+    def __init__(self, driver):
+        self.d = driver
+
+    def ask(self, question):
+        d = self.d
+        started = time.perf_counter_ns()
+        sequence = question["sequence"]
+        sig = next(r for r in reversed(d.rows) if r["kind"] == "signal" and r["sequence"] == sequence)
+        timer = question["tape_received_ns"] != d.tick.received_ns
+        tick, before = (d.prev_tick, d.prev_before) if timer else (d.tick, d.prev_tick)
+        fed = d.prev_row if timer else d.cur_row
+        marked = "timer signal: the last row before it" if timer else None
+        guard = [] if tick is not None and all(tick.row[c] == fed[c] for c in rf.BOOK_COLUMNS) else ["the tick's row is not the row the feed made the message from"]
+        if tick is None:
+            answer, packet, problems, counts, size = dict(action="none", reason="no row before this timer signal"), None, ["no row"], None, 0
+        else:
+            columns_in_packet_kind("rows", ROWS_USED)
+            columns_in_packet_kind(RESEARCH, ("exhaustion_20s", "dipole_60s"))
+            packet = build_packet(sig, d.rows, sig["run"], tick, before, marked)
+            problems = guard + check_packet(packet, sig, tick.received_ns, timer)
+            counts = three_counts(packet, tick.received_ns)
+            size = len(json.dumps(packet, default=str, separators=(",", ":")).encode())
+            if problems:
+                answer = dict(action="none", reason="the guard refused the question: " + "; ".join(problems[:3]))
+            else:
+                program = decider_v2.decide(packet)
+                answer = dict(action=program["action"], why=program["why"], asked_at_sequence=sequence, by=BY,
+                              packet=dict(sha256=hashlib.sha256(json.dumps(packet, sort_keys=True, default=str, separators=(",", ":")).encode()).hexdigest(),
+                                          tokens=0))     # the platform wants {sha256, tokens}; no model reads this packet: tokens 0
+        ns = time.perf_counter_ns() - started
+        d.decider_ns += ns
+        d.signals.append(dict(
+            sequence=sequence, rule=question["rule"], side=question["side"], trade_id=question["trade_id"],
+            tape_received_ns=question["tape_received_ns"], timer_signal=timer, row_named=None if tick is None else tick.position,
+            row_fingerprint=None if tick is None else fingerprint(tick.row), guard_problems=problems,
+            answer=answer.get("action"), why=answer.get("why", answer.get("reason")),
+            rests_on=None if packet is None or problems else program["rests_on"],
+            counts=counts, question_bytes=size, lines=None if packet is None else
+            [dict(source=l["source"], known_at_ns=l["known_at_ns"], row_kind=l.get("row_kind")) for l in packet["lines"]],
+            decider_ns=ns))
+        return answer
+
+
+class Driver:
+    """The tick-by-tick side of the run: the walk (known-at handing), the venue's position, the journal rows since the tick
+    before, the second decider, one record line per tick."""
+
+    def __init__(self, rows_folder, trade_day, from_ns, to_ns, feed, source, scratch=None):
+        self.walk = fr.Walk(rows_folder, trade_day, from_ns, to_ns, warm_ns=None, scratch=scratch)
+        self.ticks_iter = iter(self.walk)
+        self.feed, self.source, self.from_ns = feed, source, from_ns
+        self.decider = Decider(self)
+        self.rows, self.signals, self.differences = [], [], []
+        self.tick = self.prev_tick = self.prev_before = None
+        self.cur_row = self.prev_row = None
+        self.fresh = False
+        self.decider_ns = self.walk_ns = 0
+        self.session = None
+        self.covered = 0
+        self.seat_rows = self.gate_ticks = 0
+        self.line_compared = self.line_differences = 0
+        self.timings = dict(max_wall_ns=0, total_wall_ns=0, not_kept_up=0)
+        source.on_message = self.on_message
+
+    # --- the feed side
+    def on_message(self, message):
+        started = time.perf_counter_ns()
+        row = self.feed.last_row
+        self.prev_row, self.cur_row = self.cur_row, row
+        for column, made in (("best_bid", message["best_bid"]), ("best_ask", message["best_ask"])):
+            if row[column] != made:
+                self.differences.append(dict(position=row[rf.POSITION], column=column, stored=row[column], platform=made))
+        self.prev_before = self.prev_tick if self.tick is None else self.prev_before
+        if message["in_session"]:
+            tick = next(self.ticks_iter, None)
+            if tick is None or tick.position != row[rf.POSITION]:
+                raise AlignmentError(f"the platform marked place {row[rf.POSITION]} in session; the rows gate's next place is "
+                                     f"{None if tick is None else tick.position}")
+            self.prev_before, self.prev_tick = self.prev_tick, self.tick
+            self.tick = tick
+        else:
+            self.prev_before, self.prev_tick = self.prev_tick, self.tick
+            self.tick = None
+        self.fresh = True
+        self.walk_ns += time.perf_counter_ns() - started
+
+    # --- the session side
+    def attach(self, session):
+        self.session = session
+        self.files = {n: (session.folder / f"{n}.jsonl").open("x", encoding="utf8", newline="\n") for n in ("ticks", "signals")}
+        self.pending = None
+        for name in ("market",):
+            setattr(session.execution, name, self._timed(getattr(session.execution, name), "venue_ns"))
+        session.engine.tick = self._timed(session.engine.tick, "rules_ns")
+
+    def _timed(self, fn, key):
+        def timed(*a, **k):
+            t = time.perf_counter_ns()
+            try:
+                return fn(*a, **k)
+            finally:
+                setattr(self, key, getattr(self, key, 0) + time.perf_counter_ns() - t)
+        return timed
+
+    def on_event(self, event):
+        self.rows.append(event)
+
+    def position_now(self):
+        return [dict(rule=rule, trade=str(key), quantity=qty) for rule, venue in self.session.execution.venues.items()
+                for key, qty in venue.inventory.items() if qty]
+
+    def answer_of(self, new_rows, tick):
+        """The answer read from the journal rows written since the tick before."""
+        items = []
+        for r in new_rows:
+            if r["kind"] == "signal" and r.get("action") == "open":
+                items.append(dict(kind="open", rule=r["rule"], trade_id=r.get("trade_id"), sequence=r["sequence"],
+                                  timer_signal=r.get("received") != tick.received_ns))
+            elif r["kind"] == "paper order" and r.get("action") != "open":
+                items.append(dict(kind="close", rule=r["rule"], trade_id=r.get("trade_id"), sequence=r["sequence"],
+                                  by="an order that closes the trade (the give-back exit when the plan has one)"))
+            elif r["kind"] == "signal" and r.get("action") in ("close", "exit"):
+                items.append(dict(kind="close", rule=r["rule"], trade_id=r.get("trade_id"), sequence=r["sequence"],
+                                  by="the rule's own close signal (it places no order under the give-back plan)"))
+        if not items:
+            held = self.position_now()
+            if held:
+                items.append(dict(kind="stay", rules=sorted({h["rule"] for h in held})))
+        return items
+
+    def step(self, cursor):
+        """One step of the session, timed whole, and its record line."""
+        pace = self.source.pace
+        waited = pace.waited_ns if pace else 0
+        self.venue_ns = self.rules_ns = self.decider_ns = self.walk_ns = 0
+        self.fresh = False
+        mark = len(self.rows)
+        started = time.perf_counter_ns()
+        result = self.session.step(cursor)
+        if not self.fresh:
+            return result
+        tick = self.tick
+        if tick is None:
+            self.seat_rows += 1
+            return result
+        new = self.rows[mark:]
+        answer = self.answer_of(new, tick)
+        t = self.session.engine.last
+        stored = (tick.per_tick.get(RESEARCH) or [{}])[0]
+        for name, column in fr.LINES:
+            if t is not None and column in stored:
+                self.line_compared += 1
+                if fr.differs(stored[column], t[name]):
+                    self.line_differences += 1
+                    self.differences.append(dict(position=tick.position, column=column, stored=stored[column], platform=t[name]))
+        self.gate_ticks += 1
+        record = dict(
+            n=self.gate_ticks, position=tick.position, received=tick.received_ns, exchange=tick.exchange_ns,
+            in_stretch=tick.in_stretch, warm_up=not tick.in_stretch,
+            handed=dict(row_columns=len(tick.row),
+                        per_tick={layer: dict(rows=len(rows), columns=len(rows[0])) for layer, rows in tick.per_tick.items()},
+                        fact_rows={layer: sum(1 for l, _ in tick.facts if l == layer) for layer in {l for l, _ in tick.facts}},
+                        carried_in=tick.carried_in, question_bytes=fr.question_bytes(tick)),
+            said="+".join(dict.fromkeys(i["kind"] for i in answer)) or "nothing", answer=answer,
+            journal_rows=[dict(sequence=r["sequence"], kind=r["kind"], rule=r.get("rule"), action=r.get("action")) for r in new],
+            position_now=self.position_now(), best_bid=tick.row["best_bid"], best_ask=tick.row["best_ask"],
+            book_ns=self.feed.last_apply_ns, rows_ns=self.walk_ns, venue_ns=self.venue_ns, rules_ns=self.rules_ns,
+            decider_ns=self.decider_ns, wall_ns=None, gap_ns=None, kept_up=None)
+        json.dumps(record, default=str)
+        record["wall_ns"] = time.perf_counter_ns() - started - ((pace.waited_ns - waited) if pace else 0)
+        self._flush(record)
+        self.covered = len(self.rows)
+        return result
+
+    def _flush(self, record):
+        if self.pending is not None:
+            self.pending["gap_ns"] = record["received"] - self.pending["received"]
+            self.pending["kept_up"] = "yes" if self.pending["wall_ns"] < self.pending["gap_ns"] else "no"
+            self._write(self.pending)
+        self.pending = record
+
+    def _write(self, record):
+        self.files["ticks"].write(json.dumps(record, default=str) + "\n")
+        w = record["wall_ns"]
+        self.timings["total_wall_ns"] += w
+        self.timings["max_wall_ns"] = max(self.timings["max_wall_ns"], w)
+        self.timings["not_kept_up"] += record["kept_up"] == "no"
+
+    def finish(self):
+        if self.pending is not None:
+            self.pending["kept_up"] = "no next tick"
+            self._write(self.pending)
+        for s in self.signals:
+            self.files["signals"].write(json.dumps(s, default=str) + "\n")
+        for f in self.files.values():
+            f.close()
+        if next(self.ticks_iter, None) is not None:
+            raise AlignmentError("the rows gate holds ticks the platform was never fed")
+        self.walk.close()
+        return dict(
+            ticks=self.gate_ticks, seat_rows_not_handed_to_rules_or_deciders=self.seat_rows,
+            journal_rows_written_at_the_stop_after_the_last_tick=len(self.rows) - self.covered, questions=len(self.signals),
+            timer_signals=sum(1 for s in self.signals if s["timer_signal"]),
+            answers={a: sum(1 for s in self.signals if s["answer"] == a) for a in ("take", "skip", "none")},
+            row_for_row_differences=len(self.differences), row_for_row_difference_places_first_ten=[d["position"] for d in self.differences[:10]],
+            lines_compared=self.line_compared, lines_differ=self.line_differences,
+            tick_timing_ns=self.timings, question_bytes_each_in_signals_jsonl=True,
+            largest_question_bytes=max((s["question_bytes"] for s in self.signals), default=0),
+            not_handed=self.walk.not_handed, kept_back=self.walk.kept_back, handed=self.walk.handed)
