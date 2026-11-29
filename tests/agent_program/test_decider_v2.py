@@ -151,10 +151,15 @@ def test_divergence_has_no_threshold_the_smallest_nonzero_value_counts_and_zero_
 
 def test_divergence_is_read_only_for_the_20_second_line_and_only_for_the_with_the_move_rules(world):
     assert decide(case(world, "CL03", "buy", now=-0.5, width=60))["action"] == "take"       # not the 20-second line
-    for rule, side in (("CL10", "buy"), ("CL04", "buy"), ("CL05", "sell"), ("CL17", "buy")):   # not in WITH_THE_MOVE
+    for rule, side in (("CL04", "buy"), ("CL05", "sell"), ("CL17", "buy")):   # not in WITH_THE_MOVE
         pk = case(world, rule, side, now=-0.5 if side == "buy" else 0.5)
         assert not decide(pk)["why"].startswith("[divergence-at-tick]")
-    assert "CL10" not in decider_v2.WITH_THE_MOVE
+    # CL10's own SIDE line reads "BUY for a run up. SELL for a run down. (With the price.)" (platform rules/CL10.json at 28d4dbb): its
+    # trade is with the move, so conditions 4, 5 and 6 read it; condition 7 does not (its trigger is the dipole on the other side).
+    assert "CL10" in decider_v2.WITH_THE_MOVE
+    for kw, start in ((dict(now=-0.5), "[divergence-at-tick]"), (dict(now=0.2, before=0.6), "[leader-weakening]"),
+                      (dict(bid_size=5, ask_size=7), "[book-against]")):
+        assert decide(case(world, "CL10", "buy", **kw))["why"].startswith(start)
 
 
 def test_the_leader_weakening_is_a_move_toward_balance_on_the_trades_own_side_not_a_crossing(world):

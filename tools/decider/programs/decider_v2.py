@@ -29,10 +29,13 @@ SKIP_WHY_CANNOT_READ = "the packet does not hold what is needed to read at the s
 
 # Rules whose SIDE text puts the trade WITH the move the quote just made (so the price drift's sign is the trade's own).
 # v1's list (CL01 "BUY for the best offer up", CL03 the same, CL06 "BUY when both stepped up", CL13 "BUY when a buyer
-# paid up", CL15 "the ORIGINAL direction", CL16 "with the step") WITHOUT CL10: CL10's own trigger is "the dipole line
-# stands on the OTHER side" of the run, so a skip on the line against the trade would skip nearly all of it, which is
-# what the first decider's challenge raised. CL05, CL07, CL08 read the lines themselves and are left out as in v1.
-WITH_THE_MOVE = ("CL01", "CL03", "CL06", "CL13", "CL15", "CL16")
+# paid up", CL15 "the ORIGINAL direction", CL16 "with the step") and CL10, whose own SIDE line reads "BUY for a run up. SELL
+# for a run down. (With the price.)" (platform rules/CL10.json at 28d4dbb). CL05, CL07, CL08 read the lines themselves
+# and are left out as in v1.
+WITH_THE_MOVE = ("CL01", "CL03", "CL06", "CL13", "CL15", "CL16", "CL10")
+# CONDITION 7 does not read CL10: its own trigger is "the dipole line stands on the OTHER side" of the run, so a skip on the
+# 60-second line against the trade would skip nearly all of it, which is what the first decider's challenge raised.
+NOT_READ_ON_THE_DIPOLE = ("CL10",)
 
 DIPOLE_WIDTH_S = "60"              # the identity of the dipole line (Markets CLAUDE.md: the DIPOLE line is the last 60 seconds)
 EXHAUSTION_WIDTH_S = "20"          # the identity of the line (Markets CLAUDE.md: the EXHAUSTION line is the last 20 seconds)
@@ -215,11 +218,11 @@ def _decide(packet):
     # CX02, whose entries need the dipole line on the trade's own side ("Both stay positive", "Both stay negative").
     # A buy with the 60-second line below zero, a sell with it above zero. INFERENCES: that the sentence about a run's
     # first step carries to the entry of these six rules, and that the line at the tick is the dipole line those texts
-    # name. CL10, which enters by design while the dipole is on the other side, is not in the list.
+    # name. CL10, which enters by design while the dipole is on the other side, is in WITH_THE_MOVE but not read here.
     dip, dip_id, dip_field = _dipole_now(packet, by_id)
     if dip_id:
         read.append(dip_id)
-    if eligible and dip is not None and dip * sgn < 0:
+    if eligible and rule not in NOT_READ_ON_THE_DIPOLE and dip is not None and dip * sgn < 0:
         return _skip(f"[dipole-against] {rule} goes {side} with the move while the 60-second dipole line at this tick "
                      f"({dip}) stands on the other side{_via(dip_field)}.", [sig_id, dip_id])
 
