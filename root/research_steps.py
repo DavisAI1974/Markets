@@ -177,7 +177,8 @@ class Layer:
         self.matched = []            # [(path, local row index array)]
         self.tick_of = []            # tick index of each matched row, in matched order
         self.checked = 0
-        self.unplaced = 0
+        self.unplaced = 0            # a fact row not known by the last tick
+        self.left_out = 0            # a per-tick row at a place the rows gate leaves out
         self.empty_time = 0
         if self.entry is not None:
             self._match(wanted_ticks, tpos, trec)
@@ -211,7 +212,10 @@ class Layer:
                 tick = np.where(empty, len(tpos), tick)
                 # a read with no place on the tape (trades leaving the span at a moment with no tick) is placed by its time
                 # alone: its place counts as before every tick's (the feeder's `-1 if p is None`, feed_rows.py:210)
-            self.unplaced += int(np.sum(tick >= len(tpos)))
+            if e['kind'] == 'tick':
+                self.left_out += int(np.sum(tick >= len(tpos)))
+            else:
+                self.unplaced += int(np.sum(tick >= len(tpos)))
             hit = np.nonzero(wanted[np.minimum(tick, len(tpos))] & (tick < len(tpos)))[0]
             if len(hit):
                 ti = tick[hit]
@@ -369,7 +373,9 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
             types[key], listed[key] = L.types[col], L.listed
         leakage['values'] += L.checked
         laid[name] = dict(kind=entry['kind'], time=entry['time'], position=entry['pos'], strict=entry['strict'], rows_in_layer=rows_in,
-                          rows_laid_at_a_step=L.checked, rows_with_no_time=L.empty_time, rows_not_known_by_the_last_tick=L.unplaced,
+                          rows_laid_at_a_step=L.checked, rows_with_no_time=L.empty_time,
+                          **({'rows_at_a_place_the_gate_leaves_out': L.left_out} if entry['kind'] == 'tick'
+                             else {'rows_not_known_by_the_last_tick': L.unplaced}),
                           one_value_or_a_list='a list' if L.listed else 'one value', in_play_columns=len(L.in_play),
                           afterwards_columns=len(L.after), files=len(paths))
         if L.after:

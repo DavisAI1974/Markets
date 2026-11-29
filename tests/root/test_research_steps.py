@@ -62,6 +62,17 @@ def ran(folder, tmp_path_factory):
     return dict(out=out, receipt=receipt, table=pq.read_table(out / "research-steps-20231002.parquet"))
 
 
+def _linked(folder, dest, replaced: dict):
+    """A copy of the stored-files folder in which every file is a link to the record's own file, except those named in `replaced`
+    ({relative path: new file}) -- a real record with exactly the named thing changed."""
+    for path in sorted(p for p in Path(folder).rglob("*") if p.is_file()):
+        rel = path.relative_to(folder).as_posix()
+        out = Path(dest) / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.symlink_to(path if rel not in replaced else replaced[rel])
+    return Path(dest)
+
+
 def _stored(folder, rel, key="position_on_tape", columns=None):
     import pyarrow.parquet as pq
     t = pq.read_table(folder / rel, columns=columns)
@@ -274,16 +285,14 @@ def test_a_move_with_no_closing_line_has_none_for_steps_left_never_0(folder, tmp
     changes. The count of step lines stays the stored 45,340."""
     import pyarrow as pa
     import pyarrow.parquet as pq
-    work = Path(tmp_path_factory.getbasetemp()) / "rows-changed"
-    shutil.copytree(folder, work, symlinks=True, dirs_exist_ok=True)
-    path = work / "calc-move_steps-facts-20231002-part000.parquet"
-    t = pq.read_table(path)
+    path = Path(tmp_path_factory.getbasetemp()) / "facts-without-closing-lines.parquet"
+    t = pq.read_table(folder / "calc-move_steps-facts-20231002-part000.parquet")
     rows = t.to_pylist()
     first = [r for r in rows if r["fact"] == "step"][:3]
     drop = {(r["move"], r["direction"], r["move_start_position"]) for r in first}
     keep = [i for i, r in enumerate(rows) if not (r["fact"] == "ended" and (r["move"], r["direction"], r["move_start_position"]) in drop)]
-    path.unlink()
     pq.write_table(t.take(pa.array(keep)), path)
+    work = _linked(folder, Path(tmp_path_factory.getbasetemp()) / "rows-changed", {"calc-move_steps-facts-20231002-part000.parquet": path})
     out = Path(tmp_path_factory.getbasetemp()) / "out-changed"
     rs.run(DAY, work, out, first=20)
     got = pq.read_table(out / "research-steps-20231002.parquet")
@@ -296,3 +305,120 @@ def test_a_move_with_no_closing_line_has_none_for_steps_left_never_0(folder, tmp
         else:
             assert l is not None and w in ("WITH", "AGAINST")
     assert any(k in drop for k in key)
+
+
+# ------------------------------------------------------------------------------------------------ the reviewer 433 pass
+def _elements(values):
+    """How many stored values a column holds, a list counted row by row, a null (or an empty list) counted as one null."""
+    return sum(max(1, len(v)) if isinstance(v, list) else 1 for v in values)
+
+
+def test_R4_a_per_tick_row_at_a_place_the_gate_leaves_out_is_named_as_that(ran):
+    laid = ran["receipt"]["layers_laid"]
+    assert laid["calc-research_columns"]["rows_at_a_place_the_gate_leaves_out"] > 0
+    assert "rows_not_known_by_the_last_tick" not in laid["calc-research_columns"]
+    assert "rows_not_known_by_the_last_tick" in laid["calc-move_steps-facts"]
+    assert "rows_at_a_place_the_gate_leaves_out" not in laid["calc-move_steps-facts"]
+
+
+def test_R5_every_column_is_counted_by_its_stored_value_as_it_stands(ran):
+    t, tables = ran["table"], ran["receipt"]["counts"]["tables"]
+    assert not [k for k in tables if k.startswith("calc-research_columns.exhaustion") or k.endswith(".dipole_60s")]   # a scale
+    assert set(w["word"] for w in tables["step_line.move"]["by_move_direction_word_and_steps_left"]) == \
+        {"trade leg", "run of the best bid", "run of the best ask"}
+    assert any(w["word"] is None for w in tables["step_line.run_side"]["by_step_number_word_and_steps_left"])   # a null, as a null
+    for name, table in tables.items():
+        words = [w["word"] for k in ("by_move_direction_word_and_steps_left", "by_step_number_word_and_steps_left")
+                 for w in table[k]]
+        assert "empty" not in words and not any("the line" in str(w) for w in words), name
+        for key in ("by_move_direction_word_and_steps_left", "by_step_number_word_and_steps_left"):
+            assert all(isinstance(w["steps_left"], int) for w in table[key]), name
+        want = _elements(t.column(name).to_pylist())
+        got = sum(x["step_lines"] for x in table["by_step_number_word_and_steps_left"]) + \
+            sum(x["step_lines"] for x in table["still_going_by_step_number_and_word"])
+        assert got == want, name
+        assert got == sum(x["step_lines"] for x in table["by_move_direction_word_and_steps_left"]) + \
+            sum(x["step_lines"] for x in table["still_going_by_move_direction_and_word"]), name
+    assert tables["step_line.move"]["still_going_by_step_number_and_word"] == []     # none of the first 200 is still going
+    nxt = set(t.column("after.next").to_pylist())
+    assert nxt <= {"WITH", "AGAINST", "none"}
+
+
+def test_R5_the_moves_still_going_are_counted_on_their_own_with_no_steps_left_figure(folder, tmp_path_factory):
+    """change: the same stored table as the no-closing-line case (the closing lines of the first three step lines' moves removed)."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    path = Path(tmp_path_factory.getbasetemp()) / "facts-still-going.parquet"
+    t = pq.read_table(folder / "calc-move_steps-facts-20231002-part000.parquet")
+    rows = t.to_pylist()
+    first = [r for r in rows if r["fact"] == "step"][:3]
+    drop = {(r["move"], r["direction"], r["move_start_position"]) for r in first}
+    keep = [i for i, r in enumerate(rows) if not (r["fact"] == "ended" and (r["move"], r["direction"], r["move_start_position"]) in drop)]
+    pq.write_table(t.take(pa.array(keep)), path)
+    work = _linked(folder, Path(tmp_path_factory.getbasetemp()) / "rows-going", {"calc-move_steps-facts-20231002-part000.parquet": path})
+    receipt = rs.run(DAY, work, Path(tmp_path_factory.getbasetemp()) / "out-going", first=20)
+    table = receipt["counts"]["tables"]["step_line.move"]
+    going = sum(x["step_lines"] for x in table["still_going_by_step_number_and_word"])
+    assert going >= 3 and going == sum(x["step_lines"] for x in table["still_going_by_move_direction_and_word"])
+    assert all(isinstance(x["steps_left"], int) for x in table["by_step_number_word_and_steps_left"])
+    assert "steps_left" not in table["still_going_by_step_number_and_word"][0]
+
+
+def test_R3_native_episodes_are_laid_where_the_known_at_table_places_them(ran, folder):
+    import gzip
+    import bisect
+    laid = ran["receipt"]["layers_laid"]
+    assert "native-episodes" in laid and "native-episodes" not in ran["receipt"]["layers_not_laid"]
+    assert laid["native-episodes"]["kind"] == "end" and laid["native-episodes"]["strict"] is True
+    stored = [json.loads(line) for line in gzip.open(folder / "native-episodes-20231002.jsonl.gz", "rt")]
+    assert laid["native-episodes"]["rows_in_layer"] == len(stored) == 1482
+    ticks_pos, ticks_rec = rs.the_ticks(folder, DAY)
+    # the real first episode: placed strictly after its emission, at the first tick received after it
+    emitted = sorted(e["emitted_at_recv_ns"] for e in stored)
+    at = int(np.searchsorted(ticks_rec, emitted[0], "right"))
+    L = rs.Layer("native-episodes", sorted(folder.glob("native-episodes-*.jsonl.gz")), np.array([at]), ticks_pos, ticks_rec)
+    got = dict(L.values(["emitted_at_recv_ns", "candidate_id"]))
+    want = [e for e in stored if ticks_rec[at - 1] <= e["emitted_at_recv_ns"] < ticks_rec[at]]
+    assert want and got["emitted_at_recv_ns"] == [e["emitted_at_recv_ns"] for e in want]
+    assert got["candidate_id"] == [e["candidate_id"] for e in want]
+    assert all(x < ticks_rec[at] for x in got["emitted_at_recv_ns"])
+
+
+def test_R2_the_leakage_count_includes_the_step_line_and_the_row_and_every_layer(ran):
+    leak = ran["receipt"]["leakage"]
+    by = leak["by_group"]
+    assert by["step_line"] == FIRST and by["rows"] == FIRST and by["layers"]
+    assert leak["values_checked"] == by["step_line"] + by["rows"] + sum(by["layers"].values())
+    assert all(n > 0 for n in by["layers"].values())
+
+
+def test_R2_a_step_line_whose_own_place_is_later_than_its_row_stops_the_run(folder, tmp_path_factory):
+    """change: the stored step table with the known_received_time_ns of its first step line made 1 ns LATER than its row's."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    t = pq.read_table(folder / "calc-move_steps-facts-20231002-part000.parquet")
+    col = t.column("known_received_time_ns").to_pylist()
+    col[0] += 1
+    path = Path(tmp_path_factory.getbasetemp()) / "facts-later.parquet"
+    pq.write_table(t.set_column(t.schema.get_field_index("known_received_time_ns"), "known_received_time_ns", pa.array(col)), path)
+    work = _linked(folder, Path(tmp_path_factory.getbasetemp()) / "rows-later", {"calc-move_steps-facts-20231002-part000.parquet": path})
+    out = Path(tmp_path_factory.getbasetemp()) / "out-later"
+    with pytest.raises(checks.CheckFailed, match="LEAKAGE: step_line"):
+        rs.run(DAY, work, out, first=20)
+    assert not out.exists() or list(out.glob("*")) == []
+
+
+def test_R2_a_row_received_later_than_its_step_line_stops_the_run(folder, tmp_path_factory):
+    """change: the stored step table with the known_received_time_ns of its first step line made 1 ns EARLIER than its row's."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    t = pq.read_table(folder / "calc-move_steps-facts-20231002-part000.parquet")
+    col = t.column("known_received_time_ns").to_pylist()
+    col[0] -= 1
+    path = Path(tmp_path_factory.getbasetemp()) / "facts-earlier.parquet"
+    pq.write_table(t.set_column(t.schema.get_field_index("known_received_time_ns"), "known_received_time_ns", pa.array(col)), path)
+    work = _linked(folder, Path(tmp_path_factory.getbasetemp()) / "rows-earlier", {"calc-move_steps-facts-20231002-part000.parquet": path})
+    out = Path(tmp_path_factory.getbasetemp()) / "out-earlier"
+    with pytest.raises(checks.CheckFailed, match="LEAKAGE: rows"):
+        rs.run(DAY, work, out, first=20)
+    assert not out.exists() or list(out.glob("*")) == []
