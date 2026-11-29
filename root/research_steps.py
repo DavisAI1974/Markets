@@ -59,12 +59,34 @@ def _pq():
     return pq
 
 
+_JSONL: dict = {}
+
+
+def _table(path, columns=None):
+    """A stored file as an arrow table, as it stands: a parquet file, or a gzipped lines file (one JSON object a line, the keys
+    of the lines in the order first met; a key a line does not carry is empty on it)."""
+    import pyarrow as pa
+    path = Path(path)
+    if path.name.endswith('.jsonl.gz'):
+        if path not in _JSONL:
+            import gzip
+            rows = [json.loads(line) for line in gzip.open(path, 'rt') if line.strip()]
+            names = list(dict.fromkeys(k for r in rows for k in r))
+            _JSONL[path] = pa.table({k: [r.get(k) for r in rows] for k in names})
+        return _JSONL[path].select(columns) if columns else _JSONL[path]
+    return _pq().read_table(path, columns=columns)
+
+
 def _schema(path):
-    return _pq().ParquetFile(path).schema_arrow
+    return _table(path).schema if Path(path).name.endswith('.jsonl.gz') else _pq().ParquetFile(path).schema_arrow
+
+
+def _num_rows(path) -> int:
+    return _table(path).num_rows if Path(path).name.endswith('.jsonl.gz') else _pq().ParquetFile(path).metadata.num_rows
 
 
 def _column(path, name):
-    return _pq().read_table(path, columns=[name]).column(0)
+    return _table(path, [name]).column(0)
 
 
 def _ints(chunked):
@@ -244,7 +266,7 @@ class Layer:
             part = columns[i:i + step]
             out = {c: [] for c in part}
             for path, hit in self.matched:
-                t = pq.read_table(path, columns=part).take(pa.array(hit))
+                t = _table(path, part).take(pa.array(hit))
                 for c in part:
                     out[c] += t.column(c).to_pylist()
             for c in part:
@@ -343,8 +365,8 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
     for name, (kind, paths) in sorted(files.items()):
         if name == 'rows':
             continue
-        if kind != 'parquet':
-            not_laid[name] = f'not a parquet row file ({kind}, {len(paths)} files)'
+        if kind not in ('parquet', 'jsonl'):
+            not_laid[name] = f'not a row file ({kind}, {len(paths)} files)'
             continue
         try:
             ka.split(name, _schema(paths[0]).names)
@@ -352,7 +374,7 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
         except ka.KnownAtError as e:
             not_laid[name] = f'the known-at table does not place it: {e}'
             continue
-        rows_in = sum(_pq().ParquetFile(p).metadata.num_rows for p in paths)
+        rows_in = sum(_num_rows(p) for p in paths)
         L = Layer(name, paths, wanted_ticks, tpos, trec)
         if L.out:
             out_cols[name] = L.out
