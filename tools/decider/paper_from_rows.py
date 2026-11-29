@@ -24,6 +24,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
 import resource
 import sys
 import time
@@ -117,7 +118,64 @@ def run_session(session, to_ns, step=None):
     return session
 
 
-def main(argv=None) -> int:
+class PagePosts:
+    """The page side of last time's runner (paper_platform/run.py `feed_page`, `sample_print`, `send_prints`): the journal's rows
+    to the page's /ingest by the platform's own `Publication.deliver_pending`, and the market's traded price to /prints in the
+    same form, `{run, samples: [[cursor, ts_recv, price], ...]}`, a print being a trade (`action` T) the platform marks in
+    session, at its own price and nanosecond receive time (never a mid, never an average). Posted by a thread as the tape goes
+    by, as last time's was. Made ONLY when the run is given --publish-url."""
+
+    def __init__(self, pub, session):
+        from collections import deque
+        import threading
+        self.pub, self.session = pub, session
+        self.pending = deque()
+        with (session.folder / "events.jsonl").open(encoding="utf8") as f:
+            self.pending.extend(json.loads(row) for row in f)
+        self.prints, self.sent, self.done = [], 0, threading.Event()
+        self.thread = threading.Thread(target=self.feed, daemon=True, name="phone-page")
+        self.failures = 0
+
+    def on_event(self, event):
+        self.pending.append(event)
+
+    def sample(self, message):
+        raw = message["raw"]
+        if message.get("in_session") and raw["action"] == "T":
+            self.prints.append((message["cursor"], raw["ts_recv"], raw["price"]))
+
+    def send_prints(self):
+        if self.pub.page_lost_rows:
+            self.pub.page_lost_rows = False
+            self.sent = 0
+        while self.sent < len(self.prints):
+            batch = [list(row) for row in self.prints[self.sent:self.sent + 1000]]
+            response = self.pub.http.post(self.pub.url + "/prints", json=dict(run=self.session.run, samples=batch), timeout=8,
+                                          allow_redirects=False)
+            if response.status_code != 200:
+                raise RuntimeError("the page did not take the traded prices")
+            self.sent += len(batch)
+
+    def feed(self):
+        while not self.done.is_set():
+            try:
+                self.pub.deliver_pending(self.pending)
+                self.send_prints()
+            except Exception as error:
+                self.failures += 1
+                print("phone page post failed, trying again: " + type(error).__name__, flush=True)
+                self.done.wait(2)
+            else:
+                self.done.wait(0.05)
+
+    def close(self):
+        self.done.set()
+        self.thread.join()
+        self.pub.deliver_pending(self.pending, final=True)
+        self.send_prints()
+
+
+def main(argv=None, _page=None) -> int:
     import argparse
     a = argparse.ArgumentParser(prog=f"python3 -m {PROGRAM}", description=__doc__.split("\n\n")[0])
     a.add_argument("--rows", required=True)
@@ -133,10 +191,10 @@ def main(argv=None) -> int:
     a.add_argument("--pace", choices=["tape"], help="off unless given: release each row at its own received time")
     a.add_argument("--publish-url", help="off unless given: publish the journal to the branch paper-runs/<run> of this push url")
     args = a.parse_args(argv)
-    return run(args, a)
+    return run(args, a, _page=_page)
 
 
-def run(args, parser, finish=None) -> int:
+def run(args, parser, finish=None, _page=None) -> int:
     day = dt.date.fromisoformat(args.trade_day)
     go = None
     if args.go:
@@ -157,19 +215,40 @@ def run(args, parser, finish=None) -> int:
     driver = rd.Driver(args.rows, day, args.from_ns, to_bound, feed, source)
     session = build_session(args, day, plan, plan_source, source, go, decider=driver.decider, on_event=driver.on_event)
     driver.attach(session)
-    writer = None
+    writer = page = None
     if args.publish_url:
-        from paper_platform.journal_publication import GitJournal
         from paper_platform.run import Publication
-        pub = Publication(session, None, args.publish_url)
-        writer = GitJournal(session, pub)
-        session.on_event = writer.on_event
-        writer.start()
+        page_url = (_page or {}).get("url", os.environ.get("PAPER_RELAY_URL", "").rstrip("/"))
+        pub = Publication(session, page_url, args.publish_url)
+        if _page and "http" in _page:         # a check's in-process stand-in of the page (no network)
+            pub.http = _page["http"]
+        if (_page or {}).get("git", True):
+            from paper_platform.journal_publication import GitJournal
+            writer = GitJournal(session, pub)
+        if page_url:
+            page = PagePosts(pub, session)
+        mark = driver.on_event
+
+        def record_event(event):
+            mark(event)
+            if page is not None:
+                page.on_event(event)
+            if writer is not None:
+                writer.on_event(event)
+        session.on_event = record_event
+        if page is not None:
+            was = source.on_message
+            source.on_message = lambda m: (was(m), page.sample(m))[0]
+            page.thread.start()
+        if writer is not None:
+            writer.start()
     try:
         run_session(session, to_bound, step=driver.step)
         while session.state == "active" and (expiry := session.engine.next_expiry_ns) is not None and expiry < to_bound:
             session.advance_clock(expiry)
     finally:
+        if page is not None:
+            page.close()
         if writer is not None:
             writer.finish()
     rows = [json.loads(l) for l in (session.folder / "events.jsonl").read_text().splitlines()]
@@ -182,7 +261,7 @@ def run(args, parser, finish=None) -> int:
         databento_instrument_id=feed.instrument_id, go=None if go is None else dict(go_id=go["go_id"], sha256=go["sha256"]),
         count_proved_before_the_first_tick=counted, rows_fed_from_place_0=feed.rows_fed, rows_in_stretch_run=source.rows_in_stretch_run,
         rules_saw_only_gate_places=feed.rules_saw_gate_places == gate, gate_places_before_the_end=len(gate),
-        stopped=session.state, journal_rows_by_kind=kinds, pace=args.pace, published=bool(args.publish_url),
+        stopped=session.state, journal_rows_by_kind=kinds, pace=args.pace, published=bool(args.publish_url), page_posts=None if page is None else dict(events_sent_from_pending=True, prints_sent=page.sent, failures=page.failures),
         wall_s=round((time.monotonic_ns() - began) / 1e9, 3), max_rss_kb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     header["deciders"] = driver.finish()
     header.update(after_stretch.finish(session, driver, header, args.rows, day, args.from_ns, to_bound))

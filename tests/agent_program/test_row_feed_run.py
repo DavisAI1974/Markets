@@ -407,3 +407,60 @@ def test_a_companion_row_between_the_question_and_the_answer_holds_the_lines_the
         q = next(x for x in rows if x["kind"] == "question" and x["signal_sequence"] == r["signal_sequence"])
         a = next(x for x in rows if x["kind"] == "answer" and x["asked_at_sequence"] == r["signal_sequence"])
         assert position[q["sequence"]] < position[r["sequence"]] < position[a["sequence"]]
+
+
+# ============================================================================== P8: the price line (the page's traded prices)
+class _StandIn:
+    """An in-process stand-in of the page: the platform's own relay app through its test client. Not a network."""
+
+    def __init__(self, platform, tmp, monkeypatch):
+        import secrets
+        sys.path.insert(0, str(platform))
+        self.view, self.ingest = secrets.token_urlsafe(), secrets.token_urlsafe()
+        monkeypatch.setenv("PAPER_VIEW_PASSWORD", self.view)
+        monkeypatch.setenv("PAPER_RELAY_TOKEN", self.ingest)
+        monkeypatch.setenv("PAPER_RELAY_DB", str(tmp / "relay.sqlite"))
+        from fastapi.testclient import TestClient
+        from paper_platform import relay
+        self.client, self.calls = TestClient(relay.relay()), []
+
+    def post(self, url, json=None, timeout=None, allow_redirects=None):
+        path = url.removeprefix("http://stand-in")
+        self.calls.append(path)
+        return self.client.post(path, json=json, headers={"Authorization": "Bearer " + self.ingest})
+
+
+def _main_with(page, folder, platform, data, *more):
+    from tools.decider import paper_from_rows as pr
+    return pr.main(["--rows", str(folder), "--platform", str(platform), "--data", str(data), "--trade-day", DAY.isoformat(),
+                    "--from-ns", str(FROM_NS), "--to-ns", str(TO_NS), "--expect-rows", "2271", "--first", str(FIRST), *more],
+                   _page=page)
+
+
+def test_with_a_publish_url_the_traded_prices_and_the_journal_reach_the_page_in_last_times_form(folder, platform, tmp_path, monkeypatch):
+    from tools.decider import row_feed as rf
+    stand = _StandIn(platform, tmp_path, monkeypatch)
+    data = _scratch_data(tmp_path / "data")
+    assert _main_with(dict(http=stand, url="http://stand-in", git=False), folder, platform, data,
+                      "--publish-url", "git@github.com:DavisAI1974/markets-data") == 0
+    run = next((data / "paper-trading").iterdir())
+    rows = [json.loads(l) for l in (run / "events.jsonl").read_text().splitlines()]
+    assert set(stand.calls) <= {"/ingest", "/ingest/batch", "/prints"} and "/prints" in stand.calls
+    auth = ("greg", stand.view)
+    chart = stand.client.get("/api/chart", params=dict(run=rows[0]["run"]), auth=auth).json()
+    # every trade of the tape inside the trade day, at its own price and its own receive time: from the stored rows, read again
+    import pyarrow.parquet as pq
+    table = pq.read_table(folder / f"rows-{DAY:%Y%m%d}-part000.parquet", columns=["position_on_tape", "received_time_ns", "action", "price"])
+    gate = set(rf.gate_places(folder, DAY, json.loads((run / "program-header.json").read_text())["run_to_ns"]))
+    expected = [[r["received_time_ns"] // 1_000_000, r["price"]] for r in table.to_pylist() if r["position_on_tape"] in gate and r["action"] == "T"]
+    assert chart["prints"] == expected and expected
+    assert len(chart["lines"]) == 50 and len(chart["fills"]) == sum(1 for r in rows if r["kind"] == "fill")
+    page = stand.client.get("/", params=dict(run=rows[0]["run"]), auth=auth).text
+    assert "second decider: take" in page
+
+
+def test_without_a_publish_url_nothing_is_posted(folder, platform, tmp_path, monkeypatch):
+    stand = _StandIn(platform, tmp_path, monkeypatch)
+    data = _scratch_data(tmp_path / "data")
+    assert _main_with(dict(http=stand, url="http://stand-in", git=False), folder, platform, data) == 0
+    assert stand.calls == []
