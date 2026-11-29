@@ -105,3 +105,64 @@ def test_section1_tickets_each_number_once_with_their_own_lines(page, checkouts)
     b47 = next(l for l in t47 if l.startswith("**Blocked by:**"))
     s47 = next(l for l in t47 if l.startswith("**Status:**"))
     assert f"- ticket 47: not marked; {b47}; {s47}" in lines     # the line is long and holds a colon and a full stop: kept whole
+
+
+# ---- section 2: the standing rules ----------------------------------------------------------------------------
+
+RULE_SECTIONS = ("Agent roles", "FRANKIE / BOSS standing rules", "The trading rules", "Operating discipline",
+                 "Branch & data discipline")
+
+
+def claude_leads(text):
+    """Independent of the command: every top-level bullet of the five sections with its line number and its lead
+    (the text inside the first ** pair, wrapped lines joined by one space; no bold lead: the whole bullet)."""
+    import re
+    lines, got, inside = text.splitlines(), [], False
+    for n, line in enumerate(lines, 1):
+        if line.startswith("## "):
+            inside = any(line[3:].startswith(x) for x in RULE_SECTIONS)
+        elif inside and line.startswith("- "):
+            k, whole = n, line[2:]
+            while k < len(lines) and lines[k].startswith(" ") and lines[k].strip():
+                whole += " " + lines[k].strip()
+                k += 1
+            m = re.match(r"\*\*(.+?)\*\*", whole)
+            got.append((n, m.group(1) if m else whole))
+    return got
+
+
+def test_section2_every_rule_bullet_lead_word_for_word_with_its_line_number(page, checkouts):
+    s = section(page, 2)
+    leads = claude_leads((checkouts[0] / "CLAUDE.md").read_text())
+    assert len(leads) == 40                  # 4 + 6 + 19 + 5 + 6 at Markets 64b07f5 (the 6 holds the HOLD bullet that has no bold lead)
+    for n, lead in leads:
+        assert f"- line {n}: {lead}\n" in s
+    assert len([l for l in s.splitlines() if l.startswith("- line ")]) == 40
+
+
+def test_section2_holds_the_trade_day_rule_and_the_five_headings(page):
+    s = section(page, 2)
+    assert ("- line 66: Launch is HOLD. No Frankie, Granite, Pod, EC2 or result-bearing action without Greg's explicit "
+            "go.\n") in s
+    assert "- line 118: TRADE DAY ONLY, NEVER A CLOCK DAY (Greg, 2026-11-16).\n" in s
+    for h in ("### Agent roles (Greg, 2026-11-23)", "### FRANKIE / BOSS standing rules (Greg, 2026-09-16) -- MEMORY",
+              "### The trading rules (load-bearing", "### Operating discipline (cross-cutting)",
+              "### Branch & data discipline (READ"):
+        assert h in s
+
+
+def test_the_same_state_gives_the_same_bytes(checkouts, page):
+    m, d, p = checkouts
+    assert sp.build(data=d, markets=m, platform=p) == page
+
+
+# ---- SEPARATED SECTION: real records with exactly one named thing changed -------------------------------------
+
+def test_a_named_section_the_claude_md_no_longer_has_is_an_error(checkouts, tmp_path):
+    # change: the real CLAUDE.md of Markets 64b07f5 with the one heading line "## The trading rules (load-bearing ..."
+    # changed to "## The trading rulez (load-bearing ..."; nothing else changed.
+    text = (checkouts[0] / "CLAUDE.md").read_text()
+    assert text.count("## The trading rules (") == 1
+    (tmp_path / "CLAUDE.md").write_text(text.replace("## The trading rules (", "## The trading rulez ("))
+    with pytest.raises(sp.ShortPageError, match="no section named: The trading rules"):
+        sp.standing_rules(tmp_path)

@@ -109,12 +109,56 @@ def where_things_are(data: Path, markets: Path, platform: Path) -> str:
     return "\n".join(out) + "\n"
 
 
+RULE_SECTIONS = ("Agent roles", "FRANKIE / BOSS standing rules", "The trading rules", "Operating discipline",
+                 "Branch & data discipline")
+
+
+def standing_rules(markets: Path) -> str:
+    """The bold lead of every top-level rule bullet of CLAUDE.md under the five named sections, word for word, with
+    its line number; a bullet with no bold lead is given whole. A named section the file no longer has is an error."""
+    f = markets / "CLAUDE.md"
+    if not f.exists():
+        raise ShortPageError(f"{f} does not exist")
+    lines = f.read_text().splitlines()
+    heads = {}
+    for n, line in enumerate(lines):
+        if line.startswith("## "):
+            for name in RULE_SECTIONS:
+                if line[3:].startswith(name):
+                    heads[name] = n
+    missing = [x for x in RULE_SECTIONS if x not in heads]
+    if missing:
+        raise ShortPageError(f"CLAUDE.md has no section named: {', '.join(missing)}")
+    out = ["## 2. THE STANDING RULES", "",
+           "The bold lead of every rule bullet of Markets CLAUDE.md under five sections, word for word, each with its "
+           "line number in that file. The rest of each bullet is in the file."]
+    for name in RULE_SECTIONS:
+        start = heads[name]
+        end = next((n for n in range(start + 1, len(lines)) if lines[n].startswith("## ")), len(lines))
+        out += ["", "### " + lines[start][3:]]
+        for n in range(start + 1, end):
+            if not lines[n].startswith("- "):
+                continue
+            # the bullet's text: its line and the indented lines under it, joined by one space (a lead may wrap)
+            text, k = lines[n][2:], n + 1
+            while k < end and lines[k].startswith(" ") and lines[k].strip():
+                text += " " + lines[k].strip()
+                k += 1
+            if text.startswith("**"):
+                close = text.find("**", 2)
+                if close < 0:
+                    raise ShortPageError(f"CLAUDE.md line {n + 1}: a bullet whose bold lead never closes")
+                text = text[2:close]
+            out.append(f"- line {n + 1}: {text}")      # no bold lead (the HOLD bullet): the whole bullet, nothing cut
+    return "\n".join(out) + "\n"
+
+
 def build(data: Path, markets: Path, platform: Path) -> str:
     data, markets, platform = Path(data), Path(markets), Path(platform)
     head = ("# SHORT PAGE: where things are, the standing rules, what needs his go\n\n"
             "Made by `python3 -m tools.kgraph.short_page`: no model, git and files only; the same state of git gives "
             "the same bytes. Nothing on it is reworded.\n")
-    return head + "\n" + where_things_are(data, markets, platform)
+    return head + "\n" + where_things_are(data, markets, platform) + "\n" + standing_rules(markets)
 
 
 def main(argv=None) -> int:
