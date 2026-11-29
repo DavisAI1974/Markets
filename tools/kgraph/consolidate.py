@@ -11,7 +11,9 @@ Three verbs; none calls a model.
                                        the present rule's whole list.
   apply   --read run:00NN --pairs FILE --run run:00MM
                                        each pair of the reader's answer through resolve.supersede as it stands (its
-                                       own link, its reason, its run); a pair supersede refuses is printed with the
+                                       own link, its reason, its run: the pair's own `"run"` when it carries one (it must be an AgentRun
+                                       of the graph, or the whole file is refused), else --run; the Task names every run with its
+                                       returned/applied/refused/already-standing counts); a pair supersede refuses is printed with the
                                        refusal and kept in the count; then ONE Task node says this read has been
                                        through the step. An empty answer is a real answer: the reader found none.
   status                               from the graph itself, for each read (each run some claim names in
@@ -263,24 +265,48 @@ def apply(store: GraphStore, read: str, pairs: list, run: str, dirs: dict | None
                              "`resolve undo` rather than applying a second answer")
     applied, refused = [], []
     own = set(added)
+    # A pair may carry the run that judged it ("run"): the link is made by THAT run. It must be an AgentRun of the graph, as `run`
+    # must; one that is not refuses the whole file before any pair is applied.
     for p in pairs:
+        r = p.get("run") if isinstance(p, dict) else None
+        if r is not None:
+            m = store.node(r) if isinstance(r, str) else None
+            if not (isinstance(r, str) and (r.startswith("code:") or (m and m["type"] == "AgentRun"))):
+                raise schema.Refused(f"the pair {p.get('new')} over {p.get('old')} names the run {r!r}, which is not an AgentRun of the graph: "
+                                     "record the run first; nothing of the file was applied")
+    standing = {(e["src"], e["dst"]) for e in store.edges("SUPERSEDES")}
+    per_run: dict[str, dict] = {}
+    for p in pairs:
+        who = p["run"] if isinstance(p, dict) and p.get("run") is not None else run
+        t = per_run.setdefault(who, {"returned": 0, "applied": 0, "refused": 0, "already_standing": 0})
+        t["returned"] += 1
         try:
             if not isinstance(p, dict) or p.get("new") not in own:
                 made_by = (store.node(p.get("new")) or {}).get("attrs", {}).get("extracted_by") if isinstance(p, dict) else None
                 raise schema.Refused(f"the later claim {p.get('new') if isinstance(p, dict) else p!r} is not one of the claims of {read} "
                                      f"(its extracted_by is {made_by}): apply takes only the pairs whose later claim the read added")
-            applied.append({"new": p["new"], "old": p["old"], "edge": resolve.supersede(store, p["new"], p["old"], p.get("why", ""), run, dirs)})
+            if (p["new"], p.get("old")) in standing:
+                t["already_standing"] += 1
+                continue                                      # counted, not written again
+            applied.append({"new": p["new"], "old": p["old"], "run": who,
+                            "edge": resolve.supersede(store, p["new"], p["old"], p.get("why", ""), who, dirs)})
+            standing.add((p["new"], p["old"]))
+            t["applied"] += 1
         except (schema.Refused, KeyError, TypeError) as e:
+            t["refused"] += 1
             refused.append({"new": p.get("new") if isinstance(p, dict) else None, "old": p.get("old") if isinstance(p, dict) else None,
-                            "refusal": str(e)})
+                            "run": who, "refusal": str(e)})
+    runs_text = "; ".join(f"{r}: {t['returned']} returned, {t['applied']} applied, {t['refused']} refused, {t['already_standing']} already standing"
+                          for r, t in sorted(per_run.items())) or "no pairs returned"
     task = {"id": tid, "type": "Task", "attrs": {
         "text": (f"The claims of {read} have been through the consolidation step: {len(cands)} candidate pairs in its brief, "
-                 f"{len(applied)} pairs applied, {len(refused)} refused, applied by {run}. {len(no_candidate)} of its claims had no candidate "
+                 f"{len(applied)} pairs applied, {len(refused)} refused, applied by {run}; the runs that judged pairs of it: {runs_text}. "
+                 f"{len(no_candidate)} of its claims had no candidate "
                  "pair under the rule (no candidate): they went through the step with nothing to read."),
         "state": "done", "read": read, "applied_by": run, "claims": len(added), "claim_ids": sorted(added), "candidate_pairs": len(cands),
-        "pairs_applied": len(applied), "pairs_refused": len(refused), "refused": refused,
+        "pairs_applied": len(applied), "pairs_refused": len(refused), "refused": refused, "runs": per_run,
         "no_candidate": no_candidate}}
-    edges = [link("PRODUCED", run, tid)] if run.startswith("run:") else []
+    edges = [link("PRODUCED", r, tid) for r in sorted({run, *per_run}) if r.startswith("run:")]
     store.write([task], edges, written_by=run if run.startswith("run:") else code_stamp("tools.kgraph.consolidate"))
     return {"read": read, "run": run, "candidate_pairs": len(cands), "applied": [a["edge"] for a in applied],
             "applied_pairs": applied, "refused": refused, "task": tid, "no_candidate": len(no_candidate)}

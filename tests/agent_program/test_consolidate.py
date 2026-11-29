@@ -374,6 +374,43 @@ def test_a_claim_with_no_candidate_pair_goes_through_the_step_and_its_task_says_
     assert reads[SMALL_READ] == (150, "through the step") and counts["through_the_step"] == 150     # all 150, those with no pair too
 
 
+def test_each_pairs_own_run_makes_its_link_and_the_task_names_every_run_with_its_counts(scratch, capsys, tmp_path):
+    root, g = scratch
+    pairs = hand_pairs(root, READ)                          # 9 real pairs of the read, from run 96's real answer
+    assert len(pairs) == 9
+    take_back_hand_links(root, g, pairs, capsys)
+    store = GraphStore(root, graph_dir=g)
+    first, second = "run:0092", "run:0033"                  # two real AgentRuns of the graph other than the applier
+    assert store.node(first)["type"] == store.node(second)["type"] == "AgentRun"
+    # change: the real pairs of run 96's answer each get a "run" key (4 under run:0092, 5 under run:0033); nothing else of them
+    mixed = [{**x, "run": first if i < 4 else second} for i, x in enumerate(pairs)]
+    # a pair naming a run that is not in the graph refuses the whole file: nothing applied
+    bad = [dict(mixed[0], run="run:9999")] + mixed[1:]
+    bf = tmp_path / "bad.json"
+    bf.write_text(json.dumps({"pairs": bad}), encoding="utf-8")
+    before = len(store.edges("SUPERSEDES"))
+    with pytest.raises(schema.Refused, match="run:9999.*not an AgentRun"):
+        run_cmd(consolidate, root, g, "apply", "--read", READ, "--pairs", str(bf), "--run", APPLIER)
+    assert len(GraphStore(root, graph_dir=g).edges("SUPERSEDES")) == before and GraphStore(root, graph_dir=g).node(consolidate.task_id(READ)) is None
+    pf = tmp_path / "pairs.json"
+    pf.write_text(json.dumps({"pairs": mixed}), encoding="utf-8")
+    assert run_cmd(consolidate, root, g, "apply", "--read", READ, "--pairs", str(pf), "--run", APPLIER) == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["refused"] == [] and len(res["applied"]) == 9
+    store = GraphStore(root, graph_dir=g)
+    for i, x in enumerate(pairs):
+        e = next(e for e in store.edges("SUPERSEDES") if e["src"] == x["new"] and e["dst"] == x["old"])
+        assert e["attrs"]["made_by"] == (first if i < 4 else second)
+    t = store.node(res["task"])["attrs"]
+    assert t["runs"] == {first: {"returned": 4, "applied": 4, "refused": 0, "already_standing": 0},
+                         second: {"returned": 5, "applied": 5, "refused": 0, "already_standing": 0}}
+    assert t["applied_by"] == APPLIER and first in t["text"] and second in t["text"]
+    assert store.check_all() == []
+    # a second apply for the read is still refused
+    with pytest.raises(schema.Refused, match="already been through the step"):
+        run_cmd(consolidate, root, g, "apply", "--read", READ, "--pairs", str(pf), "--run", APPLIER)
+
+
 # ==== POINT 2: apply TAKES ONLY PAIRS WHOSE LATER CLAIM IS ONE OF THE READ'S OWN ====
 OTHER_READ_CLAIM = "claim:6c0b6129f869"   # a real claim of run:0092 (ROOT_GAMEPLAN_DECISIONS.md), offered below with --read run:0022
 
