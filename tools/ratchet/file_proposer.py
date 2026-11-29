@@ -16,7 +16,7 @@ The same handshake as `MailboxProposer` (tools/ratchet/proposer.py, whose helper
 
 A proposal is refused, with the reason, when: the file does not compile; it defines no `decide`; it is
 byte-identical to the present file; it imports anything outside the standard library or names `open`, `os`,
-`pathlib`, `subprocess`, `socket`, `importlib`, `__import__`, `eval` or `exec`; it has no source and no stated
+`pathlib`, `subprocess`, `socket`, `importlib`, `__import__`, `eval`, `exec`, `linecache`, `urllib` or `FileIO`; it has no source and no stated
 inference; or a `rests_on` id is not a Claim of the graph.
 
 THE SYNTAX-TREE CHECK IS A READ OF THE CODE, NOT A SANDBOX. It catches the plain ways of reaching a file, a process
@@ -47,7 +47,8 @@ from tools.ratchet.proposer import MailboxProposer, WORKING_NOTE
 
 TASK = ("a decider program: the one file that answers take or skip at each opening signal of Greg's own paper "
         "platform, with no model call, from the packet it is handed")
-FORBIDDEN = ("open", "os", "pathlib", "subprocess", "socket", "importlib", "__import__", "eval", "exec")
+FORBIDDEN = ("open", "os", "pathlib", "subprocess", "socket", "importlib", "__import__", "eval", "exec",
+             "linecache", "urllib", "FileIO")       # linecache reads a file, urllib the network, io.FileIO a raw file: no `open` in any
 CONTRACT_FILE = "tools/decider/programs/README.md"
 
 RULES = """- Every condition names what it rests on: a rule text, a claim id of the graph, or Greg's words. A condition with no source is marked INFERENCE in a comment.
@@ -205,7 +206,7 @@ class MailboxFileProposer(MailboxProposer):
               'give `"inference"`: one sentence on why none does. A proposal with neither is refused. '
               "A claim id that is not in the graph is refused. A file that does not compile, defines no `decide`, "
               "is identical to the present one, imports outside the standard library, or names open, os, pathlib, "
-              "subprocess, socket, importlib, __import__, eval or exec is refused.",
+              "subprocess, socket, importlib, __import__, eval, exec, linecache, urllib or FileIO is refused.",
               'To end the loop instead: {"stop": true, "reason": "..."}.',
               "The usage file is written by the main session from the harness's report; do not write it."]
         return "\n".join(L) + "\n", ctx["included"]

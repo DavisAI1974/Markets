@@ -252,6 +252,11 @@ PRESENT = (REPO / LOOP_FILE).read_text() if (REPO / LOOP_FILE).exists() else ""
     ("def decide(packet):\n    return open('x').read()\n", "'open'"),
     ("def decide(packet):\n    return eval('1')\n", "'eval'"),
     ("from pathlib import Path\n\ndef decide(packet):\n    return 1\n", "not allowed"),
+    # the three ways round the first check that the 2026-11-29 read named (a file read, a network read, a raw file object)
+    ("import linecache\n\ndef decide(packet):\n    return linecache.getline('/x/events.jsonl', 1)\n", "linecache"),
+    ("import urllib.request\n\ndef decide(packet):\n    return urllib.request.urlopen('http://x')\n", "urllib"),
+    ("import io\n\ndef decide(packet):\n    return io.FileIO('/x/events.jsonl').read()\n", "FileIO"),
+    ("from io import FileIO\n\ndef decide(packet):\n    return FileIO('/x/events.jsonl')\n", "FileIO"),
 ])
 def test_a_file_that_breaks_a_rule_is_refused_with_its_reason(tmp_path, root, graph, clone, source, reason):
     # the check itself (the brief, which reads the graph, is exercised by the checks around this one)
@@ -261,7 +266,7 @@ def test_a_file_that_breaks_a_rule_is_refused_with_its_reason(tmp_path, root, gr
     px = proposer(mb, program, root, graph)
     ans = json.loads((mb / "trial-1" / "answer.json").read_text())
     with pytest.raises(ProposalFailed, match=reason) as e:
-        px._apply_file(PRESENT, clone / LOOP_FILE, mb / "trial-1" / "proposed.py", ans, "a try")
+        px(clone, 1, [])                                                   # the proposer's own entry path
     assert e.value.hypothesis == "a try"
     assert (clone / LOOP_FILE).read_text() == PRESENT                      # nothing was changed
     assert not (mb / "trial-1" / "applied.json").exists()
@@ -277,7 +282,7 @@ def test_a_proposal_without_a_source_or_with_an_unknown_claim_is_refused(tmp_pat
     program = load(tmp_path, clone)
     ans = json.loads((mb / "trial-1" / "answer.json").read_text())
     with pytest.raises(ProposalFailed, match=reason):
-        proposer(mb, program, root, graph)._apply_file(PRESENT, clone / LOOP_FILE, mb / "trial-1" / "proposed.py", ans, "a try")
+        proposer(mb, program, root, graph)(clone, 1, [])                   # the proposer's own entry path
     assert (clone / LOOP_FILE).read_text() == PRESENT
 
 
@@ -345,3 +350,4 @@ def test_an_answer_with_no_decision_line_is_counted_not_lost(root, journal, tmp_
     facts = trial_with_decider.mailbox_facts(out)
     assert facts["decider_answered"] == 3 and facts["decider_lines_written"] == 2
     assert facts["decider_answers_without_a_line"] == 1
+
