@@ -1,0 +1,140 @@
+"""The short page: where things are, the standing rules, what needs his go (ticket 32, step 2).
+
+    python3 -m tools.kgraph.short_page --data <markets-data> --markets <Markets> --platform <platform> [--out FILE]
+
+No model, no network. It reads git and files only, and the same state of git gives the same bytes. It writes
+nothing but the page: to --out (a scratch file outside every git repository) or to the screen.
+A thing the page must hold that is not there is an error, never a silence. Nothing is reworded, cut or ranked.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+WORK = "tasks/family-research-20261022/research-union-current"
+PAPER = f"{WORK}/paper-trading-20261123"
+
+
+class ShortPageError(Exception):
+    pass
+
+
+def _git(repo: Path, *args: str) -> str:
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if r.returncode:
+        raise ShortPageError(f"git {' '.join(args)} in {repo} failed: {r.stderr.strip()}")
+    return r.stdout.strip()
+
+
+def repo_line(label: str, repo: Path) -> str:
+    branch = _git(repo, "branch", "--show-current") or "detached"
+    head = _git(repo, "rev-parse", "HEAD")
+    date = _git(repo, "log", "-1", "--format=%cs", "HEAD")
+    return f"- {label}: branch {branch}, head {head[:7]} ({date})"
+
+
+def newest_start_page(data: Path) -> str | None:
+    """NEXT_SESSION_START_<date><letters>.md: the newest by date, then by the letters (AB < AC < AD < AE)."""
+    pages = []
+    for p in (data / WORK).glob("NEXT_SESSION_START_*.md"):
+        m = re.fullmatch(r"NEXT_SESSION_START_(\d{8})([A-Z]+)\.md", p.name)
+        if m:
+            pages.append((m.group(1), len(m.group(2)), m.group(2), p.name))
+    return f"{WORK}/{max(pages)[3]}" if pages else None
+
+
+def next_run_number(data: Path) -> tuple[int, int]:
+    f = data / PAPER / "agent-runs.jsonl"
+    if not f.exists():
+        raise ShortPageError(f"{PAPER}/agent-runs.jsonl does not exist: the next run number cannot be told")
+    runs = []
+    for line in f.read_text().splitlines():
+        if line.strip():
+            r = json.loads(line).get("run")
+            if isinstance(r, int):
+                runs.append(r)
+    if not runs:
+        raise ShortPageError("agent-runs.jsonl holds no run number")
+    return max(runs) + 1, max(runs)
+
+
+def ticket_lines(data: Path) -> list[str]:
+    folder = data / PAPER / "tickets-44-20261124"
+    files = sorted(folder.glob("[0-9]*.md"), key=lambda p: p.stem)
+    if not files:
+        raise ShortPageError(f"no ticket files in {folder}")
+    out = []
+    for f in files:
+        lines = f.read_text().splitlines()
+        boxes = [l for l in lines if re.match(r"- \[( |x)\] Shown done by", l)]
+        if boxes and all(l.startswith("- [x]") for l in boxes):
+            out.append(f"- ticket {f.stem}: marked")
+            continue
+        blocked = [l for l in lines if l.startswith("**Blocked by:**")]
+        status = [l for l in lines if l.startswith("**Status:**")]
+        if len(blocked) != 1 or len(status) != 1:
+            raise ShortPageError(f"{f.name}: expected one Blocked by line and one Status line, found "
+                                 f"{len(blocked)} and {len(status)}")
+        out.append(f"- ticket {f.stem}: not marked; {blocked[0]}; {status[0]}")
+    return out
+
+
+def where_things_are(data: Path, markets: Path, platform: Path) -> str:
+    out = ["## 1. WHERE THINGS ARE", "",
+           "The three repositories, branch and head as each checkout stands:",
+           repo_line("paper-trading-platform", platform), repo_line("Markets", markets),
+           repo_line("markets-data", data), "",
+           "Paths in markets-data (each checked to exist):"]
+    start = newest_start_page(data)
+    for label, rel in (("newest start page", start),
+                       ("decisions file", f"{WORK}/root-redesign-20261116/ROOT_GAMEPLAN_DECISIONS.md"),
+                       ("standing brief", f"{PAPER}/BRIEF_STANDING_20261124.md"),
+                       ("tickets folder", f"{PAPER}/tickets-44-20261124"),
+                       ("keys page", f"{PAPER}/KEYS_WHERE_THEY_ARE.md"),
+                       ("sheet", f"{PAPER}/to-questionnaire-what-only-greg-can-say.md")):
+        if rel is None or not (data / rel).exists():
+            out.append(f"- {label}: {rel or 'none found'} -- DOES NOT EXIST in this checkout")
+        else:
+            out.append(f"- {label}: {rel}")
+    nxt, top = next_run_number(data)
+    out += ["", f"- next agent run number: {nxt} (the highest run in agent-runs.jsonl is {top})", "",
+            "The tickets, each number once (marked = its \"Shown done by\" box is [x]; otherwise its own "
+            "\"Blocked by\" and \"Status\" lines word for word):"]
+    out += ticket_lines(data)
+    return "\n".join(out) + "\n"
+
+
+def build(data: Path, markets: Path, platform: Path) -> str:
+    data, markets, platform = Path(data), Path(markets), Path(platform)
+    head = ("# SHORT PAGE: where things are, the standing rules, what needs his go\n\n"
+            "Made by `python3 -m tools.kgraph.short_page`: no model, git and files only; the same state of git gives "
+            "the same bytes. Nothing on it is reworded.\n")
+    return head + "\n" + where_things_are(data, markets, platform)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--data", required=True, type=Path)
+    ap.add_argument("--markets", required=True, type=Path)
+    ap.add_argument("--platform", required=True, type=Path)
+    ap.add_argument("--out", type=Path)
+    a = ap.parse_args(argv)
+    try:
+        page = build(a.data, a.markets, a.platform)
+    except ShortPageError as e:
+        print(f"short_page: {e}", file=sys.stderr)
+        return 2
+    if a.out:
+        a.out.write_text(page)
+    else:
+        sys.stdout.write(page)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
