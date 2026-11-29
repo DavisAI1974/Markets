@@ -388,11 +388,12 @@ in the live doc. Full detail: `S36_NETCOST_BACKTEST_FINDINGS.md`, `SESSION_HANDO
 
 - **The core read (S36, 2 factors, stack monotonically):** markets are follow-the-leader (a trend = a
   flow) until the leader exhausts → new leader, usually opposite; the edge is detecting the changeover.
-  (1) **DIVERGENCE** — `aligned_flow = imb_level × sign(price_drift)`; strong divergence (≤ −0.20) →
+  (1) **DIVERGENCE** — `aligned_flow = imb_level × sign(price_drift)`; strong divergence →
   ~65% reversal, temporally stable, consistent 6/7 cells. (2) **EXHAUSTION** — the dipole COLLAPSING
   toward 0.5 (leader weakening; the MOVE toward balance, NOT the discrete crossing, which is a coin
   flip). Combined: oppose+exhaust 64% reversal > oppose+strengthen 58% > with-trend+exhaust 52% >
   with-trend+strengthen 49% (healthiest trend).
+- **The cut-off figure the crypto divergence read once carried is DELETED, every mention (Greg, 2026-11-29: "It should have never been in this"; "It's bad data").** It is not to be written again: not from the archive branch, an old handoff, a claim or memory. No cut-off on the flow line is used or sought for natural gas; how long a run lasts is read from all the data depth at the tick.
 - **Discipline (load-bearing):** the signed flow is NOT a direct direction predictor — apparent
   directional lifts were trend/base-rate artifacts (Simpson's on a trending window) and died under
   window/forward sweep + temporal OOS + detrended targets. `DEPLOY_VALIDATED=False`; never trade the
