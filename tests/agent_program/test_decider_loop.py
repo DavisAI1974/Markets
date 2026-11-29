@@ -370,3 +370,60 @@ def test_an_inference_only_trial_has_no_outcome_path_shown(tmp_path, root, graph
     assert len(out) == 2
     assert "the folder made by trial 1 is held" in out[0] and "inference" in out[0] and str(keep / "run-1") not in out[0]
     assert f"the folder made by trial 2: {keep / 'run-2'} holds" in out[1]
+
+
+# ---- the lock: no trial through the platform's engine without a go file from Greg ----------------------------------
+ARGS = lambda root, tmp_path, *more: ["--program", str(PROGRAMS / "loop_decider.py"), "--platform", str(PLATFORM), "--data", str(root),
+                                      "--trade-day", "2023-10-02", "--plan", str(tmp_path / "plan.json"), "--from-minute", "30",
+                                      "--minutes", "30", "--budget", "3000", *more]
+
+
+def _nothing_may_start(monkeypatch):
+    def refuse(*a, **k):
+        raise AssertionError(f"something was started: {a[:1]}")
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(subprocess, "run", refuse)
+
+
+def test_a_trial_without_a_go_is_refused_before_anything_starts(root, tmp_path, monkeypatch, capsys):
+    _nothing_may_start(monkeypatch)
+    before = sorted(p.name for p in Path(tempfile.gettempdir()).glob("decider-mailbox-*"))
+    rc = trial_with_decider.main(ARGS(root, tmp_path))
+    err = capsys.readouterr().err
+    assert rc == 2 and "go from Greg" in err and "--go" in err
+    assert sorted(p.name for p in Path(tempfile.gettempdir()).glob("decider-mailbox-*")) == before
+    rc = trial_with_decider.main(ARGS(root, tmp_path, "--go", str(tmp_path / "no-such-go.json")))
+    assert rc == 2 and "go from Greg" in capsys.readouterr().err
+
+
+def test_a_given_go_is_passed_to_the_platforms_entry_and_dry_needs_none(root, tmp_path, monkeypatch, capsys):
+    go = tmp_path / "go.json"
+    go.write_text("{}")                                   # its content is the platform's to check (read_go), not read here
+    a = trial_with_decider.argparse.Namespace(program="p", platform="x", data="d", trade_day="2023-10-02", plan="pl", from_minute=30.0,
+                                              minutes=30.0, budget=3000, keep=None, decider_timeout_s=600, go=str(go))
+    _, trial = trial_with_decider.commands(a, "mb")
+    assert trial[-2:] == ["--go", str(go)] and trial[1:3] == ["-m", "paper_platform.trial"]
+    a.go = None
+    assert "--go" not in trial_with_decider.commands(a, "mb")[1]
+    # --dry: no go given, nothing started beyond git's shallow read, the go (when given) shown in the trial command
+    rc = trial_with_decider.main(ARGS(root, tmp_path, "--dry", "--go", str(go)))
+    doc = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert doc["dry"] is True and doc["trial_command"][-2:] == ["--go", str(go)]
+
+
+def test_the_loop_on_the_platform_decider_is_refused_without_a_go_and_passes_a_given_one(tmp_path, monkeypatch, capsys):
+    from tools.ratchet import loop as ratchet_loop
+    _nothing_may_start(monkeypatch)
+    scratch = tmp_path / "scratch"
+    rc = ratchet_loop.main(["--program", str(CONTROL), "--mailbox", str(tmp_path / "mb"), "--scratch", str(scratch)])
+    err = capsys.readouterr().err
+    assert rc == 2 and "go from Greg" in err and not scratch.exists() and not (tmp_path / "mb").exists()
+    p = prog.load(CONTROL)
+    go = tmp_path / "go.json"
+    go.write_text("{}")
+    assert ratchet_loop.go_needed(p, None) and ratchet_loop.go_needed(p, str(tmp_path / "none.json"))
+    assert ratchet_loop.go_needed(p, str(go)) is None
+    q = ratchet_loop.with_go(p, str(go))
+    assert q.command == p.command + f" --go {go}" and q.loop == p.loop
+    other = prog.load(REPO / "tools" / "ratchet" / "programs" / "platform_exit.md")
+    assert ratchet_loop.go_needed(other, None) is None and ratchet_loop.with_go(other, None).command == other.command
