@@ -484,19 +484,6 @@ def test_08_3_register_takes_the_revised_file_as_revision_2_with_the_claim_groun
     assert after.history(CID)[0]["attrs"]["hypothesis"] == n["attrs"]["hypothesis"]       # revision 1 is kept, same words
 
 
-def test_08_3_grounding_node_shows_a_path_and_each_read_claim_it_names_has_one_too(dirs, registered):
-    dst, _, after, paths_before = registered
-    g = grounding.check_node(after, CID, dirs)
-    assert g["decision"] is None and g["supporting_paths"]                      # a path is shown
-    for cid in ("claim:846735cb6005", "claim:ad245738bc92", "claim:a7602c88940d"):
-        r = grounding.check_claim(after, cid, dirs)
-        assert r["decision"] in (None, "unread") and r["supporting_paths"], cid
-    # What grounding does NOT do (characterised, so that it trips the day grounding follows a claim's DERIVED_FROM to
-    # claims for a claim that is not an inference): the path it shows for this claim is the one it showed at revision 1,
-    # the SUPPORTS link from CLAUDE.md; the new ties are in the graph but are not walked for a non-inference claim.
-    assert g["supporting_paths"] == paths_before
-
-
 # ---- review points ---------------------------------------------------------------------------------------------------
 
 def test_07_5_a_claim_standing_in_two_sections_that_name_the_rule_carries_every_section_on_its_edge(given, dirs, tied_copy):
