@@ -1293,3 +1293,53 @@ def test_a_row_exactly_at_the_previous_moment_of_a_strict_layer_is_in_the_next_d
     now, before = lay.placed_mask(moment, pk["moment_position"]), lay.placed_mask(T)
     assert sorted(ids) == sorted(sp.plane_id(key, int(j)) for j in np.flatnonzero(now & ~before))
     assert len(ids) + int((now & before).sum()) == int(now.sum()) and len(set(ids)) == len(ids)
+
+
+# ---- ticket 14, the packet's own leak check (reviewer runs 183 and 233) -------------------------------------------------------
+
+def test_a_line_of_the_state_is_known_at_the_states_own_time_not_the_moment_given_to_it(world):
+    """Run 183, signal_packet.py:307: the lines of the state took the signal's moment by assertion. They take the state's own
+    known_at_tape_ns, so a state of another tick shows it on every one of its lines."""
+    q = _stand_in_question(world, world["picks"][1])
+    t = q["tape_received_ns"] + 7
+    pk = _build(world, dict(q, state=dict(q["state"], known_at_tape_ns=t)))
+    state_lines = [l for l in pk["lines"] if l["section"] in ("data_at_signal", "state_layers")]
+    assert state_lines and all(l["known_at_ns"] == t for l in state_lines) and all("known_at_tape_ns" in l["basis"] for l in state_lines)
+    out = sp.leakage_check(pk, store=world["store"], journal_rows=world["rows"])
+    assert any(f"known at {t}" in b and "state" in b for b in out), out
+    ok = _build(world, q)
+    assert all(l["known_at_ns"] == ok["moment_ns"] for l in ok["lines"] if l["section"] in ("data_at_signal", "state_layers"))
+    assert sp.leakage_check(ok, store=world["store"], journal_rows=world["rows"]) == []
+
+
+def test_the_leak_check_recomputes_the_digest_and_the_counts_of_the_state_it_is_handed(world):
+    """Run 233, :1308-1320 and :1206/:1326: the state in the packet is read again, not the copies build made of it."""
+    a, b = (_stand_in_question(world, world["picks"][i]) for i in (0, 1))
+    pk = _build(world, b)
+    swapped = json.loads(json.dumps(pk))
+    swapped["state"] = a["state"]                                  # another tick's state, the question_state kept
+    out = sp.leakage_check(swapped, store=world["store"], journal_rows=world["rows"])
+    assert any("state_sha256" in x for x in out), out
+    cut = json.loads(json.dumps(pk))
+    del cut["state"]["book"]["bid"][-1]                            # a leaf gone from the state, its digest made to agree
+    cut["question_state"]["state_sha256"] = sp.state_sha256(cut["state"])
+    out = sp.leakage_check(cut, store=world["store"], journal_rows=world["rows"])
+    assert any("state.book.bid" in x and "leaves" in x for x in out), out
+    assert sp.leakage_check(pk, store=world["store"], journal_rows=world["rows"]) == []
+
+
+def test_an_earlier_question_line_with_no_question_row_in_the_journal_is_a_breach(world):
+    """Run 233, :1328/:1361-1363: a q: line whose sequence no question row of the journal has used to pass."""
+    opens = sp.open_sequences(world["rows"])
+    s, e = opens[-1], opens[-2]
+    sig = next(r for r in world["rows"] if r["sequence"] == e)
+    rows = list(world["rows"]) + [dict(kind="question", sequence=e + 0.5, run=sig["run"], signal_sequence=e, rule=sig["rule"],
+                                       side=sig.get("side"), received=sig["received"],
+                                       lines={"dipole": {"value": 0.25, "width_s": 60}, "exhaustion": {"value": None, "width_s": 20}})]
+    rows.sort(key=lambda r: r["sequence"])
+    pk = sp.build(rows, s, BUDGET, store=world["store"], platform_dir=world["plat"], question=_stand_in_question(world, s))
+    assert any(l["section"] == "earlier_q" for l in pk["lines"])
+    assert sp.leakage_check(pk, store=world["store"], journal_rows=rows) == []
+    without = [r for r in rows if r.get("kind") != "question"]          # the journal the line is said to come from, without its row
+    out = sp.leakage_check(pk, store=world["store"], journal_rows=without)
+    assert any(f"q:{e}" in x and "no question row" in x for x in out), out
