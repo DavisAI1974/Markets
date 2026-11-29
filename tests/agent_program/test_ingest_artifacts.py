@@ -386,7 +386,9 @@ def test_at_a_small_budget_the_branch_lines_stay_and_the_file_lines_go(world):
     lines = ingest_artifacts.current_versions_lines(world["store"], 1000)
     assert len([l for l in lines if ": branch " in l and l.startswith("- ")]) == 4
     assert not [l for l in lines if l.startswith("- tools/")]
-    assert any("9 control files and decider programs are not shown" in l and "never cut" in l for l in lines)
+    # each control file (tools/ratchet/programs) and decider program (tools/decider/programs) is one hidden file line: 4 and 5 at ticket 25, 4 and 7 now
+    nfiles = sum(1 for d in ("tools/ratchet/programs", "tools/decider/programs") for p in os.listdir(MARKETS / d) if (MARKETS / d / p).is_file())
+    assert any(f"- {nfiles} control files and decider programs are not shown" in l and "never cut" in l for l in lines)
     assert lines[-1].endswith("check each with git before trusting it.")
     _held_to_a_tenth_or_says_it_is_not(lines, 1000)
     assert any("branch lines are kept whole" in l for l in lines)       # four branch lines are over a tenth of 1,000 tokens
