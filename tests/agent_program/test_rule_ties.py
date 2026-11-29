@@ -479,3 +479,18 @@ def test_08_3_grounding_node_shows_a_path_and_each_read_claim_it_names_has_one_t
     # claims for a claim that is not an inference): the path it shows for this claim is the one it showed at revision 1,
     # the SUPPORTS link from CLAUDE.md; the new ties are in the graph but are not walked for a non-inference claim.
     assert g["supporting_paths"] == paths_before
+
+
+# ---- review points ---------------------------------------------------------------------------------------------------
+
+def test_07_5_a_claim_standing_in_two_sections_that_name_the_rule_carries_every_section_on_its_edge(given, dirs, tied_copy):
+    dst, first, _ = tied_copy
+    store = GraphStore(dirs["markets-data"], graph_dir=dst)
+    two = [(p["rv"], t) for p in first["plans"] for t in p["tied"] if t["also_in_sections"]]
+    assert [rv for rv, _ in two] == ["rulever:platform:CL09@1757145fa7"]               # the real record: one such claim
+    heads = {s["line"]: s["heading"] for s in first["plans"][8]["sections"]}
+    for rv, t in two:
+        e = next(e for e in store.edges("DERIVED_FROM") if e["src"] == rv and e["dst"] == t["claim"])
+        assert e["attrs"]["also_in_sections"] == [{"line": 206, "heading": heads[206]}] and e["attrs"]["heading_line"] == 103
+    one = next(e for e in store.edges("DERIVED_FROM") if e["src"].startswith(RV + "CL01") and e["dst"].startswith("claim:"))
+    assert one["attrs"]["also_in_sections"] == []

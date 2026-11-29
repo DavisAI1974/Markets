@@ -124,7 +124,7 @@ def place_claims(claims: list[dict], lines: list[str], secs: list[dict]) -> tupl
             s, at = found[0]
             tied.append({"claim": c["id"], "section_line": s["line"], "heading": s["heading"],
                          "quote_lines": list(at), "read_at": a.get("source_commit"),
-                         "also_in_sections": [t["line"] for t, _ in found[1:]]})
+                         "also_in_sections": [{"line": t["line"], "heading": t["heading"]} for t, _ in found[1:]]})
         elif locate_quote(a["quote"], lines, 1, len(lines)):
             outside.append(c["id"])
         else:
@@ -168,7 +168,7 @@ def tie(store, dirs, run: str, written_by: str, only: list[str] | None = None) -
                   what="the claim's quote stands inside a section of the rule's document whose heading names the rule, "
                        "found again in the text at the commit the rule names",
                   document=p["source"], rule_commit=p["document"]["commit"], heading_line=t["section_line"],
-                  heading_text=t["heading"], quote_lines=t["quote_lines"], claim_read_at=t["read_at"], run=run)
+                  heading_text=t["heading"], quote_lines=t["quote_lines"], also_in_sections=t["also_in_sections"], claim_read_at=t["read_at"], run=run)
              for p in plans for t in p["tied"]]
     for p in plans:
         p["new_ties"] = sum(edge_id("DERIVED_FROM", p["rv"], t["claim"], "rule section") not in standing for t in p["tied"])
