@@ -123,3 +123,87 @@ def test_a_difference_is_kept_with_its_place_when_a_stored_best_bid_differs(fold
     result = rf.book_check(rf.RowFeed(folder, DAY, platform, instrument_id, to_ns=FROM_NS))
     assert [(d["position"], d["column"]) for d in result["differences"]] == [(5000, "best_bid")]
     assert result["first_ten_places"] == [5000]
+
+
+# ================================================================================================ P3: the run program
+RUN_PROGRAM = "tools.decider.paper_from_rows"
+
+
+def _scratch_data(root: Path) -> Path:
+    """A scratch markets-data stand-in OUTSIDE the work trees: the session writes its journal under it and checks only that
+    the origin is the markets-data repository (the address is a name here: nothing is pushed, no network is used)."""
+    root.mkdir(parents=True)
+    for args in (("init", "-q"), ("remote", "add", "origin", "https://github.com/DavisAI1974/markets-data"),
+                 ("-c", "user.name=check", "-c", "user.email=check@example.invalid", "commit", "-q", "--allow-empty", "-m", "scratch")):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+    return root
+
+
+def _command(folder, data, platform, *more, expect=2271):
+    return [sys.executable, "-m", RUN_PROGRAM, "--rows", str(folder), "--platform", str(platform), "--data", str(data),
+            "--trade-day", DAY.isoformat(), "--from-ns", str(FROM_NS), "--to-ns", str(TO_NS), "--expect-rows", str(expect), *more]
+
+
+def _run(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, cwd=Path(__file__).resolve().parents[2])
+
+
+def test_the_stretch_holds_the_rows_it_is_told_to_hold(folder):
+    from tools.decider import feed_rows as fr
+    assert fr.count_rows(folder, DAY, FROM_NS, TO_NS) == 2271
+
+
+def test_without_a_go_file_it_refuses_to_pass_the_first_50_rows_and_starts_nothing(folder, platform, tmp_path):
+    data = _scratch_data(tmp_path / "data")
+    for more in ((), ("--first", "51"), ("--first", "0")):
+        r = _run(_command(folder, data, platform, *more))
+        assert r.returncode != 0 and "go file" in r.stderr, (more, r.stderr[-400:])
+    assert not (data / "paper-trading").exists()
+
+
+def test_a_count_that_is_not_the_one_told_refuses_before_the_first_tick(folder, platform, tmp_path):
+    data = _scratch_data(tmp_path / "data")
+    r = _run(_command(folder, data, platform, "--first", "5", expect=2270))
+    assert r.returncode != 0 and "2271" in r.stderr and "2270" in r.stderr
+    assert not (data / "paper-trading").exists()
+
+
+def test_the_give_back_plan_the_program_runs_on_is_the_one_last_time_ran_on(platform):
+    from tools.decider import paper_from_rows as pr
+    plan, source, digest = pr.read_plan(platform, pr.PLAN)
+    assert plan["exit"] == {"give_back_fraction": "0.2"} and plan["databento_instrument_id"] == 150611
+    if KEPT.exists():
+        assert plan == json.loads((KEPT / "start.json").read_text())["execution_plan"]
+        assert digest == json.loads((KEPT / "start.json").read_text())["execution_plan_sha256"]
+
+
+@pytest.fixture(scope="module")
+def first_50(folder, platform, tmp_path_factory):
+    data = _scratch_data(tmp_path_factory.mktemp("d") / "data")
+    r = _run(_command(folder, data, platform, "--first", str(FIRST)))
+    assert r.returncode == 0, r.stderr[-1500:]
+    runs = list((data / "paper-trading").iterdir())
+    assert len(runs) == 1
+    rows = [json.loads(l) for l in (runs[0] / "events.jsonl").read_text().splitlines()]
+    return runs[0], rows, r.stdout
+
+
+def test_before_18_30_the_rows_seat_the_book_and_warm_the_rules_and_nothing_is_journaled_as_a_trade(first_50):
+    run, rows, _ = first_50
+    start = json.loads((run / "start.json").read_text())
+    assert start["constants"]["paced_from_tape_ns"] == FROM_NS and start["constants"]["clock_stop_lifted"] is True
+    assert start["execution_plan"]["exit"] == {"give_back_fraction": "0.2"}
+    for row in rows:
+        if row["kind"] != "status":
+            assert (row.get("received") or row.get("tape_received_ns") or row.get("fill_received_ns") or FROM_NS) >= FROM_NS, row
+    assert not [r for r in rows if r["kind"] in ("paper order", "fill", "question", "answer") and
+                (r.get("received") or FROM_NS) < FROM_NS]
+
+
+def test_the_rules_saw_only_the_places_the_rows_gate_passes_and_the_stretch_stops_at_50_rows(first_50):
+    run, _, out = first_50
+    header = json.loads(next(l for l in out.splitlines() if l.startswith("{")))
+    assert header == json.loads((run / "program-header.json").read_text())
+    assert header["rules_saw_only_gate_places"] is True
+    assert header["rows_in_stretch_run"] <= FIRST and header["count_proved_before_the_first_tick"] == 2271
+    assert header["rows_fed_from_place_0"] > 7000 and header["go"] is None
