@@ -279,3 +279,52 @@ def test_07_5_claims_of_a_closed_scope_are_set_aside_with_their_ids_and_the_scop
     for r in ("CL16", "CL17"):
         for t in plans[r]["closed_scope"]:
             assert t["scope"].startswith("the tastytrade platform") and t["claim"].startswith("claim:")
+
+
+# ---- 07 [6]: what it prints, and the grounding check on record --------------------------------------------------------
+
+from tools.kgraph import rule_versions
+
+
+def test_07_6_tie_prints_each_rule_versions_own_line_and_the_counts_beside_each_other(given, dirs, tied_copy, capsys):
+    dst, first, _ = tied_copy
+    rc = rule_ties.main(["tie", "--run", "run:0368", "--data", str(dirs["markets-data"]),
+                         "--platform", str(dirs["paper-trading-platform"]), "--graph-dir", str(dst)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    lines = [l for l in out.splitlines() if l.startswith(RV)]
+    assert len(lines) == 30 and [l.split(":", 3)[2] for l in lines] == sorted(l.split(":", 3)[2] for l in lines)
+    for l in lines:
+        if "CX" in l.split("@")[0]:
+            assert l.endswith("no tie: " + rule_ties.NOT_READ), l
+        else:
+            assert " ties " in l and "outside every section" in l and "not found" in l and "set aside" in l, l
+    summary = json.loads(out[out.index("{"):])
+    assert summary["rule_versions"] == 30 and summary["with_ties"] == 17 and summary["without_ties"] == 13
+    assert summary["without_ties_by_reason"] == {rule_ties.NOT_READ: 13}
+    assert summary["ties"] == sum(len(p["tied"]) for p in first["plans"])
+    assert summary["written"] == {"new": 0, "revised": 0, "unchanged": summary["ties"]}       # the copy was tied before
+    assert summary["not_found"] == 0 and summary["set_aside_closed_scope"] == 10
+    assert set(summary) >= {"rule_versions", "with_ties", "without_ties", "ties", "written", "not_found", "outside_every_section_total"}
+
+
+def test_07_6_the_grounding_check_gives_the_two_counts_of_the_own_platform_apart_from_the_old_runner(dirs, tied_copy):
+    dst, _, _ = tied_copy
+    store = GraphStore(dirs["markets-data"], graph_dir=dst)
+    out = rule_versions.check(store, dirs, "run:0368", "run:0368", record=False)
+    own, old = out["own_platform"], out["old_runner"]
+    assert own["checked"] == 30 and old["checked"] == 30 == out["checked"] - own["checked"]
+    assert own["need_evidence"] + own["have_a_path"] == own["checked"]
+    assert old["need_evidence"] + old["have_a_path"] == old["checked"]
+    assert own["need_evidence"] + old["need_evidence"] == out["need_evidence"]
+    assert old["need_evidence"] == 30 and old["have_a_path"] == 0                  # the old runner's 30 stay asking
+    # The existing grounding check, unchanged, reads a rule version as asking when ANY claim it rests on itself lacks a
+    # path (a claim of the document marked as a reading, an inference; or one whose words are no longer in the file
+    # the checkout holds). Every claim of the sections is tied, so those rule versions ask still. The 13 CX ask for
+    # want of a tie; the 17 CL have claims, and of them these seven still ask for the reason named.
+    asking = {e["rule_version"].split(":")[2].split("@")[0]: e["reason"] for e in out["each"]
+              if e["decision"] == "revise" and e["rule_version"].startswith(RV)}
+    assert sorted(r for r in asking if r.startswith("CX")) == [f"CX{n:02d}" for n in (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14)]
+    assert sorted(r for r in asking if r.startswith("CL")) == ["CL01", "CL02", "CL06", "CL13", "CL14", "CL16", "CL17"]
+    assert all("which itself lacks a path" in asking[r] for r in asking if r.startswith("CL"))
+    assert own["need_evidence"] == 20 and own["have_a_path"] == 10

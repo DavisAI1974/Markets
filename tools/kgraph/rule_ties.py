@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 
 from .extract import locate_quote
+from .store import edge_id
 
 _URL = re.compile(r"^https://github\.com/[^/]+/(?P<repo>[^/]+)/blob/(?P<commit>[0-9a-f]{40})/(?P<path>.+)$")
 
@@ -136,7 +138,8 @@ def plan_version(store, dirs, rv_id: str) -> dict:
     sid = source_id(doc["repo"], doc["path"])
     claims = sorted((c for c in store.nodes("Claim") if c["attrs"].get("source") == sid), key=lambda c: c["id"])
     out = {"rv": rv_id, "rule": rv["attrs"]["rule"], "document": doc, "source": sid,
-           "document_claims": len(claims), "sections": [], "tied": [], "reason": None}
+           "document_claims": len(claims), "sections": [], "tied": [], "outside_every_section": [],
+           "not_found": [], "closed_scope": [], "reason": None}
     if not claims:
         out["reason"] = NOT_READ
         return out
@@ -159,10 +162,80 @@ def tie(store, dirs, run: str, written_by: str, only: list[str] | None = None) -
     from .sources import link
     rvs = sorted(e["id"] for e in store.nodes("Entity") if e["id"].startswith("rulever:platform:"))
     plans = [plan_version(store, dirs, rv) for rv in rvs if only is None or rv in only]
+    standing = {e["id"] for e in store.edges("DERIVED_FROM")}
     edges = [link("DERIVED_FROM", p["rv"], t["claim"], key="rule section",
                   what="the claim's quote stands inside a section of the rule's document whose heading names the rule, "
                        "found again in the text at the commit the rule names",
                   document=p["source"], rule_commit=p["document"]["commit"], heading_line=t["section_line"],
                   heading_text=t["heading"], quote_lines=t["quote_lines"], claim_read_at=t["read_at"], run=run)
              for p in plans for t in p["tied"]]
+    for p in plans:
+        p["new_ties"] = sum(edge_id("DERIVED_FROM", p["rv"], t["claim"], "rule section") not in standing for t in p["tied"])
     return {"plans": plans, "written": store.write(edges=edges, written_by=written_by)}
+
+
+def version_line(p: dict) -> str:
+    """The one line a rule version has in the output: its ties written, or the reason for none."""
+    name = f"{p['rv']}: "
+    if not p["tied"] and p["reason"]:
+        return name + "no tie: " + p["reason"] + (f" ({p['document']['path']} at {p['document']['commit'][:8]})"
+                                                  if p["reason"] != NOT_READ else "") 
+    n = len(p["tied"])
+    said = f"; {p['document']['said']}" if p["document"]["differs"] else ""
+    return (name + f"{n} ties ({p['new_ties']} new) to claims of {p['document']['path'].rsplit('/', 1)[-1]} at "
+            f"{p['document']['commit'][:8]}, sections at lines {[s['line'] for s in p['sections']]}; of the document's "
+            f"{p['document_claims']} claims: in the sections {n}, outside every section {len(p['outside_every_section'])}, "
+            f"not found at the rule's commit {len(p['not_found'])}, set aside (closed scope) {len(p['closed_scope'])}" + said)
+
+
+def summary(res: dict) -> dict:
+    plans = res["plans"]
+    reasons: dict[str, int] = {}
+    for p in plans:
+        if not p["tied"]:
+            reasons[p["reason"] or "every claim of its sections is set aside"] = reasons.get(p["reason"] or "every claim of its sections is set aside", 0) + 1
+    return {"rule_versions": len(plans), "with_ties": sum(bool(p["tied"]) for p in plans),
+            "without_ties": sum(not p["tied"] for p in plans), "without_ties_by_reason": reasons,
+            "ties": sum(len(p["tied"]) for p in plans), "written": res["written"],
+            "outside_every_section_total": sum(len(p["outside_every_section"]) for p in plans),
+            "not_found": sum(len(p["not_found"]) for p in plans),
+            "not_found_ids": sorted({(p["rv"], c) for p in plans for c in p["not_found"]}),
+            "set_aside_closed_scope": sum(len(p["closed_scope"]) for p in plans),
+            "set_aside_closed_scope_ids": [[p["rv"], t["claim"]] for p in plans for t in p["closed_scope"]],
+            "document_and_rule_file_differ": [p["rv"] for p in plans if p["document"]["differs"]]}
+
+
+def main(argv=None) -> int:
+    import argparse
+    import json
+    import sys
+    from .extract import repo_dirs
+    from .sources import code_stamp
+    from .store import GraphStore
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--data")
+    common.add_argument("--markets")
+    common.add_argument("--platform")
+    common.add_argument("--graph-dir")
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="verb", required=True)
+    t = sub.add_parser("tie", parents=[common])
+    t.add_argument("--run", required=True)
+    a = ap.parse_args(argv)
+    store = GraphStore(a.data, graph_dir=a.graph_dir)
+    dirs = repo_dirs(store.data_root, a.markets, a.platform)
+    if "paper-trading-platform" not in dirs:
+        print("no paper-trading-platform checkout: pass --platform", file=sys.stderr)
+        return 2
+    if not a.run.startswith("run:"):
+        print("--run names the run as run:NNNN", file=sys.stderr)
+        return 2
+    res = tie(store, dirs, a.run, code_stamp("tools.kgraph.rule_ties"))
+    for p in res["plans"]:
+        print(version_line(p))
+    print(json.dumps(summary(res), indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
