@@ -142,7 +142,27 @@ def plan_version(store, dirs, rv_id: str) -> dict:
         return out
     lines = document_lines(dirs, doc["repo"], doc["commit"], doc["path"])
     out["sections"] = sections(lines, out["rule"])
-    out["tied"], out["outside_every_section"], out["not_found"] = place_claims(claims, lines, out["sections"])
+    standing, out["outside_every_section"], out["not_found"] = place_claims(claims, lines, out["sections"])
+    # Nothing new may rest on a claim in a closed scope (the store refuses it): such a claim is set aside, with its id,
+    # its section and the scope's name, and counted; it is not tied and it is not dropped.
+    closed = store.closed_scope_members()
+    out["tied"] = [t for t in standing if t["claim"] not in closed]
+    out["closed_scope"] = [dict(t, scope=closed[t["claim"]]) for t in standing if t["claim"] in closed]
     if not out["sections"]:
         out["reason"] = NO_HEADING
     return out
+
+
+def tie(store, dirs, run: str, written_by: str, only: list[str] | None = None) -> dict:
+    """Tie each rule version of the own platform (ticket 07): one DERIVED_FROM link from the rule version to each claim
+    whose quote stands in a section of its document that names it. Nothing existing is changed or removed."""
+    from .sources import link
+    rvs = sorted(e["id"] for e in store.nodes("Entity") if e["id"].startswith("rulever:platform:"))
+    plans = [plan_version(store, dirs, rv) for rv in rvs if only is None or rv in only]
+    edges = [link("DERIVED_FROM", p["rv"], t["claim"], key="rule section",
+                  what="the claim's quote stands inside a section of the rule's document whose heading names the rule, "
+                       "found again in the text at the commit the rule names",
+                  document=p["source"], rule_commit=p["document"]["commit"], heading_line=t["section_line"],
+                  heading_text=t["heading"], quote_lines=t["quote_lines"], claim_read_at=t["read_at"], run=run)
+             for p in plans for t in p["tied"]]
+    return {"plans": plans, "written": store.write(edges=edges, written_by=written_by)}

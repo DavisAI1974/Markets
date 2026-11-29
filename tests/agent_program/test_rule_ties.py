@@ -171,7 +171,11 @@ def test_07_4_each_cl_version_is_tied_to_exactly_the_claims_whose_quote_stands_i
         want = set()
         for s in p["sections"]:
             want |= {c["id"] for c in claims if _stands_in(c["attrs"]["quote"], lines[s["line"] - 1:s["end"]])}
-        assert {t["claim"] for t in p["tied"]} == want and len(p["tied"]) == len(want) > 0, rule
+        # a claim of a closed scope (tastytrade platform issue) cannot be rested on: it is set aside, counted, never dropped
+        set_aside = {t["claim"] for t in p["closed_scope"]}
+        assert {t["claim"] for t in p["tied"]} | set_aside == want and not {t["claim"] for t in p["tied"]} & set_aside
+        assert len(p["tied"]) + len(set_aside) == len(want) > 0, rule
+        assert set_aside <= set(given.closed_scope_members()) and not (set(given.closed_scope_members()) & {t["claim"] for t in p["tied"]})
         for t in p["tied"]:                                 # the lines the quote stands on, at the rule's commit
             a, b = t["quote_lines"]
             sec = next(s for s in p["sections"] if s["line"] == t["section_line"])
@@ -216,3 +220,62 @@ def test_07_4_changed_a_claim_whose_quote_is_not_in_the_text_at_the_rules_commit
     assert tied == [] and outside == [] and not_found == [real["id"]]
     tied, outside, not_found = rule_ties.place_claims([real], lines, secs)          # the unchanged real claim is tied
     assert [t["claim"] for t in tied] == [real["id"]] and outside == [] and not_found == []
+
+
+# ---- 07 [5]: the tie: one DERIVED_FROM link from the rule version to each claim; the second run writes nothing new ---------
+
+@pytest.fixture(scope="module")
+def tied_copy(given, dirs, tmp_path_factory):
+    """The graph as given copied once, `tie` run on the copy twice (the report of each is kept)."""
+    dst = tmp_path_factory.mktemp("tied") / "graph"
+    shutil.copytree(GIVEN, dst)
+    store = GraphStore(dirs["markets-data"], graph_dir=dst)
+    first = rule_ties.tie(store, dirs, "run:0368", "code:tools.kgraph.rule_ties@test")
+    again = GraphStore(dirs["markets-data"], graph_dir=dst)                 # read back from the files
+    second = rule_ties.tie(again, dirs, "run:0368", "code:tools.kgraph.rule_ties@test")
+    return dst, first, second
+
+
+def test_07_5_every_claim_of_every_cl_rules_sections_is_tied_with_the_attributes_the_plan_names(given, dirs, tied_copy):
+    dst, first, _ = tied_copy
+    store = GraphStore(dirs["markets-data"], graph_dir=dst)
+    want = {(p["rv"], t["claim"]) for p in first["plans"] for t in p["tied"]}
+    have = {(e["src"], e["dst"]): e for e in store.edges("DERIVED_FROM")
+            if e["src"].startswith(RV) and (store.node(e["dst"]) or {}).get("type") == "Claim"}
+    assert set(have) == want and len(want) == sum(len(p["tied"]) for p in first["plans"]) > 0
+    assert first["written"]["new"] == len(want)
+    for p in first["plans"]:
+        for t in p["tied"]:
+            a = have[(p["rv"], t["claim"])]["attrs"]
+            assert a["document"] == p["source"] and a["rule_commit"] == p["document"]["commit"]
+            assert a["heading_line"] == t["section_line"] and a["heading_text"] == t["heading"]
+            assert a["quote_lines"] == t["quote_lines"] and a["claim_read_at"] == given.node(t["claim"])["attrs"]["source_commit"]
+            assert a["run"] == "run:0368"
+    assert not {s for s, _ in have if "CX" in s}                                  # the thirteen CX: nothing
+
+
+def test_07_5_the_second_run_writes_nothing_new(tied_copy):
+    _, first, second = tied_copy
+    assert second["written"] == {"new": 0, "revised": 0, "unchanged": first["written"]["new"]}
+
+
+def test_07_5_nothing_of_the_graph_as_given_is_changed_or_removed(tied_copy):
+    dst, first, _ = tied_copy
+    grown = {}
+    for f in sorted(Path(GIVEN).rglob("*.jsonl")):
+        rel = f.relative_to(GIVEN)
+        old, new = f.read_text().splitlines(keepends=True), (dst / rel).read_text().splitlines(keepends=True)
+        assert new[:len(old)] == old, f"{rel}: a line of the graph as given is changed or gone"
+        if len(new) > len(old):
+            grown[str(rel)] = len(new) - len(old)
+    assert grown == {"edges/DERIVED_FROM.jsonl": first["written"]["new"]}        # only the new ties were added
+    assert {p.relative_to(GIVEN) for p in Path(GIVEN).rglob("*") if p.is_file()} <= \
+           {p.relative_to(dst) for p in dst.rglob("*") if p.is_file()}
+
+
+def test_07_5_claims_of_a_closed_scope_are_set_aside_with_their_ids_and_the_scope_and_are_not_tied(plans):
+    # the real record: five claims of each of CL16 and CL17's sections are in the tastytrade closed scope
+    assert {r: len(p["closed_scope"]) for r, p in plans.items() if p["closed_scope"]} == {"CL16": 5, "CL17": 5}
+    for r in ("CL16", "CL17"):
+        for t in plans[r]["closed_scope"]:
+            assert t["scope"].startswith("the tastytrade platform") and t["claim"].startswith("claim:")
