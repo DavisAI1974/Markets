@@ -209,8 +209,8 @@ class Layer:
                     kp, kp_empty = np.full(len(kt), -1, np.int64), np.zeros(len(kt), bool)
                 tick = placing_tick(e, kt, kp, tpos, trec)
                 tick = np.where(empty, len(tpos), tick)
-                if e['pos']:
-                    tick = np.where(kp_empty, len(tpos), tick)
+                # a read with no place on the tape (trades leaving the span at a moment with no tick) is placed by its time
+                # alone: its place counts as before every tick's (the feeder's `-1 if p is None`, feed_rows.py:210)
             self.unplaced += int(np.sum(tick >= len(tpos)))
             hit = np.nonzero(wanted[np.minimum(tick, len(tpos))] & (tick < len(tpos)))[0]
             if len(hit):

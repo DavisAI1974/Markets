@@ -22,6 +22,7 @@ from root import research_steps as rs
 DAY = dt.date(2023, 10, 2)
 BRANCH, COMMIT = "root-rows-20231002", "360fdaa2ba692e22d4c68c5a583ca89496533289"
 FIRST = 200
+CACHE = Path("/home/user/tmp-pytest/432-cache")
 MOVE_PREFIX = {"trade leg": "leg", "run of the best bid": "bid_run", "run of the best ask": "ask_run"}
 
 
@@ -37,13 +38,19 @@ def _git(*args, binary=False):
 
 @pytest.fixture(scope="module")
 def folder(tmp_path_factory):
+    """Every part of every layer at COMMIT. The first taking is kept in CACHE (outside the repository; pytest wipes --basetemp), so
+    a later run copies it instead of asking git for ~1 GB again; the files are the record's, byte for byte."""
     dest = Path(tmp_path_factory.getbasetemp()) / "rows"
-    for name in _git("ls-tree", "-r", "--name-only", COMMIT).splitlines():
-        if any(f"-part{n:03d}" in name for n in range(1, 40)) or name.endswith(".png"):
-            continue
-        out = dest / name
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(_git("show", f"{COMMIT}:{name}", binary=True))
+    if not CACHE.exists():
+        part = CACHE.with_name(CACHE.name + ".part")
+        for name in _git("ls-tree", "-r", "--name-only", COMMIT).splitlines():
+            if name.endswith(".png"):          # every part file of every layer is taken, not only part000
+                continue
+            out = part / name
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(_git("show", f"{COMMIT}:{name}", binary=True))
+        part.rename(CACHE)
+    shutil.copytree(CACHE, dest)
     return dest
 
 
@@ -106,7 +113,36 @@ def test_a_layer_of_facts_is_laid_by_its_own_stored_column_as_a_list(ran, folder
         assert (s["move"], s["step"]) in list(zip(m, k))
     # a layer with no row at the tick is empty there, never 0
     quiet = t.column("calc-chain_peaks-facts.known_position").to_pylist()
-    assert any(v is None for v in quiet) and not any(v == [0] or v == 0 for v in quiet)
+    stored = _stored(folder, "calc-chain_peaks-facts-20231002-part000.parquet", key=None, columns=["known_position"])
+    count = {}
+    for r in stored:
+        count[r["known_position"]] = count.get(r["known_position"], 0) + 1
+    assert quiet == [[s["known_position"]] * count[s["known_position"]] if s["known_position"] in count else None for s in steps]
+    assert any(v is None for v in quiet) and any(v is not None for v in quiet)
+
+
+def test_every_part_file_of_a_layer_is_read(ran, folder):
+    laid = ran["receipt"]["layers_laid"]
+    for layer, stem in (("calc-research_columns", "calc-research_columns-20231002-part*.parquet"),
+                        ("book-pictures", "book-pictures-20231002-part*.parquet"), ("rows", "rows-20231002-part*.parquet")):
+        assert laid[layer]["files"] == len(list(folder.glob(stem))) > 1
+
+
+def test_the_book_pictures_of_a_ticks_trade_are_laid_value_by_value(ran, folder):
+    import pyarrow.parquet as pq
+    t, steps = ran["table"], _steps(folder)[:FIRST]
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    here = pa.array(sorted({s["known_position"] for s in steps}))
+    by_pos = {}
+    for path in sorted(folder.glob("book-pictures-20231002-part*.parquet")):
+        table = pq.read_table(path)
+        for r in table.filter(pc.is_in(table.column("picture_position"), here)).to_pylist():
+            by_pos.setdefault(r["picture_position"], []).append(r)
+    assert by_pos
+    for col in ("picture_position", "order_number", "price", "size", "side", "place_in_line", "why", "carried_over_weekend"):
+        got = t.column(f"book-pictures.{col}").to_pylist()
+        assert got == [[r[col] for r in by_pos[s["known_position"]]] if s["known_position"] in by_pos else None for s in steps], col
 
 
 def test_what_is_kept_afterwards_is_in_its_own_group_and_what_is_out_is_not_written(ran, folder):
@@ -149,13 +185,29 @@ def test_the_stored_steps_in_all_on_a_moves_first_step_row_agrees_with_the_subtr
 
 
 # ------------------------------------------------------------------------------------------------ P2
-def test_the_leakage_rule_holds_on_every_line_and_values_were_compared(ran):
+def test_the_leakage_rule_holds_on_every_line_and_values_were_compared(ran, folder):
     leak = ran["receipt"]["leakage"]
     assert leak["lines_checked"] == FIRST and leak["values_checked"] > FIRST
     t = ran["table"]
     assert t.column("step_line.known_received_time_ns").to_pylist() == t.column("rows.received_time_ns").to_pylist()
-    for lay in ("crypto-ng-tick-line-20s", "crypto-ng-tick-lean-60s", "info-measure"):
-        for at, rec in zip(t.column(f"{lay}.moment_received_ns").to_pylist(), t.column("rows.received_time_ns").to_pylist()):
+    import bisect
+    import pyarrow.parquet as pq
+    sheet = pq.read_table(folder / "rows-20231002-part000.parquet", columns=["position_on_tape", "received_time_ns"]).to_pylist()
+    keys = [(r["received_time_ns"], r["position_on_tape"]) for r in sheet]
+    steps = _steps(folder)[:FIRST]
+    for lay, rel in (("crypto-ng-tick-line-20s", "crypto-ng-tick/crypto-ng-tick-line-20s-20231002.parquet"),
+                     ("crypto-ng-tick-lean-60s", "crypto-ng-tick/crypto-ng-tick-lean-60s-20231002.parquet"),
+                     ("info-measure", "info-measure/info-measure-20231002.parquet")):
+        placed = {}                      # the first tick whose (received, position) is at or after the line's own key
+        for r in _stored(folder, rel, key=None):
+            k = bisect.bisect_left(keys, (r["moment_received_ns"], r["position_on_tape"]))
+            if k == len(keys):         # known only after the last row of part000: no step of the first 200 stands there
+                continue
+            placed.setdefault(sheet[k]["position_on_tape"], []).append(r["moment_received_ns"])
+        want = [placed.get(s["known_position"]) for s in steps]
+        assert t.column(f"{lay}.moment_received_ns").to_pylist() == want, lay
+        assert any(w is not None for w in want)
+        for at, rec in zip(want, t.column("rows.received_time_ns").to_pylist()):
             assert at is None or all(x <= rec for x in at)
 
 
@@ -175,7 +227,7 @@ def test_one_value_placed_earlier_than_its_key_stops_the_run_and_nothing_is_writ
     out = Path(tmp_path_factory.getbasetemp()) / "out-leak"
     with pytest.raises(checks.CheckFailed, match="LEAKAGE"):
         rs.run(DAY, folder, out, first=20)
-    assert not list(out.glob("*")) if out.exists() else True
+    assert not out.exists() or list(out.glob("*")) == []
 
 
 # ------------------------------------------------------------------------------------------------ P3
@@ -190,7 +242,7 @@ def test_a_count_that_differs_from_the_stored_table_stops_before_anything_is_wri
     out = Path(tmp_path_factory.getbasetemp()) / "out-count"
     with pytest.raises(checks.CheckFailed, match="45340 step lines; the plan says 45341"):
         rs.run(DAY, folder, out, first=20)
-    assert not out.exists() or not list(out.glob("*"))
+    assert not out.exists() or list(out.glob("*")) == []
 
 
 def test_the_receipt_names_the_counts_the_layers_laid_and_not_laid_the_kept_and_the_commit(ran):
