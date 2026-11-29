@@ -425,3 +425,51 @@ def test_08_2_a_file_the_command_writes_to_the_place_of_its_input_is_refused(giv
     rc = rule_ties.main(["cited-claims", "--claim-file", str(cond4), "--write-revised", str(cond4),
                          "--data", str(dirs["markets-data"]), "--graph-dir", GIVEN])
     assert rc == 2 and json.loads(cond4.read_text())["rests_on"][-1]["kind"] == "rule"      # the first is kept as it is
+
+
+# ---- 08 [3]: register takes the revised file as revision 2; what grounding then shows -----------------------------------
+
+from tools.kgraph import defend, grounding
+
+CID = "claim:reg-0a407e8e67f2"
+
+
+@pytest.fixture(scope="module")
+def registered(given, dirs, cond4, tmp_path_factory):
+    work = tmp_path_factory.mktemp("reg")
+    revised = work / "condition-4.json"
+    assert rule_ties.main(["cited-claims", "--claim-file", str(cond4), "--write-revised", str(revised),
+                           "--data", str(dirs["markets-data"]), "--graph-dir", GIVEN]) == 0
+    dst = work / "graph"
+    shutil.copytree(GIVEN, dst)
+    before = GraphStore(dirs["markets-data"], graph_dir=dst)
+    assert before.node(CID)["rev"] == 1
+    paths_before = grounding.check_node(before, CID, dirs)["supporting_paths"]
+    out = defend.register(before, revised, "run:0119", dirs)                 # run:0119 first registered the claim
+    after = GraphStore(dirs["markets-data"], graph_dir=dst)
+    return dst, out, after, paths_before
+
+
+def test_08_3_register_takes_the_revised_file_as_revision_2_with_the_claim_grounds_named(registered):
+    dst, out, after, _ = registered
+    assert out["claim"] == CID and out["revised"] == 1
+    n = after.node(CID)
+    assert n["rev"] == 2 and len(after.history(CID)) == 2
+    assert [g["id"] for g in n["attrs"]["rests_on"] if g["kind"] == "claim"] == \
+        ["claim:846735cb6005", "claim:ad245738bc92", "claim:a7602c88940d"]
+    ties = {e["dst"] for e in after.edges("DERIVED_FROM") if e["src"] == CID and (after.node(e["dst"]) or {}).get("type") == "Claim"}
+    assert ties == {"claim:846735cb6005", "claim:ad245738bc92", "claim:a7602c88940d"}
+    assert after.history(CID)[0]["attrs"]["hypothesis"] == n["attrs"]["hypothesis"]       # revision 1 is kept, same words
+
+
+def test_08_3_grounding_node_shows_a_path_and_each_read_claim_it_names_has_one_too(dirs, registered):
+    dst, _, after, paths_before = registered
+    g = grounding.check_node(after, CID, dirs)
+    assert g["decision"] is None and g["supporting_paths"]                      # a path is shown
+    for cid in ("claim:846735cb6005", "claim:ad245738bc92", "claim:a7602c88940d"):
+        r = grounding.check_claim(after, cid, dirs)
+        assert r["decision"] in (None, "unread") and r["supporting_paths"], cid
+    # What grounding does NOT do (characterised, so that it trips the day grounding follows a claim's DERIVED_FROM to
+    # claims for a claim that is not an inference): the path it shows for this claim is the one it showed at revision 1,
+    # the SUPPORTS link from CLAUDE.md; the new ties are in the graph but are not walked for a non-inference claim.
+    assert g["supporting_paths"] == paths_before
