@@ -20,25 +20,31 @@ import pytest
 from tools.kgraph import extract, rule_ties
 from tools.kgraph.store import GraphStore
 
-GIVEN = os.environ.get("RULE_TIES_GRAPH")
+GRAPH_AT = "94d4f788"      # the markets-data commit whose graph (the second write: the fourteen reads, no tie, no revision 2) is read
+GIVEN = None               # set by the `dirs` fixture: the graph of GRAPH_AT read from git into a scratch folder
+# RULE_TIES_GRAPH, when set, overrides GRAPH_AT with a folder of a graph (a scratch graph); said here, off by default.
 EVIDENCE_CL = "tasks/family-research-20261022/research-union-current/strategy-20261123-claude/EVIDENCE.md"
 VERSIONS_CL = "tasks/family-research-20261022/research-union-current/strategy-20261123-claude/VERSIONS.md"
 EVIDENCE_CX = "tasks/family-research-20261022/research-union-current/strategy-20261123-codex/EVIDENCE.md"
 RV = "rulever:platform:"
 
 
-def _need_graph():
-    if not GIVEN or not (Path(GIVEN) / "nodes").is_dir():
-        pytest.skip("RULE_TIES_GRAPH is not set (or has no nodes/): the real record these checks read is not named yet")
-
-
 @pytest.fixture(scope="module")
-def dirs():
-    _need_graph()
-    root = os.environ.get("MARKETS_DATA") or "/home/user/markets-data"
-    d = extract.repo_dirs(Path(root), None, None)
+def dirs(tmp_path_factory):
+    global GIVEN
+    root = Path(os.environ.get("MARKETS_DATA") or "/home/user/markets-data")
+    d = extract.repo_dirs(root, None, None)
     if "paper-trading-platform" not in d:
         pytest.skip("no paper-trading-platform checkout beside Markets")
+    if os.environ.get("RULE_TIES_GRAPH"):
+        GIVEN = os.environ["RULE_TIES_GRAPH"]
+        return d
+    if subprocess.run(["git", "-C", str(root), "cat-file", "-e", GRAPH_AT + "^{commit}"]).returncode != 0:
+        pytest.skip(f"markets-data commit {GRAPH_AT} is not in the checkout {root}: the real record is not there")
+    work = tmp_path_factory.mktemp("graphat")
+    arc = subprocess.run(["git", "-C", str(root), "archive", GRAPH_AT, "graph"], capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", str(work)], input=arc.stdout, check=True)
+    GIVEN = str(work / "graph")
     return d
 
 
