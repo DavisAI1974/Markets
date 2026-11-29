@@ -89,8 +89,15 @@ def test_a_builders_outcome_text_names_the_author(world):
         assert a["authoring_run"] == "run:0087", f
         assert a["authoring_basis"].startswith("outcome text of a builder") and "not from a field" in a["authoring_basis"]
     # record: run 88 (builder) outcome names Markets 6fdd4e1, ad57e2b, 131a9dc, 1e9a7c5
-    for rel in ("tools/decider/programs/loop_decider.py", "tools/ratchet/programs/platform_decider.md"):
-        assert _node(world, "Markets", rel)["attrs"]["authoring_run"] == "run:0088", rel
+    assert _node(world, "Markets", "tools/decider/programs/loop_decider.py")["attrs"]["authoring_run"] == "run:0088"
+    # platform_decider.md was added by 131a9dc (run 88) and changed since (904506f, point 9 of ticket 39, which the newest
+    # line of its run no longer names): its LAST commit is no longer run 88's. What stays true is that the node holds the
+    # file's last commit as git gives it, and that the ingest's rule gives run 88 the commit run 88 pushed.
+    pd = _node(world, "Markets", "tools/ratchet/programs/platform_decider.md")["attrs"]
+    assert pd["version"] == git(MARKETS, "log", "-1", "--format=%H", "--", "tools/ratchet/programs/platform_decider.md")
+    added = git(MARKETS, "rev-parse", "131a9dc")
+    got = ingest_artifacts.authorship("Markets", added, world["snap"]["runs"], {}, {})
+    assert got["authoring_run"] == "run:0088" and got["authoring_basis"].startswith("outcome text of a builder")
     mine = [e["src"] for e in world["store"].edges("PRODUCED") if e["dst"] == "artifact:Markets:tools/decider/programs/decider_v1.py"]
     assert sorted(mine) == ["commit:Markets:04f4378612", "run:0087"]
 
