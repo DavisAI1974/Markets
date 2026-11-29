@@ -464,3 +464,79 @@ def test_null_path_key_with_a_string_sibling_path_key_is_read_by_the_sibling(cap
     row = [ln for ln in out if ln.startswith("experiments/trials.jsonl |")][0]
     assert "experiments/MANIFEST.json: bytes equal, sha256 equal (path as written)" in row
     assert _counts(out)["manifests_with_entries_not_read"] == "0"
+
+
+# ---- the verb `write`: real folders, on a scratch clone of the real checkout (never the real one) ----
+
+FOLDER = f"{PAPER}"
+OLD_FOLDER = "tasks/family-research-20261022/research-union-current/desktop-peak-lives-on-clock-20261117"
+
+
+def _clone(tmp_path, root):
+    scratch = tmp_path / "md"
+    subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(root), str(scratch)], check=True)
+    subprocess.run(["git", "-C", str(scratch), "checkout", "-q", "HEAD", "--", FOLDER, OLD_FOLDER], check=True)
+    return scratch
+
+
+def _commit(scratch, msg):
+    subprocess.run(["git", "-C", str(scratch), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(scratch), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", msg], check=True)
+
+
+def test_write_adds_an_entry_for_each_committed_file_from_the_blob_and_a_second_run_adds_nothing(capsys, tmp_path):
+    from tools.kgraph.manifest_check import main as run
+    root = _root()
+    scratch = _clone(tmp_path, root)
+    folder = scratch / FOLDER
+    assert not (folder / "MANIFEST.json").exists()
+    committed = subprocess.run(["git", "-C", str(scratch), "ls-tree", "-r", "--name-only", "HEAD", "--", FOLDER],
+                               capture_output=True, text=True, check=True).stdout.split("\n")
+    committed = [c for c in committed if c]
+    assert run(["write", "--data", str(scratch), "--folder", FOLDER, "--source", "the paper-trading folder of markets-data"]) == 0
+    out = capsys.readouterr().out
+    assert f"added={len(committed)} already_there=0" in out
+    doc = json.loads((folder / "MANIFEST.json").read_text(encoding="utf-8"))
+    by = {e["path"]: e for e in doc["files"]}
+    assert set(by) == set(committed) and f"{FOLDER}/MANIFEST.json" not in by
+    for name in ("BRIEF_STANDING_20261124.md", "KEYS_WHERE_THEY_ARE.md", "MISSING_PIECES_20261124.md"):
+        path = f"{FOLDER}/{name}"
+        size = int(subprocess.run(["git", "-C", str(scratch), "cat-file", "-s", f"HEAD:{path}"], capture_output=True, text=True, check=True).stdout)
+        sha = subprocess.run(["sha256sum", str(scratch / path)], capture_output=True, text=True, check=True).stdout.split()[0]
+        assert by[path]["bytes"] == size and by[path]["sha256"] == sha
+        assert by[path]["source"] == "the paper-trading folder of markets-data"
+    before = (folder / "MANIFEST.json").read_bytes()
+    assert run(["write", "--data", str(scratch), "--folder", FOLDER, "--source", "other"]) == 0
+    again = capsys.readouterr().out
+    assert "nothing to write" in again and "added=0" in again
+    assert (folder / "MANIFEST.json").read_bytes() == before
+    # `list` over the files of the folder names none without an entry
+    _commit(scratch, "manifest")
+    first = subprocess.run(["git", "-C", str(scratch), "log", "--diff-filter=A", "--format=%H", "--", FOLDER],
+                           capture_output=True, text=True, check=True).stdout.split()[-1]
+    code = run(["list", "--data", str(scratch), "--range", f"{first}^..HEAD"])
+    lines = capsys.readouterr().out.splitlines()
+    mine = [ln for ln in lines if ln.startswith(FOLDER + "/") and not ln.startswith(FOLDER + "/MANIFEST.json")]
+    assert code == 0 and mine and not [ln for ln in mine if "no manifest holds an entry for it" in ln]
+
+
+def test_write_leaves_an_entry_already_there_as_it_was_and_refuses_a_file_with_uncommitted_changes(capsys, tmp_path):
+    from tools.kgraph.manifest_check import main as run
+    root = _root()
+    scratch = _clone(tmp_path, root)
+    mpath = scratch / OLD_FOLDER / "MANIFEST.json"
+    old_text = mpath.read_text(encoding="utf-8")
+    old = json.loads(old_text)["files"]
+    assert run(["write", "--data", str(scratch), "--folder", OLD_FOLDER, "--source", "s"]) == 0
+    new_text = mpath.read_text(encoding="utf-8")
+    new = json.loads(new_text)["files"]
+    assert new[:len(old)] == old
+    old_lines = [ln for ln in old_text.splitlines() if ln.strip()]
+    assert all(ln in new_text.splitlines() for ln in old_lines if ln.strip() not in ("]", "}"))
+    # change: one committed file of the scratch copy gets one added line, uncommitted
+    target = next(scratch.joinpath(OLD_FOLDER).glob("*.py"))
+    target.write_text(target.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+    snapshot = mpath.read_bytes()
+    assert run(["write", "--data", str(scratch), "--folder", OLD_FOLDER, "--source", "s"]) == 2
+    assert target.name in capsys.readouterr().out
+    assert mpath.read_bytes() == snapshot
