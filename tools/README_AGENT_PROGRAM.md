@@ -93,8 +93,11 @@ Tokens are estimated at 4 characters a token.
 5. `python3 -m tools.kgraph.extract coverage` and `python3 -m tools.kgraph check` (the loader marks what belongs
    to the tastytrade platform as it loads; `check` lists anything left unmarked)
 6. Consolidation (ticket 46), the last step of every read: `python3 -m tools.kgraph.consolidate brief --read run:00NN
-   --out brief.txt` (the candidate pairs for that read's claims only: each against the earlier claims that mention
-   the same thing; none cut), give `brief.txt` to a reader (it returns `{"pairs": [...]}`; an empty list is a real
+   --out brief.txt` (the candidate pairs for that read's claims only: each against the earlier claims it shares
+   something specific with: a named thing named by at most 19 claims of the graph, or two uncommon words (the rule and
+   its figures are in the module's docstring); the pairs the older rule, any shared named thing, would also have
+   proposed are counted at the brief's foot by reason, and `brief --wide` lists them all; a claim with no candidate
+   pair is marked "no candidate" on the read's Task), give `brief.txt` to a reader (it returns `{"pairs": [...]}`; an empty list is a real
    answer), keep the answer under `graph/reads/`, then `python3 -m tools.kgraph.consolidate apply --read run:00NN
    --pairs graph/reads/<file> --run run:00MM`. Each pair is its own later-over-earlier link and can be taken back with
    `python3 -m tools.kgraph.resolve undo --edge <id> --reason ... --run run:00MM` (nothing is deleted). A read is NOT
