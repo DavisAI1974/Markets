@@ -53,7 +53,7 @@ CONTRACT_FILE = "tools/decider/programs/README.md"
 
 RULES = """- Every condition names what it rests on: a rule text, a claim id of the graph, or Greg's words. A condition with no source is marked INFERENCE in a comment.
 - No number without a source: each number in the code has a comment saying where it comes from (a packet line, a claim, Greg's words).
-- When the packet gives no ground for a condition, the answer is take (the platform as it runs today takes every signal).
+- A condition that cannot be read because the packet does not hold its data at the signal's tick gives skip, saying what was missing; with the data there and no condition against the signal, the answer is take.
 - decide() never raises: a packet with a missing line or field still gets an answer.
 - Standard library only. No file is opened, no process started, no network. Nothing of Markets is imported.
 - The hold rule in force (hold until the trade gives back 20% of its highest open profit) is not yours to change.
