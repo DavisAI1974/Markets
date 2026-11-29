@@ -333,9 +333,9 @@ SessionStart hook. `using-agent-skills` is the router. Proven on Codex; Greg: "a
   (`release_book_signal.py`, `kalshi_score.py`, `kalshi_weather_forecast.py`), findings `*.md`.
 - **`KALSHI_BUILD_SCOPE.md`** — the build scope / thesis.
 - **`odcore/`** — the OD toolkit (below).
-- **`.claude/agents/`** — subagents with the Skill tool and the aws-mcp skill/doc tools: `aws-skills-guide`
-  (plans from the AWS agent skills), `aws-infra-reviewer` (reviews repo AWS code), `aws-operator`
-  (read-only account inspection). The Frankie role agents live on `ccr-d2f8f826-iefeah-frankie`.
+- **`.claude/agents/`** — the four role agents (scout, builder, reviewer, frankie-performance-auditor; see "Agent roles"
+  at the top of the file). The three AWS agents (`aws-skills-guide`, `aws-infra-reviewer`, `aws-operator`) were retired on
+  Greg's word of 2026-11-29 ("16 retire the 3"; AWS is not available) and stay in git's history.
 - **`.claude/skills/`** — session rituals: `kalshi-session-start` (branch/data/accrual checks),
   `kalshi-backtest` (the mandatory evaluation discipline), `kalshi-roll` (Pyth front-month roll).
   GitHub house rules: `repo-conventions` (branches, commits, `[skip ci]`), `actions-operations` (workflow
