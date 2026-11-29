@@ -301,7 +301,8 @@ class Server:
         """The whole of every layer beside the brief: state.json (the question's state, whole), layers.json (every
         other layer, whole, each row with its id; a stored plane by its count) and planes_since.json (the plane rows made
         known since the previous question, its earlier files named). Nothing is dropped; the text is the head of each.
-        Beside them afterwards_layers.json, for learning only. Returns the breaches of the two files' own checks
+        The after-the-fact file is written beside the question's folder (a sibling folder afterwards-<question's folder
+        name>), for learning only; nothing in the question's folder points to it. Returns the breaches of the two files' own checks
         (planes_since.json, the afterwards file); empty when none."""
         breach = []
         if pk.get("state") is not None:
@@ -327,8 +328,11 @@ class Server:
             after_doc = sp.afterwards_layers(self.store, pk["trade_day"], pk["moment_ns"],
                                              sp.planes_named(self.store, pk["trade_day"], self.platform),
                                              plane_after=plane_after)
-            write_whole(box / "afterwards_layers.json", json.dumps(after_doc, sort_keys=True) + "\n")
-            breach += [f"afterwards_layers.json: {b}" for b in sp.afterwards_check(after_doc, pk["moment_ns"])]
+            after_doc["decision_id"] = f"decision-{int(box.name.removeprefix('q-'))}"   # the decision it belongs to
+            after_dir = box.parent / f"afterwards-{box.name}"      # beside the question's folder, never in it
+            after_dir.mkdir(exist_ok=True)
+            write_whole(after_dir / "afterwards_layers.json", json.dumps(after_doc, sort_keys=True) + "\n")
+            breach += [f"the after-the-fact file: {b}" for b in sp.afterwards_check(after_doc, pk["moment_ns"])]
             write_json(box / "layers.json", {n: {k: v for k, v in l.items() if k != "in_text"}
                                              for n, l in pk["layers"].items()
                                              if "rows" in l or l.get("where") == "planes_since.json"})
