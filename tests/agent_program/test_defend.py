@@ -878,3 +878,23 @@ def test_build_notes_say_the_revises_link_is_built_beside_the_line_that_said_not
     first = next(i for i, l in enumerate(lines) if "Not built yet: a REVISES link on a revision" in l)
     later = [l for l in lines[first + 1:] if "the REVISES link between claim files is built (Markets dc44b3a)" in l]
     assert later, "the note that says the REVISES link is built is gone, or stands before the line that said not yet"
+
+
+def test_the_other_bytes_of_the_same_claim_are_stored_on_the_claim_file_artifact_and_shown(world):
+    s = world["store"]
+    cid = _reg(world, "otherbytes", name="ob1.json")["claim"]
+    art = _artifacts(s, cid)[0]
+    first_sha = art["attrs"]["sha256"]
+    p = world["tmp"] / "ob2.json"                                     # same content, other bytes
+    p.write_text(json.dumps(_claim(world, "otherbytes"), indent=2), encoding="utf-8")
+    second = hashlib.sha256(p.read_bytes()).hexdigest()
+    assert second != first_sha
+    n_art, rev = len(s.nodes("Artifact")), s.node(cid)["rev"]
+    defend.register(s, p, PROPOSER)
+    defend.register(s, p, PROPOSER)                                   # again: nothing more is added
+    node = s.node(art["id"])
+    assert node["attrs"]["other_bytes"] == [{"sha256": second, "run": PROPOSER}]
+    assert node["attrs"]["sha256"] == first_sha and node["attrs"]["claim_file"] == art["attrs"]["claim_file"]
+    assert [l["attrs"]["sha256"] for l in s.history(art["id"])] == [first_sha] * len(s.history(art["id"]))   # the first bytes stay on every line
+    assert len(s.nodes("Artifact")) == n_art and s.node(cid)["rev"] == rev
+    assert second in defend.show(s, cid, PROPOSER)
