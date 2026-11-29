@@ -78,3 +78,18 @@ def test_07_1_where_the_rule_file_and_the_link_differ_it_is_said_and_the_rule_fi
     d = rule_ties.compare_document(link, field)
     assert d["differs"] is True and d["path"] == VERSIONS_CL and d["commit"].startswith("af2a0efa")
     assert "differ" in d["said"]
+
+
+# ---- 07 [2]: a document that is not read into claims gives no tie, and the reason ---------------------------------
+
+def test_07_2_the_thirteen_cx_versions_get_no_tie_and_the_reason_the_cl_versions_have_claims_to_look_in(given, dirs):
+    cx, cl = [], []
+    for rv in _platform_versions(given):
+        p = rule_ties.plan_version(given, dirs, rv["id"])
+        (cx if rv["attrs"]["rule"].startswith("CX") else cl).append(p)
+    assert len(cx) == 13 and len(cl) == 17
+    for p in cx:
+        assert p["document_claims"] == 0 and p["tied"] == []
+        assert p["reason"] == "the document it points at is not read into claims"
+    by = {p["rule"]: p["document_claims"] for p in cl}
+    assert {by[f"CL{n:02d}"] for n in range(1, 16)} == {259} and by["CL16"] == by["CL17"] == 626

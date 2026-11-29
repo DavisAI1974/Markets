@@ -58,3 +58,24 @@ def document_of(store, rv_id: str, platform_dir) -> dict:
     out = compare_document(links[0], field)
     out["rule_file_read"] = field is not None
     return out
+
+
+NOT_READ = "the document it points at is not read into claims"
+
+
+def source_id(repo: str, path: str) -> str:
+    """The id of a document as a claim's `source` names it (extract.py: `src:<repo>:<path>`)."""
+    return f"src:{repo}:{path}"
+
+
+def plan_version(store, dirs, rv_id: str) -> dict:
+    """What one rule version of the own platform is tied to, and why not when it is tied to nothing."""
+    rv = store.node(rv_id)
+    doc = document_of(store, rv_id, dirs["paper-trading-platform"])
+    sid = source_id(doc["repo"], doc["path"])
+    claims = sorted((c for c in store.nodes("Claim") if c["attrs"].get("source") == sid), key=lambda c: c["id"])
+    out = {"rv": rv_id, "rule": rv["attrs"]["rule"], "document": doc, "source": sid,
+           "document_claims": len(claims), "tied": [], "reason": None}
+    if not claims:
+        out["reason"] = NOT_READ
+    return out
