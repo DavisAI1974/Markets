@@ -391,3 +391,37 @@ def test_08_1_the_command_prints_each_cited_ground_with_its_ids_and_lines(dirs, 
     assert rc == 0 and out.count("cited ground rests_on[") == 2
     assert "claim:846735cb6005: lines 382-382" in out and "claim:a7602c88940d: lines 386-386" in out
     assert "set aside claim:reg-0a407e8e67f2: this claim file's own claim" in out and "counts: claims 2, set aside 2" in out
+
+
+# ---- 08 [2]: the revised claim file: the first file with the claim grounds added to rests_on, nothing else -----------------
+
+import difflib
+
+
+def test_08_2_the_revised_file_differs_from_the_first_only_in_the_added_claim_grounds(given, dirs, cond4, tmp_path):
+    out = tmp_path / "condition-4.json"
+    rc = rule_ties.main(["cited-claims", "--claim-file", str(cond4), "--write-revised", str(out),
+                         "--data", str(dirs["markets-data"]), "--graph-dir", GIVEN])
+    assert rc == 0 and out.exists()
+    old, new = json.loads(cond4.read_text()), json.loads(out.read_text())
+    added = [{"kind": "claim", "id": i} for i in ("claim:846735cb6005", "claim:ad245738bc92", "claim:a7602c88940d")]
+    assert {k: v for k, v in new.items() if k != "rests_on"} == {k: v for k, v in old.items() if k != "rests_on"}
+    assert new["rests_on"][:len(old["rests_on"])] == old["rests_on"]            # the cited and rule grounds stay, in order
+    assert new["rests_on"][len(old["rests_on"]):] == added
+    assert len(old["rests_on"]) == 9 and sum(g["kind"] == "cited" for g in new["rests_on"]) == 2
+    assert "-0.20" in new["hypothesis"] and new["falsifiers"] == old["falsifiers"]      # the figure and the falsifiers stay
+    # as text: no line of the first file is removed or changed; the second only has lines added (a comma line after the
+    # last old ground, and the three grounds)
+    diff = [l for l in difflib.unified_diff(cond4.read_text().splitlines(), out.read_text().splitlines(), lineterm="", n=0)
+            if l[:1] in "+-" and l[:3] not in ("+++", "---")]
+    assert [l for l in diff if l[0] == "-"] == []
+    assert [l[1:] for l in diff] == ["  },"] + ["  {", '   "kind": "claim",', '   "id": "claim:846735cb6005"', "  },"] + \
+        ["  {", '   "kind": "claim",', '   "id": "claim:ad245738bc92"', "  },"] + \
+        ["  {", '   "kind": "claim",', '   "id": "claim:a7602c88940d"']
+    assert out.read_text().endswith("\n") and rule_ties.revised_text(old, added) == out.read_text()
+
+
+def test_08_2_a_file_the_command_writes_to_the_place_of_its_input_is_refused(given, dirs, cond4):
+    rc = rule_ties.main(["cited-claims", "--claim-file", str(cond4), "--write-revised", str(cond4),
+                         "--data", str(dirs["markets-data"]), "--graph-dir", GIVEN])
+    assert rc == 2 and json.loads(cond4.read_text())["rests_on"][-1]["kind"] == "rule"      # the first is kept as it is

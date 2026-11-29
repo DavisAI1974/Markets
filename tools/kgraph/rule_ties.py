@@ -247,6 +247,16 @@ def cited_claims(store, dirs, claim_file) -> list[dict]:
     return out
 
 
+def revised_text(claim_file: dict, ids: list[str]) -> str:
+    """The claim file as the claim's next revision: the same file with one {"kind": "claim", "id": ...} ground added
+    to the end of rests_on for each id; every other key and ground as it stood (the layout of the file as the first was
+    written: indent 1, the characters as they are, a newline at the end)."""
+    import json
+    d = json.loads(json.dumps(claim_file))
+    d["rests_on"] = list(d.get("rests_on", [])) + [{"kind": "claim", "id": i} if isinstance(i, str) else i for i in ids]
+    return json.dumps(d, indent=1, ensure_ascii=False) + "\n"
+
+
 def main(argv=None) -> int:
     import argparse
     import json
@@ -265,11 +275,23 @@ def main(argv=None) -> int:
     t.add_argument("--run", required=True)
     c = sub.add_parser("cited-claims", parents=[common])
     c.add_argument("--claim-file", required=True)
+    c.add_argument("--write-revised", help="write the claim file as its next revision (the claim grounds added) here")
     a = ap.parse_args(argv)
     store = GraphStore(a.data, graph_dir=a.graph_dir)
     dirs = repo_dirs(store.data_root, a.markets, a.platform)
     if a.verb == "cited-claims":
-        for row in cited_claims(store, dirs, a.claim_file):
+        rows = cited_claims(store, dirs, a.claim_file)
+        if a.write_revised:
+            import json
+            target = Path(a.write_revised)
+            if target.exists():
+                print(f"refused: {target} exists; the first file and any file already written are kept as they are", file=sys.stderr)
+                return 2
+            ids = list(dict.fromkeys(x["claim"] for row in rows for x in row["claims"]))
+            first = json.loads(Path(a.claim_file).read_text(encoding="utf-8"))
+            have = {g.get("id") for g in first.get("rests_on", []) if g.get("kind") == "claim"}
+            target.write_text(revised_text(first, [i for i in ids if i not in have]), encoding="utf-8")
+        for row in rows:
             print(f"cited ground rests_on[{row['ground']}]: {row['repo']}:{row['path']} at {row['commit']} lines "
                   f"{row['line_start']}-{row['line_end']}")
             for x in row["claims"]:
