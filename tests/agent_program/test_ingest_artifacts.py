@@ -57,11 +57,14 @@ def world(tmp_path_factory):
     git_before = _heads(root)
     snap = ingest_artifacts.read_snapshot(root, dirs)
     git_after = _heads(root)
-    first = ingest_artifacts.ingest(store, snap)
-    second = ingest_artifacts.ingest(store, snap)                        # the same snapshot twice
-    third = ingest_artifacts.ingest(store, dict(snap, read_at="2099-01-01T00:00:00Z"))   # same state, read later
+    ingest_artifacts.ingest(store, snap)                                 # the scratch copy of the real graph holds the Artifact nodes the checks read
+    # the idempotence checks run on the graph of f9c4212a (no Artifact node yet), never on the real graph as it stands: once a real
+    # ingest_artifacts has brought the real graph to the current versions, a first ingest into it writes nothing new
+    first = ingest_artifacts.ingest(store_b, snap)
+    second = ingest_artifacts.ingest(store_b, snap)                      # the same snapshot twice
+    third = ingest_artifacts.ingest(store_b, dict(snap, read_at="2099-01-01T00:00:00Z"))   # same state, read later
     store = GraphStore(root, graph_dir=g)
-    return {"store": store, "root": root, "dirs": dirs, "snap": snap, "before_problems": before_problems,
+    return {"store": store, "fresh": store_b, "root": root, "dirs": dirs, "snap": snap, "before_problems": before_problems,
             "text_before": text_before, "git": (git_before, git_after), "ingests": (first, second, third),
             "after_problems": store.check_all(),
             "text_after": context.build(store, None, 6000, dirs=dirs)["text"]}
@@ -310,7 +313,7 @@ def test_a_null_figure_writes_no_metric(world):
 
 def test_the_same_snapshot_ingested_twice_writes_nothing_new(world):
     first, second, third = world["ingests"]
-    assert first["written"]["new"] > 0
+    assert first["written"]["new"] > 0      # into the graph of f9c4212a, which holds no Artifact node
     assert second["written"]["new"] == 0 and second["written"]["revised"] == 0
     # the same state read at a later time: still nothing new (first_read_at is the first read of a state)
     assert third["written"]["new"] == 0 and third["written"]["revised"] == 0
