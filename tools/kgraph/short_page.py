@@ -113,6 +113,31 @@ RULE_SECTIONS = ("Agent roles", "FRANKIE / BOSS standing rules", "The trading ru
                  "Branch & data discipline")
 
 
+def first_sentence(rest: str) -> str:
+    """The first sentence of `rest` (the text after a bullet's bold lead, wrapped lines already joined by one space):
+    up to and including the first '.' that is followed by a space or the end and is not inside backticks, double
+    quotes or parentheses. With no such full stop, all of `rest` (the end of the bullet). Nothing is reworded."""
+    rest = rest.strip()
+    tick = quote = False
+    depth = 0
+    for i, c in enumerate(rest):
+        if c == "`":
+            tick = not tick
+        elif tick:
+            continue
+        elif c == '"':
+            quote = not quote
+        elif quote:
+            continue
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth = max(0, depth - 1)
+        elif c == "." and depth == 0 and (i + 1 == len(rest) or rest[i + 1] == " "):
+            return rest[:i + 1]
+    return rest
+
+
 def standing_rules(markets: Path) -> str:
     """The bold lead of every top-level rule bullet of CLAUDE.md under the five named sections, word for word, with
     its line number; a bullet with no bold lead is given whole. A named section the file no longer has is an error."""
@@ -148,7 +173,12 @@ def standing_rules(markets: Path) -> str:
                 close = text.find("**", 2)
                 if close < 0:
                     raise ShortPageError(f"CLAUDE.md line {n + 1}: a bullet whose bold lead never closes")
+                rest = first_sentence(text[close + 2:])
                 text = text[2:close]
+                out.append(f"- line {n + 1}: {text}")
+                if rest:
+                    out.append(f"  after the lead: {rest}")
+                continue
             out.append(f"- line {n + 1}: {text}")      # no bold lead (the HOLD bullet): the whole bullet, nothing cut
     return "\n".join(out) + "\n"
 

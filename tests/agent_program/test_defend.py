@@ -238,6 +238,13 @@ def test_a_revision_that_drops_a_ground_withdraws_its_link(world):
 
 def test_the_brief_holds_the_claim_and_grounds_and_not_the_proposers_reasoning(world):
     s = world["store"]
+    # the proposer's own words on what it saw of an outcome are the proposer's side: asserted first, so a put-back that
+    # gives them to the reviewer fails here by this assertion and not by a crash further on (reviewer run 279, point 3)
+    seen = _reg(world, "briefed-seen", inference=False, name="bs.json",
+                outcome_visibility={"outcome_seen": True, "what": "WHAT-THE-PROPOSER-SAW-TEXT the first trade day was studied"})["claim"]
+    sb = defend.brief(s, seen)
+    assert "WHAT-THE-PROPOSER-SAW-TEXT" not in sb and "registered after an outcome was seen" not in sb
+    assert "WHAT-THE-PROPOSER-SAW-TEXT" in defend.show(s, seen, PROPOSER)
     cid = _reg(world, "briefed", reasoning_files=["notes/proposer-notes.md"], inference=False)["claim"]
     b = defend.brief(s, cid)
     for k in ("EXACT-CLAIM-TEXT", "SCOPE-TEXT", "BOUNDARIES-TEXT", "HYPOTHESIS-TEXT", world["spec"], world["commit"],
