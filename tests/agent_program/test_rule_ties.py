@@ -93,3 +93,46 @@ def test_07_2_the_thirteen_cx_versions_get_no_tie_and_the_reason_the_cl_versions
         assert p["reason"] == "the document it points at is not read into claims"
     by = {p["rule"]: p["document_claims"] for p in cl}
     assert {by[f"CL{n:02d}"] for n in range(1, 16)} == {259} and by["CL16"] == by["CL17"] == 626
+
+
+# ---- 07 [3]: the rule's own sections, at the commit the rule names -----------------------------------------------------
+
+def _sections_of(given, dirs, rule):
+    rv = next(e for e in _platform_versions(given) if e["attrs"]["rule"] == rule)
+    p = rule_ties.plan_version(given, dirs, rv["id"])
+    return p, [(s["line"], s["end"]) for s in p["sections"]]
+
+
+def test_07_3_every_heading_that_names_the_rule_is_a_section_to_the_line_before_the_next_heading_of_its_level_or_higher(given, dirs):
+    # the real headings of EVIDENCE.md at 46199c5f (12) and VERSIONS.md at af2a0efa (37), read with grep -n '^#' by the
+    # builder; each end is the line before the next heading, the last runs to the end of the file (388 / 785 lines)
+    ev = {"CL01": [(24, 102)], "CL02": [(24, 102)], "CL03": [(103, 130)], "CL04": [(103, 130)],
+          "CL09": [(103, 130), (206, 262)], "CL05": [(131, 186)], "CL06": [(187, 205)],
+          "CL07": [(206, 262)], "CL08": [(206, 262)], "CL10": [(263, 298)], "CL11": [(263, 298)],
+          "CL12": [(299, 319)], "CL13": [(320, 335)], "CL14": [(336, 367)], "CL15": [(368, 388)]}
+    for rule, want in ev.items():
+        assert _sections_of(given, dirs, rule)[1] == want, rule
+    # VERSIONS.md holds two sections for a rule: both are taken, none chosen over the other
+    assert _sections_of(given, dirs, "CL16")[1] == [(270, 289)]
+    assert _sections_of(given, dirs, "CL17")[1] == [(290, 305)]              # ends before "# THE FIRST PROPOSALS" (level 1)
+
+
+def test_07_3_a_document_with_two_sections_for_a_rule_takes_both_and_a_heading_inside_a_code_fence_is_not_one(dirs):
+    lines = rule_ties.document_lines(dirs, "markets-data",
+                                     "46199c5f4af03fde341535a7aff6a0396300cc73", EVIDENCE_CL)
+    assert len(lines) == 388 and lines[0].startswith("# The evidence behind each version")
+    # change: CL12's real text of a heading-like line is not changed; a code fence line pair is put into a copy of the
+    # real lines after line 300 ("```", "## CL12 not a heading", "```") and nothing else; the copy is not written anywhere
+    fenced = lines[:300] + ["```", "## CL12 not a heading", "```"] + lines[300:]
+    real = rule_ties.sections(lines, "CL12")
+    assert [(s["line"], s["end"]) for s in real] == [(299, 319)]
+    again = rule_ties.sections(fenced, "CL12")
+    assert [(s["line"], s["end"]) for s in again] == [(299, 322)]
+
+
+def test_07_3_no_heading_names_the_rule_no_tie_and_the_reason(dirs):
+    lines = rule_ties.document_lines(dirs, "markets-data",
+                                     "46199c5f4af03fde341535a7aff6a0396300cc73", EVIDENCE_CL)
+    # change: the rule id asked for is CL16, which EVIDENCE.md at 46199c5f has no heading for; nothing else is changed
+    assert rule_ties.sections(lines, "CL16") == []
+    assert rule_ties.NO_HEADING == "no heading of the document names the rule"

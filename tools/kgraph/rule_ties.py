@@ -17,6 +17,7 @@ cited-claims   For each `cited` ground of a claim file: the claims of the graph 
 from __future__ import annotations
 
 import re
+import subprocess
 
 _URL = re.compile(r"^https://github\.com/[^/]+/(?P<repo>[^/]+)/blob/(?P<commit>[0-9a-f]{40})/(?P<path>.+)$")
 
@@ -68,6 +69,43 @@ def source_id(repo: str, path: str) -> str:
     return f"src:{repo}:{path}"
 
 
+NO_HEADING = "no heading of the document names the rule"
+_HEADING = re.compile(r"^(#{1,6})\s")
+
+
+def document_lines(dirs, repo: str, commit: str, path: str) -> list[str]:
+    """The lines of a document AT a commit (git show, nothing stripped, so the line numbers are the file's)."""
+    r = subprocess.run(["git", "-C", str(dirs[repo]), "show", f"{commit}:{path}"], capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"git show {commit}:{path} in {dirs[repo]}: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout.decode("utf-8").splitlines()
+
+
+def headings(lines: list[str]) -> list[tuple[int, int, str]]:
+    """(line, level, text) of every heading: a line beginning with # (one to six, then a space); lines inside a
+    fenced block (``` ) are not headings."""
+    out, fenced = [], False
+    for n, line in enumerate(lines, 1):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        m = _HEADING.match(line)
+        if m and not fenced:
+            out.append((n, len(m.group(1)), line))
+    return out
+
+
+def sections(lines: list[str], rule: str) -> list[dict]:
+    """Every section whose heading names the rule id as a whole word: from its heading to the line before the next
+    heading of the same or a higher level (the end of the file when there is none). None is chosen over another."""
+    hs, name, out = headings(lines), re.compile(rf"(?<![A-Za-z0-9_]){re.escape(rule)}(?![A-Za-z0-9_])"), []
+    for i, (n, level, text) in enumerate(hs):
+        if name.search(text):
+            nxt = next((m for m, lv, _ in hs[i + 1:] if lv <= level), len(lines) + 1)
+            out.append({"line": n, "end": nxt - 1, "level": level, "heading": text})
+    return out
+
+
 def plan_version(store, dirs, rv_id: str) -> dict:
     """What one rule version of the own platform is tied to, and why not when it is tied to nothing."""
     rv = store.node(rv_id)
@@ -75,7 +113,12 @@ def plan_version(store, dirs, rv_id: str) -> dict:
     sid = source_id(doc["repo"], doc["path"])
     claims = sorted((c for c in store.nodes("Claim") if c["attrs"].get("source") == sid), key=lambda c: c["id"])
     out = {"rv": rv_id, "rule": rv["attrs"]["rule"], "document": doc, "source": sid,
-           "document_claims": len(claims), "tied": [], "reason": None}
+           "document_claims": len(claims), "sections": [], "tied": [], "reason": None}
     if not claims:
         out["reason"] = NOT_READ
+        return out
+    lines = document_lines(dirs, doc["repo"], doc["commit"], doc["path"])
+    out["sections"] = sections(lines, out["rule"])
+    if not out["sections"]:
+        out["reason"] = NO_HEADING
     return out
