@@ -221,3 +221,42 @@ def test_the_foot_gives_the_size_of_the_page_above_it_in_characters_and_estimate
 
 def test_the_foot_is_the_last_thing_on_the_page(page):
     assert page.count("\n## SIZE\n") == 1 and section(page, 3) and page.index("## SIZE") > page.index("## 3. ")
+
+
+# ---- section 2, the sentence after each lead ---------------------------------------------------------------------
+
+def test_section2_gives_the_first_sentence_after_the_lead_word_for_word(page):
+    s = section(page, 2)
+    assert ("- line 118: TRADE DAY ONLY, NEVER A CLOCK DAY (Greg, 2026-11-16).\n"
+            "  after the lead: A TRADE DAY runs from 18:00 ET the evening before to 17:00 ET on the named date, "
+            "so trade day Wednesday is 18:00 ET Tuesday to 17:00 ET Wednesday.\n") in s
+    assert "  after the lead: Every claim needs a falsifiable test.\n" in s
+
+
+def test_section2_a_bullet_whose_lead_is_its_whole_text_has_no_second_line(page):
+    s = section(page, 2)
+    i = s.index("- line 66: ")
+    assert s[i:].split("\n")[1].startswith("- line ") or s[i:].split("\n")[1] == ""     # nothing follows the HOLD bullet's line
+
+
+def test_section2_every_sentence_is_the_start_of_what_follows_its_lead(page, checkouts):
+    import re
+    text = (checkouts[0] / "CLAUDE.md").read_text()
+    lines = text.splitlines()
+    s = section(page, 2)
+    n_after = 0
+    for n, _ in claude_leads(text):
+        whole, k = lines[n - 1][2:], n
+        while k < len(lines) and lines[k].startswith(" ") and lines[k].strip():
+            whole += " " + lines[k].strip()
+            k += 1
+        m = re.match(r"\*\*(.+?)\*\*(.*)$", whole)
+        rest = m.group(2).strip() if m else ""
+        i = s.index(f"- line {n}: ")
+        nxt = s[i:].split("\n")[1]
+        if rest:
+            assert nxt.startswith("  after the lead: ") and rest.startswith(nxt[len("  after the lead: "):]), n
+            n_after += 1
+        else:
+            assert not nxt.startswith("  after the lead: "), n
+    assert n_after >= 38
