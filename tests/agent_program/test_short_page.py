@@ -260,3 +260,18 @@ def test_section2_every_sentence_is_the_start_of_what_follows_its_lead(page, che
         else:
             assert not nxt.startswith("  after the lead: "), n
     assert n_after >= 38
+
+
+def test_section2_the_longest_sentences_are_whole_not_capped(page):
+    # written out from CLAUDE.md at Markets 64b07f5 (lines 53, 170, 302), apart from the command's own cut
+    s = section(page, 2)
+    assert ("  after the lead: : 57,027 records = 114,054 INPUT/APPLIED entries -> 7,129 gzip blocks of 16 entries (20.9x), "
+            "verified in 715 s wall on GitHub run 34962256086 (parent + 3 affinity-bound workers); 19 prefixes "
+            "(`sunday_20260915_package/FB/actual-prefixes/`), each seed = the top T_CTX rows by receive time and cursor, "
+            "`derivable: true`.\n") in s
+    assert ("  after the lead: Every trade rule that came over from the crypto work is removed, together with the code "
+            "that factored it in: fee floors, net-of-cost gates, maker and taker fill assumptions, slippage, bps cost "
+            "thresholds and crypto-venue strategy rules.\n") in s
+    assert ("  after the lead: Every data file, table, workbook, CSV/parquet/gz/tar part, render, export, receipt bundle, "
+            "research result, handoff evidence and task output is committed to `markets-data` (index: its "
+            "`MARKET_DATA_INDEX.md`), never to this repo.\n") in s
