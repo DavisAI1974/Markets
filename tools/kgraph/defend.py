@@ -11,6 +11,10 @@ tools/kgraph/schema.py; this module fills them. It adds no node type, no edge ty
   python3 -m tools.kgraph.defend challenge --claim <claim id> --file <challenge.json> --brief <brief.md> --run run:NNNN
   python3 -m tools.kgraph.defend show --claim <claim id>      (the proposer's side: never given to the reviewer)
   python3 -m tools.kgraph.defend undefended
+  python3 -m tools.kgraph.defend check --claim <claim id> --file <check.json> --run run:NNNN      (tickets 05/06: tools/kgraph/verify.py)
+  python3 -m tools.kgraph.defend unchecked | conflicts
+  python3 -m tools.kgraph.defend withdraw-link --edge <link id> --reason "<why>" --run run:NNNN
+  python3 -m tools.kgraph.defend disposition --claim <id> --source <repo>:<path>@<commit> --lines a-b [--confidence "<his words>"] --run run:NNNN
 
 Every command takes [--data <markets-data>] [--graph-dir <scratch graph>]. The real graph is written only
 when --graph-dir is left out.
