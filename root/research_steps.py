@@ -1,0 +1,463 @@
+"""ROOT, ticket 48: for EVERY STORED STEP LINE, THE ROW OF ITS TICK AS IT STANDS, and the steps left only afterwards.
+
+Greg, 2026-11-29: "The calculation have already been done for each tick"; "We don't know how many steps are left in the
+trade. That's what we need to be figuring out from the data"; "We should be looking at all of the data depth that we have to
+make decisions". NOTHING IS WORKED OUT here but ONE subtraction and its word:
+
+    after.steps_left  a move's stored `steps_in_all` (its closing line, same stored table, same move, direction and
+                      `move_start_position`) minus this step line's own stored `step`; empty (`none`, never 0) for a
+                      move with no closing line.
+    after.next        WITH where a step is left, AGAINST where none is, `none` for a move with no closing line.
+
+Everything else is a stored value copied under its stored name, `<layer>.<column>`:
+  * `step_line.<column>`  the 32 stored columns of the step line itself (`calc-move_steps-facts`, `fact` = step);
+  * `rows.<column>`       the row of the trade day's sheet at the step line's `known_position` (the stored rows, read
+                          through the rows gate `root.tape.rows_for_calculations`);
+  * `<layer>.<column>`    every other layer the known-at table (`tools/kgraph/known_at.py`, as data) places at a tick:
+                          a layer with a row per tick by `position_on_tape` (never by row number: the gate leaves rows
+                          out); a layer of facts by ITS OWN stored column that ties it to a tick (the placing the
+                          feeder's walk does at `tools/decider/feed_rows.py:216-224`: a row is laid at the first tick it
+                          is known at). A layer with one row per tick is one value; a layer that may hold several rows at a
+                          tick (every layer of facts, the book pictures) is a LIST of the values of its rows at that tick,
+                          in stored order. No row at the tick: empty, never 0.
+  * `after.<layer>.<column>` what the table keeps `afterwards`, read on its own from the same stored rows; never in the
+                          in-play group. What the table marks `out` is not written.
+The leakage rule (P2) is proved on every value laid in play: its OWN placing key (place and received nanosecond) is compared
+with the step's, and the run stops, writing nothing, if one is later.
+The count (P3) is proved before anything is written: step lines read = the stored table's count of step lines = the plan's.
+
+    python3 -m root.research_steps 20231002 --rows <folder of the trade day's stored files> --out <folder>
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import hashlib
+import json
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+
+from root import checks, tape
+from root.calendar import parse_trade_day
+from root.research_threads import sided
+from tools.decider.feed_rows import layer_files
+from tools.kgraph import known_at as ka
+
+STEPS_LAYER = 'calc-move_steps-facts'
+STEP, ENDED = 'step', 'ended'
+POSITION, RECEIVED = 'position_on_tape', 'received_time_ns'
+COUNTS_IN_THE_PLAN = {'20231002': 45340, '20231003': 48145, '20231017': 48493, '20231018': 46015}   # the plan's table
+CHECK_LIMIT = 200              # a check run (`--first`) may read this many step lines; more needs `--whole`
+CHUNK = 40                     # columns of the stored rows taken through the gate at a time
+LISTED_AT_A_TICK = ('book-pictures',)       # a tick-kind layer that holds several rows at one tick
+SIGNED = ('calc-research_columns.exhaustion_20s', 'calc-research_columns.dipole_60s')   # the two stored lines, sided as `research_threads.sided`
+
+
+def _pq():
+    import pyarrow.parquet as pq
+    return pq
+
+
+def _schema(path):
+    return _pq().ParquetFile(path).schema_arrow
+
+
+def _column(path, name):
+    return _pq().read_table(path, columns=[name]).column(0)
+
+
+def _ints(chunked):
+    """(values with -1 where empty, mask of the empty) of an integer column."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    arr = chunked.combine_chunks() if isinstance(chunked, pa.ChunkedArray) else chunked
+    empty = pc.is_null(arr).to_numpy(zero_copy_only=False)
+    return pc.fill_null(arr, -1).to_numpy(zero_copy_only=False).astype(np.int64), empty
+
+
+# ------------------------------------------------------------------------------------------------ the step lines
+def read_steps(folder: Path, day: str) -> dict:
+    """The stored step lines and closing lines (calc-move_steps-facts), every column, in stored order."""
+    files = sorted(Path(folder).glob(f'{STEPS_LAYER}-{day}-part*.parquet'))
+    checks.need(files, f'{STEPS_LAYER} is not beside the rows')
+    pq = _pq()
+    held = collections.defaultdict(list)
+    names = _schema(files[0]).names
+    for path in files:
+        t = pq.read_table(path)
+        for n in names:
+            held[n] += t.column(n).to_pylist()
+    return dict(names=names, files=files, columns=dict(held), types={f.name: f.type for f in _schema(files[0])})
+
+
+def the_steps_left(lines: dict, expected: int) -> dict:
+    """P3 and the one subtraction. Returns the step line numbers (indices of the stored table), each with its steps left."""
+    c = lines['columns']
+    n = len(c['fact'])
+    steps, ended = {}, {}
+    for k in range(n):
+        key = (c['move'][k], c['direction'][k], c['move_start_position'][k])
+        if c['fact'][k] == STEP:
+            checks.need((key, c['step'][k]) not in steps, f'{key}: one step is stored twice')
+            steps[(key, c['step'][k])] = k
+        else:
+            checks.need(c['fact'][k] == ENDED and key not in ended, f'{key}: a move ends twice, or a line is neither')
+            ended[key] = k
+    stored = len(steps)
+    checks.need(stored == expected,
+                f'the stored table gives {stored} step lines; the plan says {expected}: nothing is written')
+    out = []
+    for k in range(n):
+        if c['fact'][k] != STEP:
+            continue
+        key = (c['move'][k], c['direction'][k], c['move_start_position'][k])
+        if key in ended:
+            in_all = c['steps_in_all'][ended[key]]
+            checks.need(in_all is not None and in_all >= c['step'][k], f'{key}: step {c["step"][k]} of {in_all} steps in all')
+            left = in_all - c['step'][k]
+            out.append((k, left, 'WITH' if left > 0 else 'AGAINST'))
+        else:
+            out.append((k, None, 'none'))
+    checks.need(len(out) == stored, 'step lines read differ from the stored count')
+    return dict(lines=out, stored=stored, moves_ended=len(ended))
+
+
+# ------------------------------------------------------------------------------------------------ the ticks
+def the_ticks(rows_folder: Path, trade_day) -> tuple:
+    """(positions, received) of every row the rows gate passes, in tape order."""
+    pos, rec = [], []
+    for p, (r,) in tape.rows_for_calculations(rows_folder, trade_day, [RECEIVED]):
+        pos.append(p)
+        rec.append(r)
+    checks.need(pos and bool(np.all(np.diff(rec) >= 0)), 'the received time goes backwards')
+    return np.array(pos, np.int64), np.array(rec, np.int64)
+
+
+def placing_tick(entry: dict, when: np.ndarray, p, tpos: np.ndarray, trec: np.ndarray) -> np.ndarray:
+    """For each fact row, the index of the first tick it is known at (len(ticks) = not by the last tick). The feeder's rule
+    (`feed_rows.py:216-224`): known/moment: (when, p) <= (received, position); end strict: when < received; end with a
+    position: (when, p) <= (received, position); end otherwise: when <= received."""
+    a = np.searchsorted(trec, when, 'left')
+    b = np.searchsorted(trec, when, 'right')
+    if entry['kind'] in ('known', 'moment'):
+        return np.clip(np.searchsorted(tpos, p, 'left'), a, b)
+    if entry['strict']:
+        return b
+    if entry['pos']:
+        return np.clip(np.searchsorted(tpos, p, 'left'), a, b)
+    return a
+
+
+def key_is_not_later(entry: dict, kt: np.ndarray, kp: np.ndarray, rec_at: np.ndarray, pos: np.ndarray) -> np.ndarray:
+    """True where the value's OWN placing key (kt, kp) is not later than the step's (rec_at, pos). The comparison is the
+    entry's own: strict means the time is strictly before the step's nanosecond."""
+    if entry['kind'] == 'end' and entry['strict']:
+        return kt < rec_at
+    if entry['kind'] == 'end' and not entry['pos']:
+        return kt <= rec_at
+    return (kt < rec_at) | ((kt == rec_at) & (kp <= pos))
+
+
+# ------------------------------------------------------------------------------------------------ one layer
+class Layer:
+    """One stored layer laid beside the step lines. `matched`: for each row of the layer laid at a step's tick, its place
+    (file, row index) and the index of the tick; `rows_at[tick]` = the matched row numbers there, in stored order."""
+
+    def __init__(self, name, paths, wanted_ticks, tpos, trec):
+        self.name, self.paths = name, paths
+        self.names = _schema(paths[0]).names
+        self.types = {f.name: f.type for f in _schema(paths[0])}
+        by_kind = ka.split(name, self.names)
+        self.in_play, self.after = list(by_kind['tick'] + by_kind['known'] + by_kind['moment'] + by_kind['end']), by_kind['afterwards']
+        self.out = by_kind['out']
+        self.entry = ka.placing_entry(name)
+        self.matched = []            # [(path, local row index array)]
+        self.tick_of = []            # tick index of each matched row, in matched order
+        self.checked = 0
+        self.unplaced = 0
+        self.empty_time = 0
+        if self.entry is not None:
+            self._match(wanted_ticks, tpos, trec)
+
+    def _match(self, wanted_ticks, tpos, trec):
+        e = self.entry
+        wanted = np.zeros(len(tpos) + 1, bool)
+        wanted[wanted_ticks] = True
+        tcols = list(e['time']) if isinstance(e['time'], tuple) else ([e['time']] if e['time'] else [])
+        for path in self.paths:
+            if e['kind'] == 'tick':
+                kp, kp_empty = _ints(_column(path, e['pos']))
+                at = np.searchsorted(tpos, kp)
+                ok = ~kp_empty & (at < len(tpos)) & (tpos[np.minimum(at, len(tpos) - 1)] == kp)
+                tick = np.where(ok, at, len(tpos))
+                kt = trec[np.minimum(tick, len(tpos) - 1)]       # the received time of the tick the row's position names
+                if tcols:
+                    kt, kt_empty = _ints(_column(path, tcols[0]))
+                    self.empty_time += int(kt_empty.sum())
+                    tick = np.where(kt_empty, len(tpos), tick)
+            else:
+                cols = [_ints(_column(path, c)) for c in tcols]
+                empty = np.any([c[1] for c in cols], axis=0)
+                self.empty_time += int(empty.sum())
+                kt = np.max([c[0] for c in cols], axis=0)
+                if e['pos']:
+                    kp, kp_empty = _ints(_column(path, e['pos']))
+                else:
+                    kp, kp_empty = np.full(len(kt), -1, np.int64), np.zeros(len(kt), bool)
+                tick = placing_tick(e, kt, kp, tpos, trec)
+                tick = np.where(empty, len(tpos), tick)
+                if e['pos']:
+                    tick = np.where(kp_empty, len(tpos), tick)
+            self.unplaced += int(np.sum(tick >= len(tpos)))
+            hit = np.nonzero(wanted[np.minimum(tick, len(tpos))] & (tick < len(tpos)))[0]
+            if len(hit):
+                ti = tick[hit]
+                # THE LEAKAGE RULE (P2): each laid row's OWN placing key against the step's tick, for every row laid
+                later = ~key_is_not_later(e, kt[hit], kp[hit], trec[ti], tpos[ti])
+                checks.need(not later.any(), f'LEAKAGE: {self.name}: a value laid at a step has a placing key later than the '
+                            f'step\'s: row {int(hit[np.argmax(later)])} of {path.name}; nothing is written')
+                self.checked += len(hit)
+                self.matched.append((path, hit))
+                self.tick_of += ti.tolist()
+        self.rows_at = collections.defaultdict(list)
+        for r, t in enumerate(self.tick_of):
+            self.rows_at[t].append(r)
+        if e['kind'] == 'tick' and self.name not in LISTED_AT_A_TICK:
+            more = [t for t, rs in self.rows_at.items() if len(rs) > 1]
+            checks.need(not more, f'{self.name}: more than one row at one tick (tick index {more[:1]}); '
+                        'it is a layer with a row per tick')
+        self.listed = e['kind'] != 'tick' or self.name in LISTED_AT_A_TICK
+
+    def values(self, columns):
+        """Yields (column, [value of every matched row]) read from the stored files as stored, a few columns at a time (one
+        at a time where the layer lays many rows, so a whole layer of values is never held at once)."""
+        import pyarrow as pa
+        pq = _pq()
+        many = len(self.tick_of) > 100_000
+        step = 1 if many else CHUNK
+        for i in range(0, len(columns), step):
+            part = columns[i:i + step]
+            out = {c: [] for c in part}
+            for path, hit in self.matched:
+                t = pq.read_table(path, columns=part).take(pa.array(hit))
+                for c in part:
+                    out[c] += t.column(c).to_pylist()
+            for c in part:
+                yield c, out.pop(c)
+
+    def per_step(self, vals: list, ticks_of_steps: list):
+        """One value (or one list of values) for each step line, laid by the tick of the step."""
+        res = []
+        for t in ticks_of_steps:
+            rs = self.rows_at.get(t)
+            if not rs:
+                res.append(None)
+            elif self.listed:
+                res.append([vals[r] for r in rs])
+            else:
+                res.append(vals[rs[0]])
+        return res
+
+
+# ------------------------------------------------------------------------------------------------ the whole
+def _arrow(values: list, atype, listed: bool):
+    import pyarrow as pa
+    return pa.array(values, type=pa.list_(atype) if listed else atype)
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _commit() -> str:
+    try:
+        return subprocess.run(['git', '-C', str(Path(__file__).resolve().parent), 'rev-parse', 'HEAD'],
+                              capture_output=True, text=True, check=True).stdout.strip()
+    except Exception:       # the code is not in a git checkout
+        return 'not in a git checkout'
+
+
+def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
+    import pyarrow as pa
+    pq = _pq()
+    started = time.monotonic()
+    day = f'{trade_day:%Y%m%d}'
+    rows_folder, out = Path(rows_folder), Path(out)
+    lines = read_steps(rows_folder, day)
+    expected = COUNTS_IN_THE_PLAN[day]
+    left = the_steps_left(lines, expected)                       # P3: the count, before anything is read or written
+    chosen = left['lines'] if first is None else left['lines'][:first]
+    c = lines['columns']
+    n = len(chosen)
+    tpos, trec = the_ticks(rows_folder, trade_day)
+    step_pos = np.array([c['known_position'][k] for k, _, _ in chosen], np.int64)
+    step_rec = np.array([c['known_received_time_ns'][k] for k, _, _ in chosen], np.int64)
+    at = np.searchsorted(tpos, step_pos)
+    checks.need(bool(np.all(at < len(tpos))) and bool(np.all(tpos[np.minimum(at, len(tpos) - 1)] == step_pos)),
+                'a step line\'s known_position is not a tick the rows gate passes')
+    checks.need(bool(np.all(trec[at] == step_rec)), 'a step line\'s known_received_time_ns is not the received time of its tick')
+    ticks_of_steps = at.tolist()
+    wanted_ticks = np.unique(at)
+
+    in_play, after_cols, types, listed = {}, {}, {}, {}
+    # the step line itself
+    for name in lines['names']:
+        in_play[f'step_line.{name}'] = _arrow([c[name][k] for k, _, _ in chosen], lines['types'][name], False)
+        types[f'step_line.{name}'], listed[f'step_line.{name}'] = lines['types'][name], False
+    # the sheet's row at the step line's place, through the rows gate, chunk of columns by chunk
+    files = layer_files(rows_folder, trade_day)
+    row_paths = files['rows'][1]
+    row_names = _schema(row_paths[0]).names
+    row_types = {f.name: f.type for f in _schema(row_paths[0])}
+    row_kinds = ka.split('rows', row_names)
+    row_play = [x for k in ka.IN_PACKET for x in row_kinds[k]]
+    row_play = [x for x in row_names if x in set(row_play)]
+    row_after = list(row_kinds['afterwards'])
+    wanted_pos = {int(tpos[t]): int(t) for t in wanted_ticks.tolist()}
+    for group, target in ((row_play, 'rows'), (row_after, 'after.rows')):
+        for i in range(0, len(group), CHUNK):
+            part = group[i:i + CHUNK]
+            got = {x: {} for x in part}
+            for p, vals in tape.rows_for_calculations(rows_folder, trade_day, part):
+                t = wanted_pos.get(p)
+                if t is not None:
+                    for x, v in zip(part, vals):
+                        got[x][t] = v
+            for x in part:
+                col = [got[x].get(t) for t in ticks_of_steps]
+                key = f'{target}.{x}'
+                (in_play if target == 'rows' else after_cols)[key] = _arrow(col, row_types[x], False)
+                types[key], listed[key] = row_types[x], False
+    # every other layer
+    laid, not_laid, kept_after, out_cols = {}, {}, {}, {}
+    leakage = dict(values=0, steps=n)
+    for name, (kind, paths) in sorted(files.items()):
+        if name == 'rows':
+            continue
+        if kind != 'parquet':
+            not_laid[name] = f'not a parquet row file ({kind}, {len(paths)} files)'
+            continue
+        try:
+            ka.split(name, _schema(paths[0]).names)
+            entry = ka.placing_entry(name)
+        except ka.KnownAtError as e:
+            not_laid[name] = f'the known-at table does not place it: {e}'
+            continue
+        rows_in = sum(_pq().ParquetFile(p).metadata.num_rows for p in paths)
+        L = Layer(name, paths, wanted_ticks, tpos, trec)
+        if L.out:
+            out_cols[name] = L.out
+        if entry is None:
+            kept_after[name] = dict(columns=L.after, rows=rows_in, reason='every column is kept afterwards or out; no stored '
+                                    'column ties the layer to a tick, so it is not laid beside a step')
+            not_laid[name] = f'no entry places it at a tick (every column afterwards or out); {rows_in} rows'
+            continue
+        for col, vals in L.values(L.in_play):
+            key = f'{name}.{col}'
+            in_play[key] = _arrow(L.per_step(vals, ticks_of_steps), L.types[col], L.listed)
+            types[key], listed[key] = L.types[col], L.listed
+        for col, vals in L.values(L.after):
+            key = f'after.{name}.{col}'
+            after_cols[key] = _arrow(L.per_step(vals, ticks_of_steps), L.types[col], L.listed)
+            types[key], listed[key] = L.types[col], L.listed
+        leakage['values'] += L.checked
+        laid[name] = dict(kind=entry['kind'], time=entry['time'], position=entry['pos'], strict=entry['strict'], rows_in_layer=rows_in,
+                          rows_laid_at_a_step=L.checked, rows_with_no_time=L.empty_time, rows_not_known_by_the_last_tick=L.unplaced,
+                          one_value_or_a_list='a list' if L.listed else 'one value', in_play_columns=len(L.in_play),
+                          afterwards_columns=len(L.after), files=len(paths))
+        if L.after:
+            kept_after[name] = dict(columns=L.after, rows=rows_in, reason='kept afterwards by the known-at table, read on its own')
+    laid['rows'] = dict(kind='tick', position=POSITION, rows_laid_at_a_step=len(wanted_ticks), in_play_columns=len(row_play),
+                        afterwards_columns=len(row_after), one_value_or_a_list='one value', files=len(row_paths))
+    # the one subtraction and its word: the only two columns not copied from a stored row
+    after_cols['after.steps_left'] = _arrow([s for _, s, _ in chosen], pa.int64(), False)
+    after_cols['after.next'] = _arrow([w for _, _, w in chosen], pa.string(), False)
+    types['after.steps_left'], listed['after.steps_left'] = pa.int64(), False
+    types['after.next'], listed['after.next'] = pa.string(), False
+    # the in-play group and the afterwards group stay apart
+    checks.need(not set(in_play) & set(after_cols) and all(k.startswith('after.') for k in after_cols)
+                and not any(k.startswith('after.') for k in in_play), 'the afterwards group is in the in-play group')
+    names = sorted(in_play, key=lambda k: (k.split('.')[0] not in ('step_line', 'rows'), ))
+    after_names = sorted(after_cols, key=lambda k: (k in ('after.steps_left', 'after.next'), k))
+    arrays = [in_play[k] for k in names] + [after_cols[k] for k in after_names]
+    names = names + after_names
+    table = pa.Table.from_arrays(arrays, names=names)
+    checks.need(table.num_rows == n, 'the lines written differ from the step lines read')
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / f'research-steps-{day}.parquet'
+    pq.write_table(table, target, compression='zstd')
+    counts = the_counts(in_play, types, listed, chosen, c)
+    receipt = dict(
+        what='ROOT research steps: for every stored step line, the row of its tick as it stands, and the steps left only afterwards',
+        trade_day=trade_day.isoformat(), code_commit=_commit(), known_at_source_commit=ka.SOURCE_COMMIT,
+        step_lines_in_the_stored_table=left['stored'], step_lines_the_plan_says=expected, step_lines_written=n,
+        only_the_first=first, moves_with_a_closing_line=left['moves_ended'],
+        step_lines_with_no_closing_line=sum(1 for _, s, _ in left['lines'] if s is None),
+        columns_written=len(names), in_play_columns=len(in_play), afterwards_columns=len(after_cols),
+        layers_laid=laid, layers_not_laid=not_laid, afterwards_kept=kept_after, out_not_written=out_cols,
+        leakage=dict(rule='every value laid in play: its own placing key (place and received nanosecond) compared with the step\'s; '
+                          'the run stops, writing nothing, if one is later',
+                     lines_checked=n, values_checked=leakage['values'], result='no value later than its step'),
+        counts=counts, files=[dict(path=target.name, bytes=target.stat().st_size, sha256=_sha256(target),
+                                   source='root.research_steps over the stored files of the trade day')],
+        seconds=round(time.monotonic() - started, 1))
+    (out / f'RESEARCH-STEPS-{day}.json').write_text(json.dumps(receipt, indent=1, default=str))
+    return receipt
+
+
+def the_counts(in_play, types, listed, chosen, c) -> dict:
+    """Step lines counted, each trade day alone, against after.steps_left: every column that holds a word or a flag (stored
+    as text or true/false) by its stored value; the two stored lines by `sided`. A column along a scale has no cut-off and
+    no table: its values stand on the lines. Nothing is pooled, ranked or capped."""
+    import pyarrow as pa
+    move = [(c['move'][k], c['direction'][k]) for k, _, _ in chosen]
+    step = [c['step'][k] for k, _, _ in chosen]
+    left = ['none' if s is None else s for _, s, _ in chosen]
+    out, along_a_scale = {}, 0
+    for key in in_play:
+        t = types[key]
+        if key in SIGNED:
+            words = [[sided(v, m[1])] for v, m in zip(in_play[key].to_pylist(), move)]
+        elif pa.types.is_string(t) or pa.types.is_boolean(t):
+            words = [sorted({str(x) for x in (v if listed[key] else [v]) if x is not None} if v is not None else set()) or ['empty']
+                     for v in in_play[key].to_pylist()]
+        else:
+            along_a_scale += 1
+            continue
+        by_move, by_step = collections.Counter(), collections.Counter()
+        for w, m, s, lf in zip(words, move, step, left):
+            for x in w:
+                by_move[(m[0], m[1], x, lf)] += 1
+                by_step[(s, x, lf)] += 1
+        out[key] = dict(
+            by_move_direction_word_and_steps_left=[dict(move=a, direction=b, word=x, steps_left=lf, step_lines=k)
+                                                   for (a, b, x, lf), k in sorted(by_move.items(), key=str)],
+            by_step_number_word_and_steps_left=[dict(step=s, word=x, steps_left=lf, step_lines=k)
+                                                for (s, x, lf), k in sorted(by_step.items(), key=str)])
+    return dict(columns_counted=len(out), columns_along_a_scale_not_tabled=along_a_scale, tables=out)
+
+
+def main():
+    ap = argparse.ArgumentParser(description='Ticket 48: for every stored step line, the row of its tick as it stands')
+    ap.add_argument('trade_day')
+    ap.add_argument('--rows', type=Path, required=True)
+    ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--first', type=int, help='a check only: the first N step lines; refused above %d without --whole' % CHECK_LIMIT)
+    ap.add_argument('--whole', action='store_true', help='allow --first above the check limit')
+    a = ap.parse_args()
+    if a.first is not None and a.first > CHECK_LIMIT and not a.whole:
+        raise SystemExit(f'--first {a.first} is above the check limit {CHECK_LIMIT}: it needs --whole')
+    receipt = run(parse_trade_day(a.trade_day), a.rows, a.out, a.first)
+    print(json.dumps({k: receipt[k] for k in ('trade_day', 'step_lines_in_the_stored_table', 'step_lines_written',
+                                              'columns_written', 'leakage', 'seconds')}, indent=1))
+
+
+if __name__ == '__main__':
+    main()

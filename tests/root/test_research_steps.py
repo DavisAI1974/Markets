@@ -1,0 +1,179 @@
+"""Ticket 48 (run 432): `root/research_steps.py`, for every stored step line the row of its tick as it stands.
+
+Real records only: the stored files of trade day 2023-10-02 are read from the record git dir (MARKETS_PLANES_GIT, branch
+root-rows-20231002) at commit 360fdaa into the scratch folder <basetemp>/rows, outside git, the way
+tests/agent_program/test_feed_rows.py takes them (the first part of every layer). The program is run on AT MOST THE FIRST 200
+STEP LINES (`first=`); its output is kept nowhere but the scratch folder. Nothing is made up. A case the real record does not
+hold stands in the one separated section at the foot: a real stored table with exactly the named thing changed, `# change:`.
+"""
+import datetime as dt
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from root import checks
+from root import research_steps as rs
+
+DAY = dt.date(2023, 10, 2)
+BRANCH, COMMIT = "root-rows-20231002", "360fdaa2ba692e22d4c68c5a583ca89496533289"
+FIRST = 200
+MOVE_PREFIX = {"trade leg": "leg", "run of the best bid": "bid_run", "run of the best ask": "ask_run"}
+
+
+def _git(*args, binary=False):
+    git_dir = os.environ.get("MARKETS_PLANES_GIT")
+    if not git_dir or not Path(git_dir).exists():
+        pytest.skip("MARKETS_PLANES_GIT is not set to a git dir that holds the record branch root-rows-20231002")
+    r = subprocess.run(["git", "--git-dir", git_dir, *args], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"commit {COMMIT[:8]} of {BRANCH} is not in {git_dir}: {r.stderr.decode()[:200]}")
+    return r.stdout if binary else r.stdout.decode()
+
+
+@pytest.fixture(scope="module")
+def folder(tmp_path_factory):
+    dest = Path(tmp_path_factory.getbasetemp()) / "rows"
+    for name in _git("ls-tree", "-r", "--name-only", COMMIT).splitlines():
+        if any(f"-part{n:03d}" in name for n in range(1, 40)) or name.endswith(".png"):
+            continue
+        out = dest / name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(_git("show", f"{COMMIT}:{name}", binary=True))
+    return dest
+
+
+@pytest.fixture(scope="module")
+def ran(folder, tmp_path_factory):
+    import pyarrow.parquet as pq
+    out = Path(tmp_path_factory.getbasetemp()) / "out-first-200"
+    receipt = rs.run(DAY, folder, out, first=FIRST)
+    return dict(out=out, receipt=receipt, table=pq.read_table(out / "research-steps-20231002.parquet"))
+
+
+def _stored(folder, rel, key="position_on_tape", columns=None):
+    import pyarrow.parquet as pq
+    t = pq.read_table(folder / rel, columns=columns)
+    return {r[key]: r for r in t.to_pylist()} if key else t.to_pylist()
+
+
+def _steps(folder):
+    return [r for r in _stored(folder, "calc-move_steps-facts-20231002-part000.parquet", key=None) if r["fact"] == "step"]
+
+
+# ------------------------------------------------------------------------------------------------ P1
+def test_one_line_for_each_of_the_first_200_step_lines_with_their_own_32_columns(ran, folder):
+    t, steps = ran["table"], _steps(folder)[:FIRST]
+    assert t.num_rows == FIRST == ran["receipt"]["step_lines_written"]
+    own = [n for n in t.column_names if n.startswith("step_line.")]
+    assert len(own) == 32
+    for n in own:
+        assert t.column(n).to_pylist() == [s[n[len("step_line."):]] for s in steps], n
+
+
+def test_the_row_of_the_sheet_at_the_known_position_is_laid_with_all_408_columns(ran, folder):
+    import pyarrow.parquet as pq
+    t, steps = ran["table"], _steps(folder)[:FIRST]
+    sheet = pq.read_table(folder / "rows-20231002-part000.parquet")
+    index = {p: i for i, p in enumerate(sheet.column("position_on_tape").to_pylist())}
+    cols = [n for n in t.column_names if n.startswith("rows.")]
+    assert len(cols) == 408
+    for name in cols:
+        stored = sheet.column(name[len("rows."):]).to_pylist()
+        assert t.column(name).to_pylist() == [stored[index[s["known_position"]]] for s in steps], name
+
+
+def test_a_per_tick_column_file_is_joined_by_its_place_on_the_tape_not_by_row_number(ran, folder):
+    t, steps = ran["table"], _steps(folder)[:FIRST]
+    cols = _stored(folder, "calc-research_columns-20231002-part000.parquet")
+    for name in ("exhaustion_20s", "dipole_60s", "info_flow"):
+        assert t.column(f"calc-research_columns.{name}").to_pylist() == [cols[s["known_position"]][name] for s in steps]
+    assert t.column("calc-research_columns.position_on_tape").to_pylist() == [s["known_position"] for s in steps]
+
+
+def test_a_layer_of_facts_is_laid_by_its_own_stored_column_as_a_list(ran, folder):
+    t, steps = ran["table"], _steps(folder)[:FIRST]
+    known = t.column("calc-move_steps-facts.known_position").to_pylist()
+    for s, at in zip(steps, known):
+        assert at and set(at) == {s["known_position"]}         # the lines known at this tick, the step's own among them
+    moves = t.column("calc-move_steps-facts.move").to_pylist()
+    steps_here = t.column("calc-move_steps-facts.step").to_pylist()
+    for s, m, k in zip(steps, moves, steps_here):
+        assert (s["move"], s["step"]) in list(zip(m, k))
+    # a layer with no row at the tick is empty there, never 0
+    quiet = t.column("calc-chain_peaks-facts.known_position").to_pylist()
+    assert any(v is None for v in quiet) and not any(v == [0] or v == 0 for v in quiet)
+
+
+def test_what_is_kept_afterwards_is_in_its_own_group_and_what_is_out_is_not_written(ran, folder):
+    t, steps = ran["table"], _steps(folder)[:FIRST]
+    names = t.column_names
+    after = [n for n in names if n.startswith("after.")]
+    assert after and not [n for n in names if n.startswith("calc-research_columns.") and n.split(".")[1].startswith(
+        ("leg__", "bid_run__", "ask_run__", "hump__", "hump_between_ticks__"))]
+    cols = _stored(folder, "calc-research_columns-20231002-part000.parquet")
+    assert t.column("after.calc-research_columns.leg__steps_in_all").to_pylist() == \
+        [cols[s["known_position"]]["leg__steps_in_all"] for s in steps]
+    assert not [n for n in names if n.endswith("program_trade") or "program-trades" in n or "trade-renders-index" in n]
+    assert not [n for n in names if n.startswith("crypto-ng-tick-turns.") and n.endswith("what_became_of_it")]
+    assert "after.crypto-ng-tick-turns.what_became_of_it" in names
+
+
+def test_the_steps_left_is_the_stored_steps_in_all_minus_the_steps_own_number_and_is_only_afterwards(ran, folder):
+    t = ran["table"]
+    every = _stored(folder, "calc-move_steps-facts-20231002-part000.parquet", key=None)
+    closing = {(r["move"], r["direction"], r["move_start_position"]): r["steps_in_all"] for r in every if r["fact"] == "ended"}
+    steps = [r for r in every if r["fact"] == "step"][:FIRST]
+    want = [closing[(s["move"], s["direction"], s["move_start_position"])] - s["step"] for s in steps]
+    assert t.column("after.steps_left").to_pylist() == want
+    assert t.column("after.next").to_pylist() == ["WITH" if w > 0 else "AGAINST" for w in want]
+    assert not [n for n in t.column_names if "steps_left" in n and not n.startswith("after.")]
+
+
+def test_the_stored_steps_in_all_on_a_moves_first_step_row_agrees_with_the_subtraction(ran):
+    t = ran["table"]
+    rows = zip(t.column("step_line.move").to_pylist(), t.column("step_line.step").to_pylist(),
+               t.column("after.steps_left").to_pylist(), *(t.column(f"after.calc-research_columns.{p}__steps_in_all").to_pylist()
+                                                             for p in ("leg", "bid_run", "ask_run")))
+    seen = 0
+    for move, step, left, *stored in rows:
+        mine = stored[list(MOVE_PREFIX.values()).index(MOVE_PREFIX[move])]
+        if step == 1 and mine is not None:
+            assert mine == left + 1
+            seen += 1
+    assert seen
+
+
+# ------------------------------------------------------------------------------------------------ what the real record does not hold
+def test_a_move_with_no_closing_line_has_none_for_steps_left_never_0(folder, tmp_path_factory):
+    """change: the stored table calc-move_steps-facts with the closing lines of the first three step lines' moves REMOVED (the
+    real record holds a move with no closing line only at the trade day's last tick, not among the first 200 steps). Nothing else
+    changes. The count of step lines stays the stored 45,340."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    work = Path(tmp_path_factory.getbasetemp()) / "rows-changed"
+    shutil.copytree(folder, work, symlinks=True, dirs_exist_ok=True)
+    path = work / "calc-move_steps-facts-20231002-part000.parquet"
+    t = pq.read_table(path)
+    rows = t.to_pylist()
+    first = [r for r in rows if r["fact"] == "step"][:3]
+    drop = {(r["move"], r["direction"], r["move_start_position"]) for r in first}
+    keep = [i for i, r in enumerate(rows) if not (r["fact"] == "ended" and (r["move"], r["direction"], r["move_start_position"]) in drop)]
+    path.unlink()
+    pq.write_table(t.take(pa.array(keep)), path)
+    out = Path(tmp_path_factory.getbasetemp()) / "out-changed"
+    rs.run(DAY, work, out, first=20)
+    got = pq.read_table(out / "research-steps-20231002.parquet")
+    key = list(zip(got.column("step_line.move").to_pylist(), got.column("step_line.direction").to_pylist(),
+                   got.column("step_line.move_start_position").to_pylist()))
+    left, nxt = got.column("after.steps_left").to_pylist(), got.column("after.next").to_pylist()
+    for k, l, w in zip(key, left, nxt):
+        if k in drop:
+            assert l is None and w == "none"
+        else:
+            assert l is not None and w in ("WITH", "AGAINST")
+    assert any(k in drop for k in key)
