@@ -372,10 +372,19 @@ def test_afterwards_brief_goes_through_the_rule(w, tmp_path, capsys):
     assert aw.main(["--journal", str(journal), "--out", str(after)]) == 0
     base = ["brief", "--afterwards", str(after), "--budget", "100000", "--data", str(w["root"]), "--graph-dir", str(w["graph"])]
     out = tmp_path / "b1.md"
-    assert aw.main(base + ["--out", str(out), "--claim", cid]) == 2 and not out.exists()
+    assert aw.main(base + ["--out", str(out), "--claim", cid, "--run", REVIEWER]) == 2 and not out.exists()
     assert cid in capsys.readouterr().err
     chal(w, cid, REVIEWER)
-    assert aw.main(base + ["--out", str(out), "--claim", cid]) == 0 and out.exists()
+    kept = lambda: [t for t in fresh(w).nodes("Task") if t["attrs"].get("verb") == "afterwards-brief"]
+    n0 = len(kept())
+    # a run with no challenge of its own is not handed the file, though another run has challenged the claim
+    assert aw.main(base + ["--out", str(out), "--claim", cid, "--run", REVIEWER2]) == 2 and not out.exists()
+    assert len(kept()) == n0 + 1 and kept()[-1]["attrs"]["run"] == REVIEWER2
+    # --claim without --run is refused, and the refusal is kept
+    capsys.readouterr()
+    assert aw.main(base + ["--out", str(out), "--claim", cid]) == 2 and not out.exists()
+    assert "--run" in capsys.readouterr().err and len(kept()) == n0 + 2
+    assert aw.main(base + ["--out", str(out), "--claim", cid, "--run", REVIEWER]) == 0 and out.exists()
     assert cid in out.read_text().splitlines()[0]
     why = "the journal bears on no registered claim, it was made with no decider plugged in"
     out2 = tmp_path / "b2.md"

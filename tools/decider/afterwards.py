@@ -306,8 +306,8 @@ def main(argv=None) -> int:
                         help="a registered claim the afterwards file bears on (repeatable); the brief is written only "
                              "while each passes the rule of tools/kgraph/outcome.py")
         ap.add_argument("--rests-on-none", help="why the afterwards file bears on no registered claim; given INSTEAD of --claim")
-        ap.add_argument("--run", help="the run that writes the brief; needed with --rests-on-none, so the reason is kept on record "
-                                      "as one Task in the graph")
+        ap.add_argument("--run", help="the run that reads (--claim) or writes (--rests-on-none) the brief; always needed: the rule is "
+                                      "applied to this run, and a refusal or the reason is kept on record as a Task in the graph")
         ap.add_argument("--data")
         ap.add_argument("--graph-dir")
         a = ap.parse_args(argv[1:])
@@ -331,12 +331,13 @@ def main(argv=None) -> int:
             return refuse("give --claim <id> (one or more) or --rests-on-none \"<why>\", one of the two", given)
         if why and not a.run:
             return refuse("--run: --rests-on-none needs the run that writes the brief (--run run:NNNN), so the reason is on record", given)
+        if a.claim and not a.run:
+            return refuse("--run: --claim needs the run that reads the brief (--run run:NNNN), because the rule is applied to that run's own challenge", given)
         if a.claim:
             for cid in a.claim:
-                ok, reason = outcome.may_see_outcome(store, cid)
+                ok, reason = outcome.may_see_outcome(store, cid, a.run)
                 if not ok:
-                    print(f"refused: {cid} does not pass the rule: {reason}", file=sys.stderr)
-                    return 2
+                    return refuse(f"{cid} does not pass the rule: {reason}", given)
             note = ("Written for the claim" + ("s " if len(a.claim) > 1 else " ") + ", ".join(a.claim)
                     + ", each with an independent challenge of its current revision on record.")
         else:
