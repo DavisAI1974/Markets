@@ -412,6 +412,55 @@ def test_the_session_text_names_no_afterwards_node(world, store, tmp_path):
         assert "afterwards:" not in t and "Afterwards" not in t and R0 not in t
 
 
+OTHER_RUN = "036ed57524584afdaeb0bc60be6aaa71"    # a real run of the graph at GRAPH_COMMIT: it holds 579 orders and 574 fills on the trade day of R0
+
+
+def _with_nodes_of_another_run(world, store):
+    """Every real decision line and every real after-the-fact line of R0, written as Decision and Afterwards nodes whose `run`
+    is OTHER_RUN, straight into the scratch graph (no release is asked: the nodes are there, which is the case to look at)."""
+    from tools.kgraph import ingest_decisions as ing
+    from tools.kgraph.sources import link
+    nodes, edges = [], []
+    for n, text in enumerate(world["decisions"].read_text(encoding="utf8").splitlines(), 1):
+        nodes.append(ing._decision(OTHER_RUN, n, text, "0" * 64, "decisions.jsonl"))
+    for n, text in enumerate(world["after"].read_text(encoding="utf8").splitlines(), 1):
+        line = json.loads(text)
+        if not line.get("header"):
+            a = ing._afterwards_node(OTHER_RUN, line, n, "0" * 64, "afterwards.jsonl")
+            nodes.append(a)
+    have = {n["id"] for n in nodes}
+    edges = [link("DERIVED_FROM", n["id"], f"decision:{OTHER_RUN}:{n['attrs']['sequence']}") for n in nodes
+             if n["type"] == "Afterwards" and f"decision:{OTHER_RUN}:{n['attrs']['sequence']}" in have]
+    store.write(nodes, edges, written_by="run:0307")
+    assert store.nodes("Afterwards") and all(n["attrs"]["run"] == OTHER_RUN for n in store.nodes("Afterwards"))
+
+
+def test_nodes_of_either_type_of_ANOTHER_run_change_no_byte_of_the_packets_or_the_session_text_either(world, store, tmp_path, monkeypatch):
+    """The same-run test above cannot trip on a count of Afterwards nodes with the fills: the packet counts, as `others`, only
+    the runs that are NOT its own (signal_packet.py `others`), so nodes of its own run are never in that line. A leak through
+    the per-run counts reaches the packet only for the nodes of another run."""
+    from tools.kgraph import context, packet, signal_packet as sp
+    from tools.kgraph.extract import repo_dirs
+    from tools.kgraph.store import GraphStore
+    plat = repo_dirs(world["root"], None, None)["paper-trading-platform"]
+    plain = GraphStore(world["root"], graph_dir=_copy(world, tmp_path, "plain"))
+    monkeypatch.setattr(context, "now", lambda: "2023-10-02T00:00:00Z")     # the text says when it was built; that is the one thing that differs between two builds
+    _with_nodes_of_another_run(world, store)
+    assert not plain.nodes("Decision") and not plain.nodes("Afterwards") and store.nodes("Decision")
+    rows = sp.journal_from_file(world["journal"])
+    for seq in (world["rows"][0]["sequence"], 1671):
+        a = sp.build(rows, seq, 20000, store=plain, platform_dir=plat)
+        b = sp.build(rows, seq, 20000, store=store, platform_dir=plat)
+        assert "every other run of the same tape: 5 runs hold" in json.dumps(a)       # the line the counts go to
+        assert _bytes(a) == _bytes(b) and a["sha256"] == b["sha256"]
+    ev = sorted(n["id"] for n in plain.nodes("DipoleEvent"))
+    for e in (ev[0], ev[len(ev) // 2]):
+        assert _bytes(packet.build_packet(plain, e, 6000)) == _bytes(packet.build_packet(store, e, 6000))
+    ties = _registered_on_program(plain)[0]["id"]
+    for task in (None, "decider_v1 same-run skip " + ties):
+        assert _bytes(context.build(plain, task, 20000)) == _bytes(context.build(store, task, 20000))
+
+
 # ---- [6]: the check after a trial names the Decision node of an event that is a decision ---------------------------------
 def _observed(world, store, tmp_path, events):
     """The real claim of the [same-run] condition is released the real records of R0 and checked on a real check file whose every
