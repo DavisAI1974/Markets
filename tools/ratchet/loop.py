@@ -29,6 +29,7 @@ when one is named and there is an escalation).
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import os
@@ -490,6 +491,30 @@ def run_loop(program_path, proposer, *, scratch, data_root=None, exp_dir=None) -
     return report
 
 
+def go_needed(program, go):
+    """The sentence that refuses a loop whose command is the platform decider's trial without a go from Greg, or None.
+    A command with --dry starts nothing and needs none."""
+    try:
+        toks = shlex.split(program.command)
+    except ValueError:
+        toks = program.command.split()
+    if "tools.decider.trial_with_decider" not in toks or "--dry" in toks:
+        return None
+    if go and Path(go).is_file():
+        return None
+    return ("not started: this loop's command puts the stored tape through the platform's engine, which needs a go from "
+            "Greg: give --go <go file> (only the main session writes one, on his word)" + (f"; {go} is not a file" if go else ""))
+
+
+def with_go(program, go):
+    """The program with `--go <file>` added to its command when it is the platform decider's and a go is given."""
+    if not go or go_needed(program, go) is not None or "--go" in program.command.split():
+        return program
+    if "tools.decider.trial_with_decider" not in program.command or "--dry" in program.command.split():
+        return program
+    return dataclasses.replace(program, command=f"{program.command} --go {shlex.quote(str(Path(go).resolve()))}")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--program", required=True)
@@ -504,8 +529,14 @@ def main(argv=None) -> int:
     ap.add_argument("--scratch", required=True)
     ap.add_argument("--data", help="markets-data checkout")
     ap.add_argument("--exp-dir", help="a folder for the experiment record (checks only)")
+    ap.add_argument("--go", help="the go file from Greg; needed when the program's command is the platform decider's trial")
     a = ap.parse_args(argv)
     program = load(a.program)
+    refusal = go_needed(program, a.go)
+    if refusal:
+        print(refusal, file=sys.stderr)                    # before the proposer, the scratch folder or any run
+        return 2
+    program = with_go(program, a.go)
     repo = Path(program.repo) if Path(program.repo).is_absolute() else Path(a.program).resolve().parent / program.repo
     if a.replay:
         proposer = ReplayCommits(repo, a.replay)

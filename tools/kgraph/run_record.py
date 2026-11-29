@@ -356,9 +356,12 @@ def cmd_keep(a):
             # the run went on: the kept bytes are a prefix of the transcript offered. The earlier part is retained
             # beside it with a part number; the whole becomes the run's transcript.
             old = json.loads(js.read_text(encoding="utf-8")) if js.exists() else {}
-            n = 1
-            while (d / f"run-{a.run:04d}.part{n}.jsonl.gz").exists():
-                n += 1
+            # the next part after the highest one kept or listed, never into a gap and never over a kept part
+            nums = [int(m.group(1)) for x in d.glob(f"run-{a.run:04d}.part*.jsonl.gz")
+                    if (m := re.fullmatch(rf"run-{a.run:04d}\.part(\d+)\.jsonl\.gz", x.name))]
+            nums += [int(m.group(1)) for x in old.get("earlier_parts", [])
+                     if (m := re.fullmatch(rf"run-{a.run:04d}\.part(\d+)\.jsonl\.gz", x.get("file", "")))]
+            n = max(nums, default=0) + 1
             part = d / f"run-{a.run:04d}.part{n}.jsonl.gz"
             parts = list(old.get("earlier_parts", []))
             parts.append({"file": part.name, "bytes": len(kept_raw), "lines": len(kept_raw.splitlines()), "sha256": kept,

@@ -2,7 +2,7 @@
 
   python3 -m tools.decider.trial_with_decider --program <file> --platform <checkout> --data <markets-data>
         --trade-day D --plan <plan file> --from-minute M --minutes N --budget <packet tokens>
-        [--keep <folder>] [--decider-timeout-s N] [--dry]
+        [--keep <folder>] [--decider-timeout-s N] [--go <go file>] [--dry]
 
 It makes a fresh mailbox folder, starts `tools.decider.serve --program <file>` on it, runs the platform's
 `python3 -m paper_platform.trial ... --decider-mailbox <mailbox> [--keep ...]` in the platform checkout, waits for
@@ -15,6 +15,9 @@ mailbox is copied to `<kept>/decider-mailbox` (every per-question file, rejected
 without it the mailbox folder stays where it is and its path is printed under `decider_mailbox`.
 
 A real trial runs the engine on the stored tape. It is started by the ratchet loop or by Greg's go, never by a check.
+Without `--dry` it needs `--go <file>`, a go file the main session wrote on Greg's word (read by the platform's `read_go`,
+paper_platform/answers.py): without one it refuses BEFORE anything is started, and a given one is passed to
+`paper_platform.trial` as `--go <file>`. The platform checks that the file names this run; this code checks only that it is given.
 `--dry` starts nothing: it prints the two commands it would run and the checks it made (the program compiles and
 defines `decide`; the platform checkout is not shallow; the plan file exists; the tape files of the trade day's UTC
 clock days are real files, named and sized as the archive's MANIFEST.json says). Nothing is opened but names, sizes
@@ -50,6 +53,8 @@ def commands(a, mailbox: str):
              "--decider-mailbox", mailbox, "--decider-timeout-s", str(a.decider_timeout_s)]
     if a.keep:
         trial += ["--keep", str(a.keep)]
+    if getattr(a, "go", None):
+        trial += ["--go", str(a.go)]                    # passed through; the platform's own entry reads it
     return door, trial
 
 
@@ -153,9 +158,14 @@ def main(argv=None) -> int:
     ap.add_argument("--budget", type=int, required=True, help="packet tokens")
     ap.add_argument("--keep")
     ap.add_argument("--decider-timeout-s", type=float, default=600)
+    ap.add_argument("--go", help="the go file from Greg (written by the main session); needed without --dry, passed to the platform")
     ap.add_argument("--dry", action="store_true")
     a = ap.parse_args(argv)
-    for k in ("program", "platform", "data", "plan", "keep"):
+    if not a.dry and not (a.go and Path(a.go).is_file()):
+        print("not started: a trial puts the stored tape through the engine, which needs a go from Greg: give --go <go file> "
+              "(only the main session writes one, on his word)" + (f"; {a.go} is not a file" if a.go else ""), file=sys.stderr)
+        return 2
+    for k in ("program", "platform", "data", "plan", "keep", "go"):
         if getattr(a, k):
             setattr(a, k, str(Path(getattr(a, k)).resolve()))
 

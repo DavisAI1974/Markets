@@ -111,6 +111,8 @@ PLAIN_FORMS = ("verdict", "passed", "failed", "pass", "fail", "pass/fail", "prov
 _label_re = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(x).replace("_", r"[_\s\-]+") for x in LABELS)
                        + r")(?![A-Za-z0-9_])")          # UPPER CASE only: the labels' own form; a sentence in lower case is prose
 _GAP = re.compile(r"[_\s\-]+")
+_small_re = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(x).replace("_", r"[_\s\-]+") for x in LABELS)
+                       + r")(?![A-Za-z0-9_])", re.I)     # the label written small: only a form joined by _ or - is the label, plain words are a sentence
 CLAIM_KEYS = {
     "claim_key", "hypothesis", "exact_claim", "scope", "mechanism", "alternatives", "falsifiers", "artifact_repo",
     "artifact_path", "code_commit", "artifact_sha256", "data_manifest_hashes", "outcome_visibility", "inference",
@@ -173,6 +175,8 @@ def _labels(obj, where: str, path: str = "") -> None:
     if isinstance(obj, str):
         m = _label_re.search(obj)
         whole = _GAP.sub("_", obj.strip()).upper() in LABELS       # a field's whole value, in any letter case
+        if not m:                                  # lower or mixed case, joined by an underscore or a hyphen in at least one gap
+            m = next((x for x in _small_re.finditer(obj) if re.search(r"[_\-]", x.group(1))), None)
         word = m.group(1) if m else (obj.strip() if whole or obj.strip().lower() in PLAIN_FORMS else None)
         if word:
             raise schema.Refused(f"{where}: {path or 'text'} carries the word {word!r}; say what was checked, "
@@ -462,8 +466,14 @@ def _register(store: GraphStore, claim_file, run: str, dirs: dict) -> dict:
         kept = store.node(f"artifact:claim-file:{cid[len('claim:'):]}:r{prev[-1]['rev']}")
         have = hashlib.sha256(Path(claim_file).read_bytes()).hexdigest()
         other = kept and kept["attrs"].get("sha256") != have
+        if other:      # added to, never replaced: the other bytes' sha256 and the run that brought them, on the claim file's Artifact
+            seen = list(kept["attrs"].get("other_bytes", []))
+            if {"sha256": have, "run": run} not in seen:
+                store.write([{"id": kept["id"], "type": "Artifact",
+                              "attrs": {**kept["attrs"], "other_bytes": seen + [{"sha256": have, "run": run}]}}], [], written_by=run)
         return {"new": 0, "revised": 0, "withdrawn": [], "claim": cid,
-                "note": (f"the same claim, other bytes (sha256 {have}): nothing written" if other
+                "note": (f"the same claim, other bytes (sha256 {have}): nothing written to the claim; the other bytes' "
+                         f"sha256 is added to {kept['id']}" if other
                          else "the same claim file: nothing written")}
     hypothesis, exact = _text(d, "hypothesis", w), _text(d, "exact_claim", w)
     scope, mechanism = _text(d, "scope", w), _text(d, "mechanism", w)
@@ -807,7 +817,9 @@ def show(store: GraphStore, claim_id: str, run: str | None = None) -> str:
             + (f"revises {revises[n['id']]}" if n["id"] in revises
                else "revises nothing (the first claim file)" if n["attrs"]["version"] < 2
                else f"the claim file of revision {n['attrs']['version'] - 1} is not on record "
-                    "(it was registered before claim files were kept)") for n in arts]
+                    "(it was registered before claim files were kept)")
+            + "".join(f"; the same claim registered again in other bytes, sha256 {o['sha256']}, by {o['run']}"
+                      for o in n["attrs"].get("other_bytes", [])) for n in arts]
     if not arts:
         out.append("  none")
     out.append("every revision's falsifiers, with the time each was written:")

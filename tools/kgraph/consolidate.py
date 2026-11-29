@@ -1,17 +1,38 @@
 """Consolidation as a standing step of every read (ticket 46): find where a later claim stands over an earlier one.
 
 Three verbs; none calls a model.
-  brief   --read run:00NN --out FILE   the candidate pairs for the claims that read added, and ONLY those (not the
-                                       whole graph again): each of its claims against every EARLIER claim that
-                                       mentions an Entity it mentions and is not already under a later-over-earlier
-                                       link with it. Every candidate is in the brief; none is cut for size or ranked.
+  brief   --read run:00NN --out FILE [--wide]
+                                       the candidate pairs for the claims that read added, and ONLY those (not the
+                                       whole graph again): each of its claims against every EARLIER claim it shares
+                                       something specific with (THE RULE, below), not already under a later-over-
+                                       earlier link with it. None is ranked or cut for size. The pairs the present
+                                       rule (--wide: any shared named thing) proposes and this rule leaves out are
+                                       COUNTED at the brief's foot by the reason each was left out; --wide writes
+                                       the present rule's whole list.
   apply   --read run:00NN --pairs FILE --run run:00MM
                                        each pair of the reader's answer through resolve.supersede as it stands (its
-                                       own link, its reason, its run); a pair supersede refuses is printed with the
+                                       own link, its reason, its run: the pair's own `"run"` when it carries one (it must be an AgentRun
+                                       of the graph, or the whole file is refused), else --run; the Task names every run with its
+                                       returned/applied/refused/already-standing counts); a pair supersede refuses is printed with the
                                        refusal and kept in the count; then ONE Task node says this read has been
                                        through the step. An empty answer is a real answer: the reader found none.
   status                               from the graph itself, for each read (each run some claim names in
                                        `extracted_by`): has it its Task, and how many claims it added.
+
+THE RULE (narrowed 2026-11-29, ticket 46, Greg: "Narrow the rule first, then run it"). A pair of a claim and an
+earlier claim is proposed when EITHER (a) they share a named thing (an Entity, merges followed) that at most
+SPECIFIC_MAX = 19 claims of the graph name, OR (b) their texts share at least WORD_MIN = 2 uncommon words (words of 4
+letters or more, not in STOP, each used by at most WORD_MAX = 10 claims of the graph). Why: measured on a scratch copy of
+the real graph, over the 15 reads (2694 claims), with the 32 links of the hand pass of 2026-11-24 (SUPERSEDES.jsonl) set
+aside as the known real pairs. The present rule (any shared named thing) proposes 16679 pairs and reaches 22 of the 32.
+Reaching those same 22 takes a shared named thing named by at most 19 claims (the 22 share things named by 2 to 19
+claims): 9712 pairs; named by at most 5, 10 claims: 1463, 4150 pairs reaching 5, 9; at most 20: 9865 pairs, 22. Two
+shared named things alone: 1062 pairs, 4; not the same document alone: 11204 pairs, 11. 19 is the smallest figure that
+keeps all 22; it is fitted to those 32 links and is a figure to move when more real links exist. Adding (b) reaches one
+more of the other 10 (23 of 32) for 499 more pairs: 10211 pairs in all; a looser word rule floods (two words used by at most 40
+claims: 14805 pairs for 25 of 32). Nine of the 32 are NOT reached: each pair shares no named thing and fewer than
+two uncommon words (the ids and why are in the check file). A claim left with no candidate pair under the rule goes through
+the step all the same: `apply` says "no candidate" on its Task for each such claim.
 
 Nothing is deleted; a link is taken back with `python3 -m tools.kgraph.resolve undo`. The date of a claim is
 resolve._when's: `said_on`, else the 8-digit date in the source FILE's name (never its folder's). A pair on the same
@@ -22,7 +43,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 from . import resolve, schema
@@ -31,6 +54,13 @@ from .sources import code_stamp, link
 from .store import GraphStore, sha
 
 TASK_PREFIX = "task:consolidated:"
+SPECIFIC_MAX = 19      # a shared named thing counts when at most this many claims of the graph name it
+WORD_MIN, WORD_MAX = 2, 10   # or: this many shared words, each used by at most WORD_MAX claims of the graph
+STOP = frozenset("""the a an of to in and or is are was were be been it its that this for on with as by at from not no has have had
+will would can could than then so but if which who what when where there their his her they he she we you do does did also into out up
+over under more most such only any all each other said says say one two now still must may might should shall about after before
+because between both down during few how just like made make many much new own same some these those through very""".split())
+LEFT_OUT = "every named thing they share is named by more than %d claims, and they share fewer than %d uncommon words" % (SPECIFIC_MAX, WORD_MIN)
 
 BRIEF = """You are the CONSOLIDATOR of DavisAI Markets (agent run {run}). {n_claims} claims were added to the graph by one read ({read}).
 Below, each of those claims (the LATER side) is set against the EARLIER claims that mention the same thing. A new session
@@ -89,8 +119,24 @@ def reads_of(store: GraphStore) -> dict:
     return out
 
 
-def candidates(store: GraphStore, read: str) -> tuple[list[str], list[tuple]]:
-    """(the claims the read added, [(later id, earlier id, shared entity ids, "earlier" | "same" | "undated")])."""
+def _words(store: GraphStore) -> tuple[dict, dict]:
+    """claim -> its words (4 letters or more, not in STOP); word -> the claims using it (kept for the uncommon words only)."""
+    w, df = {}, Counter()
+    for n in store.nodes("Claim"):
+        ws = {x for x in re.findall(r"[a-z0-9_]{4,}", (n["attrs"].get("text") or "").lower()) if x not in STOP}
+        w[n["id"]] = ws
+        df.update(ws)
+    by_word: dict[str, list] = {}
+    for c, ws in w.items():
+        for x in ws:
+            if df[x] <= WORD_MAX:
+                by_word.setdefault(x, []).append(c)
+    return w, by_word
+
+
+def candidates(store: GraphStore, read: str, wide: bool = False) -> tuple[list[str], list[tuple]]:
+    """(the claims the read added, [(later id, earlier id, shared entity ids, "earlier" | "same" | "undated" | "order", shared words)]).
+    `wide` is the present rule: any shared named thing, nothing else (the old list, whole). Otherwise THE RULE of the docstring."""
     added = sorted(reads_of(store).get(read, []))
     ment = _mentions(store)
     linked = set()
@@ -101,14 +147,24 @@ def candidates(store: GraphStore, read: str) -> tuple[list[str], list[tuple]]:
     for cid, ents in ment.items():
         for en in ents:
             by_entity.setdefault(en, []).append(cid)
+    words, by_word = ({}, {}) if wide else _words(store)
     pairs = []
     for cid in added:
         shared: dict[str, set] = {}
         for en in ment.get(cid, ()):
+            if not wide and len(by_entity[en]) > SPECIFIC_MAX:
+                continue                                      # named by too many claims to say two claims are of one subject
             for other in by_entity.get(en, ()):
                 if other != cid and other in day:
                     shared.setdefault(other, set()).add(en)
-        for other in sorted(shared, key=lambda o: (day[o] or "~", o)):
+        shared_words: dict[str, set] = {}
+        if not wide:
+            for w in words.get(cid, ()):
+                for other in by_word.get(w, ()):
+                    if other != cid and other in day:
+                        shared_words.setdefault(other, set()).add(w)
+        keep = set(shared) | {o for o, ws in shared_words.items() if len(ws) >= WORD_MIN}
+        for other in sorted(keep, key=lambda o: (day[o] or "~", o)):
             if (cid, other) in linked:
                 continue
             if day[cid] and day[other]:
@@ -117,7 +173,8 @@ def candidates(store: GraphStore, read: str) -> tuple[list[str], list[tuple]]:
                 kind = "earlier" if day[other] < day[cid] else "same"
             else:
                 kind = "undated"                              # no date says which is later: listed, not cut
-            pairs.append((cid, other, sorted(shared[other]), kind))
+            ws = shared_words.get(other, set())
+            pairs.append((cid, other, sorted(shared.get(other, ())), kind, sorted(ws) if len(ws) >= WORD_MIN else []))
     # Two claims of the SAME read that are candidates for each other are one pair, listed once (the lower id first): no date
     # says which is later, the reader does, from the words. A pair and its reverse are never both applied (resolve.supersede).
     have = {(p[0], p[1]) for p in pairs}
@@ -126,9 +183,22 @@ def candidates(store: GraphStore, read: str) -> tuple[list[str], list[tuple]]:
         if (p[1], p[0]) in have:
             if p[0] > p[1]:
                 continue
-            p = (p[0], p[1], p[2], "order")
+            p = (p[0], p[1], p[2], "order", p[4])
         once.append(p)
     return added, once
+
+
+def left_out(store: GraphStore, read: str) -> dict:
+    """What the narrowed rule does with the present rule's list: kept, left out (by the reason, and by kind), and the pairs only the
+    word rule adds. wide = kept + left out, always."""
+    _, wide = candidates(store, read, wide=True)
+    _, narrow = candidates(store, read)
+    key = lambda p: frozenset((p[0], p[1]))
+    wk, nk = {key(p): p for p in wide}, {key(p) for p in narrow}
+    out = [p for p in wide if key(p) not in nk]
+    return {"wide": len(wide), "kept": len(wide) - len(out), "left_out": len(out),
+            "reasons": {LEFT_OUT: dict(Counter(p[3] for p in out))},
+            "only_the_word_rule": sum(1 for p in narrow if key(p) not in wk)}
 
 
 def _line(store: GraphStore, cid: str) -> str:
@@ -140,8 +210,8 @@ def _line(store: GraphStore, cid: str) -> str:
             f"said by {a.get('said_by') or '-'} | {a.get('text', '')}")
 
 
-def brief(store: GraphStore, read: str, run_hint: str = "") -> tuple[str, dict]:
-    added, pairs = candidates(store, read)
+def brief(store: GraphStore, read: str, run_hint: str = "", wide: bool = False) -> tuple[str, dict]:
+    added, pairs = candidates(store, read, wide=wide)
     if not added:
         raise schema.Refused(f"no claim of the graph names {read} in extracted_by")
     n = {k: sum(1 for p in pairs if p[3] == k) for k in ("earlier", "same", "undated", "order")}
@@ -154,14 +224,26 @@ def brief(store: GraphStore, read: str, run_hint: str = "") -> tuple[str, dict]:
                         ("undated", "PAIRS WHERE A CLAIM HAS NO DATE"),
                         ("order", "PAIRS OF TWO CLAIMS OF THIS READ, ORDER NOT SETTLED BY DATE (listed once: the reader says which is later, from the words)")):
         body.append(f"\n## {title}\n")
-        for i, (new, old, ents, _) in enumerate(p for p in pairs if p[3] == kind):
+        for i, (new, old, ents, _, ws) in enumerate(p for p in pairs if p[3] == kind):
             names = "; ".join(f"{store.node(e)['attrs'].get('name', e)} [{e}]" for e in ents)
+            if ws:
+                names += ("; " if names else "") + "shared uncommon words: " + ", ".join(ws)
             if kind == "order":
                 body.append(f"### pair {i + 1}\norder not settled by date: the reader says which is later, from the words\n"
                             f"one: {_line(store, new)}\nother: {_line(store, old)}\nshared: {names}\n")
             else:
                 body.append(f"### pair {i + 1}\nlater: {_line(store, new)}\nearlier: {_line(store, old)}\nshared: {names}\n")
-    return text + "\n".join(body), stats
+    foot = ""
+    if not wide:
+        lo = left_out(store, read)
+        stats["left_out"] = lo
+        by = "; ".join(f"{k} {v}" for k, v in sorted(next(iter(lo["reasons"].values())).items())) or "none"
+        foot = (f"\n\n## LEFT OUT BY THE NARROWED RULE (not shown above; `brief --wide` lists them)\n"
+                f"The present rule (any shared named thing) proposes {lo['wide']} pairs for this read: {lo['kept']} are in this brief, "
+                f"{lo['left_out']} are left out.\n"
+                f"left out because {next(iter(lo['reasons']))}: {lo['left_out']} ({by}).\n"
+                f"{lo['only_the_word_rule']} pairs above are here only because of the uncommon-words rule.\n")
+    return text + "\n".join(body) + foot, stats
 
 
 def task_id(read: str) -> str:
@@ -170,6 +252,8 @@ def task_id(read: str) -> str:
 
 def apply(store: GraphStore, read: str, pairs: list, run: str, dirs: dict | None = None) -> dict:
     added, cands = candidates(store, read)       # counted BEFORE anything is applied
+    with_pair = {p[0] for p in cands} | {p[1] for p in cands if p[3] == "order"}
+    no_candidate = sorted(c for c in added if c not in with_pair)
     if not added:
         raise schema.Refused(f"no claim of the graph names {read} in extracted_by")
     maker = store.node(run)
@@ -181,25 +265,51 @@ def apply(store: GraphStore, read: str, pairs: list, run: str, dirs: dict | None
                              "`resolve undo` rather than applying a second answer")
     applied, refused = [], []
     own = set(added)
+    # A pair may carry the run that judged it ("run"): the link is made by THAT run. It must be an AgentRun of the graph, as `run`
+    # must; one that is not refuses the whole file before any pair is applied.
     for p in pairs:
+        r = p.get("run") if isinstance(p, dict) else None
+        if r is not None:
+            m = store.node(r) if isinstance(r, str) else None
+            if not (isinstance(r, str) and (r.startswith("code:") or (m and m["type"] == "AgentRun"))):
+                raise schema.Refused(f"the pair {p.get('new')} over {p.get('old')} names the run {r!r}, which is not an AgentRun of the graph: "
+                                     "record the run first; nothing of the file was applied")
+    standing = {(e["src"], e["dst"]) for e in store.edges("SUPERSEDES")}
+    per_run: dict[str, dict] = {}
+    for p in pairs:
+        who = p["run"] if isinstance(p, dict) and p.get("run") is not None else run
+        t = per_run.setdefault(who, {"returned": 0, "applied": 0, "refused": 0, "already_standing": 0})
+        t["returned"] += 1
         try:
             if not isinstance(p, dict) or p.get("new") not in own:
                 made_by = (store.node(p.get("new")) or {}).get("attrs", {}).get("extracted_by") if isinstance(p, dict) else None
                 raise schema.Refused(f"the later claim {p.get('new') if isinstance(p, dict) else p!r} is not one of the claims of {read} "
                                      f"(its extracted_by is {made_by}): apply takes only the pairs whose later claim the read added")
-            applied.append({"new": p["new"], "old": p["old"], "edge": resolve.supersede(store, p["new"], p["old"], p.get("why", ""), run, dirs)})
+            if (p["new"], p.get("old")) in standing:
+                t["already_standing"] += 1
+                continue                                      # counted, not written again
+            applied.append({"new": p["new"], "old": p["old"], "run": who,
+                            "edge": resolve.supersede(store, p["new"], p["old"], p.get("why", ""), who, dirs)})
+            standing.add((p["new"], p["old"]))
+            t["applied"] += 1
         except (schema.Refused, KeyError, TypeError) as e:
+            t["refused"] += 1
             refused.append({"new": p.get("new") if isinstance(p, dict) else None, "old": p.get("old") if isinstance(p, dict) else None,
-                            "refusal": str(e)})
+                            "run": who, "refusal": str(e)})
+    runs_text = "; ".join(f"{r}: {t['returned']} returned, {t['applied']} applied, {t['refused']} refused, {t['already_standing']} already standing"
+                          for r, t in sorted(per_run.items())) or "no pairs returned"
     task = {"id": tid, "type": "Task", "attrs": {
         "text": (f"The claims of {read} have been through the consolidation step: {len(cands)} candidate pairs in its brief, "
-                 f"{len(applied)} pairs applied, {len(refused)} refused, applied by {run}."),
+                 f"{len(applied)} pairs applied, {len(refused)} refused, applied by {run}; the runs that judged pairs of it: {runs_text}. "
+                 f"{len(no_candidate)} of its claims had no candidate "
+                 "pair under the rule (no candidate): they went through the step with nothing to read."),
         "state": "done", "read": read, "applied_by": run, "claims": len(added), "claim_ids": sorted(added), "candidate_pairs": len(cands),
-        "pairs_applied": len(applied), "pairs_refused": len(refused), "refused": refused}}
-    edges = [link("PRODUCED", run, tid)] if run.startswith("run:") else []
+        "pairs_applied": len(applied), "pairs_refused": len(refused), "refused": refused, "runs": per_run,
+        "no_candidate": no_candidate}}
+    edges = [link("PRODUCED", r, tid) for r in sorted({run, *per_run}) if r.startswith("run:")]
     store.write([task], edges, written_by=run if run.startswith("run:") else code_stamp("tools.kgraph.consolidate"))
     return {"read": read, "run": run, "candidate_pairs": len(cands), "applied": [a["edge"] for a in applied],
-            "applied_pairs": applied, "refused": refused, "task": tid}
+            "applied_pairs": applied, "refused": refused, "task": tid, "no_candidate": len(no_candidate)}
 
 
 def status(store: GraphStore) -> tuple[list[str], dict]:
@@ -232,6 +342,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("brief")
     p.add_argument("--read", required=True)
     p.add_argument("--out", required=True)
+    p.add_argument("--wide", action="store_true", help="the present rule's whole list: any shared named thing")
     p = sub.add_parser("apply")
     p.add_argument("--read", required=True)
     p.add_argument("--pairs", required=True)
@@ -240,11 +351,14 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     store = GraphStore(a.data, graph_dir=a.graph_dir)
     if a.verb == "brief":
-        text, st = brief(store, a.read)
+        text, st = brief(store, a.read, wide=a.wide)
         Path(a.out).write_text(text, encoding="utf-8")
         print(f"{a.out}: {len(text.splitlines())} lines")
         print(f"{a.read}: claims_added={st['claims_added']} claims_with_a_candidate={st['claims_with_a_candidate']} "
               f"pairs={st['pairs']} (earlier_date={st['earlier']} same_date={st['same']} undated={st['undated']} order_not_settled={st['order']})")
+        if "left_out" in st:
+            lo = st["left_out"]
+            print(f"{a.read}: present_rule_pairs={lo['wide']} kept={lo['kept']} left_out={lo['left_out']} only_the_word_rule={lo['only_the_word_rule']}")
     elif a.verb == "apply":
         raw = Path(a.pairs).read_text(encoding="utf-8")
         pairs = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])["pairs"]

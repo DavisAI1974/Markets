@@ -10,6 +10,7 @@ the file."""
 import json
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -31,11 +32,26 @@ APPLIER = "run:0096"                # a real AgentRun of the graph
 HAND_PAIRS = "graph/reads/run-0096-consolidate-pairs.json"
 
 
+GRAPH_COMMIT = "469919a3"   # markets-data: the last commit BEFORE the real consolidation was applied (05f329a9) and its runs loaded (5cecf2d3): every read is "not yet" and the 32 links of the hand pass are the only SUPERSEDES
+
+
+def graph_at(root, tmp_path):
+    """The graph folder as it stood at GRAPH_COMMIT, read from git (never from the working copy), into a scratch folder."""
+    tar = subprocess.run(["git", "-C", str(root), "archive", GRAPH_COMMIT, "graph"], capture_output=True)
+    if tar.returncode:
+        pytest.skip(f"commit {GRAPH_COMMIT} is not in the markets-data checkout {root}")
+    out = tmp_path / "at"
+    out.mkdir()
+    subprocess.run(["tar", "-x", "-C", str(out)], input=tar.stdout, check=True)
+    return out / "graph"
+
+
 @pytest.fixture()
 def scratch(tmp_path):
     root = data_root()
+    src = graph_at(root, tmp_path)
     g = tmp_path / "graph"
-    shutil.copytree(root / "graph", g, ignore=shutil.ignore_patterns("reads", "reviews", "merges", "evaluations", "MANIFEST.json"))
+    shutil.copytree(src, g, ignore=shutil.ignore_patterns("reads", "reviews", "merges", "evaluations", "MANIFEST.json"))
     return root, g
 
 
@@ -95,7 +111,7 @@ def status(root, g, capsys):
 def test_a_brief_names_only_the_reads_claims_and_every_pair_shares_an_entity_with_the_earlier_dated_earlier(scratch, capsys, tmp_path):
     root, g = scratch
     out_file = tmp_path / "brief.txt"
-    assert run_cmd(consolidate, root, g, "brief", "--read", READ, "--out", str(out_file)) == 0
+    assert run_cmd(consolidate, root, g, "brief", "--read", READ, "--out", str(out_file), "--wide") == 0     # the present rule's whole list
     printed = capsys.readouterr().out
     store = GraphStore(root, graph_dir=g)
     added = {n["id"] for n in store.nodes("Claim") if n["attrs"].get("extracted_by") == READ}
@@ -148,7 +164,9 @@ def test_before_any_apply_every_claim_of_a_real_read_is_not_yet_and_after_apply_
     pairs = hand_pairs(root, READ)
     assert len(pairs) == 9
     take_back_hand_links(root, g, pairs, capsys)
-    run_cmd(consolidate, root, g, "brief", "--read", READ, "--out", str(tmp_path / "b.txt"))
+    run_cmd(consolidate, root, g, "brief", "--read", READ, "--out", str(tmp_path / "b.txt"), "--wide")    # the present rule: what it reaches of the 9
+    capsys.readouterr()
+    run_cmd(consolidate, root, g, "brief", "--read", READ, "--out", str(tmp_path / "narrow.txt"))        # the rule now in force: apply counts by it
     n_pairs = counts_line(capsys.readouterr().out, READ)[2]
     in_brief = {frozenset((p[0], p[2])) for p in brief_pairs((tmp_path / "b.txt").read_text(encoding="utf-8"))}   # a pair of the same read is listed once, either way round
     shares = [x for x in pairs if frozenset((x["new"], x["old"])) in in_brief]
@@ -295,6 +313,123 @@ def test_the_brief_lists_a_pair_of_the_same_read_once_not_both_ways(scratch, cap
     assert any(re.search(r"^one: " + re.escape(l), text, re.M) for l, e in ids)
 
 
+# ==== TICKET 46, THE NARROWED RULE (Greg, 2026-11-29: "Narrow the rule first, then run it") ====
+# Real figures, measured on a scratch copy of the real graph over the 15 reads (2694 claims) with the 32 links of the hand pass of
+# 2026-11-24 taken back there: the present rule proposes 16679 pairs and reaches 22 of the 32; the narrowed rule proposes 10211 and reaches 23.
+NARROW_PAIRS, WIDE_PAIRS, LEFT_OUT_PAIRS, REACHED = 10211, 16679, 6938, 23
+NOT_REACHED = [      # (later, earlier) of SUPERSEDES.jsonl: each shares no named thing with its earlier claim and fewer than 2 uncommon words
+    ("claim:4846a446f550", "claim:b135ad1c86f1"),   # shares 'draft' (24 claims), 'head' (11), 'paper' (203): no uncommon pair
+    ("claim:6e46d8c2e22a", "claim:74ee2044b78c"),   # shares no word at all
+    ("claim:6e46d8c2e22a", "claim:770dcb60c909"),   # shares 'builder' (101), 'codex' (166), 'rules' (99)
+    ("claim:7299ac8eaa9f", "claim:e79046e3d69d"),   # shares 'claude' (234), 'render' (26)
+    ("claim:8165fcba0149", "claim:82040f0e45f9"),   # shares 'greg' (605)
+    ("claim:cb3f640df83d", "claim:9de07861d12c"),   # shares 'builder' (101), 'committed' (21), 'pushed' (33), 'work' (55)
+    ("claim:e33dc2451acd", "claim:170a98938fbb"),   # shares 'data' (110), 'graph' (134), 'markets' (135)
+    ("claim:e33dc2451acd", "claim:45cfc0b14822"),   # shares 'built' (131), 'data', 'graph', 'markets', 'stages' (32)
+    ("claim:e33dc2451acd", "claim:92968610fe89"),   # shares 'stages' (32)
+]
+
+
+def test_the_narrowed_rule_reaches_the_hand_found_links_it_is_said_to_reach_and_its_foot_adds_up_to_the_present_rule(scratch, capsys, tmp_path):
+    root, g = scratch
+    at = subprocess.run(["git", "-C", str(root), "show", f"{GRAPH_COMMIT}:graph/edges/SUPERSEDES.jsonl"], capture_output=True, text=True)
+    if at.returncode:
+        pytest.skip(f"commit {GRAPH_COMMIT} is not in the markets-data checkout {root}")
+    links = [json.loads(ln) for ln in at.stdout.splitlines() if ln.strip()]
+    if len(links) != 32:
+        pytest.skip("the hand pass of run 96 is not the 32 links of SUPERSEDES.jsonl in this markets-data checkout")
+    for e in links:
+        run_cmd(resolve, root, g, "undo", "--edge", e["id"], "--reason", "the rule is measured again on a scratch copy", "--run", APPLIER)
+    capsys.readouterr()
+    store = GraphStore(root, graph_dir=g)
+    reads = sorted(r for r in consolidate.reads_of(store) if r)
+    assert len(reads) == 15
+    narrow_n = wide_n = left_n = 0
+    in_brief = set()
+    for r in reads:
+        out = tmp_path / f"{r.replace(':', '-')}.txt"
+        assert run_cmd(consolidate, root, g, "brief", "--read", r, "--out", str(out)) == 0
+        printed = capsys.readouterr().out
+        text = out.read_text(encoding="utf-8")
+        pairs = brief_pairs(text)
+        m = re.search(rf"{r}: present_rule_pairs=(\d+) kept=(\d+) left_out=(\d+) only_the_word_rule=(\d+)", printed)
+        wide, kept, left, words_only = (int(x) for x in m.groups())
+        assert kept + left == wide and kept + words_only == len(pairs)          # the foot adds up to the present rule's count
+        assert f"{left} are left out" in text and "## LEFT OUT BY THE NARROWED RULE" in text
+        outw = tmp_path / f"wide-{r.replace(':', '-')}.txt"
+        assert run_cmd(consolidate, root, g, "brief", "--read", r, "--out", str(outw), "--wide") == 0
+        capsys.readouterr()
+        wide_pairs = brief_pairs(outw.read_text(encoding="utf-8"))
+        assert len(wide_pairs) == wide and "LEFT OUT BY THE NARROWED RULE" not in outw.read_text(encoding="utf-8")
+        narrow_n, wide_n, left_n = narrow_n + len(pairs), wide_n + wide, left_n + left
+        in_brief |= {frozenset((p[0], p[2])) for p in pairs}
+    assert (narrow_n, wide_n, left_n) == (NARROW_PAIRS, WIDE_PAIRS, LEFT_OUT_PAIRS)
+    reached = {e["id"] for e in links if frozenset((e["src"], e["dst"])) in in_brief}
+    missed = {e["id"] for e in links if (e["src"], e["dst"]) in NOT_REACHED}
+    assert len(reached) == REACHED and len(missed) == len(NOT_REACHED) == 9 and reached.isdisjoint(missed)
+    assert reached | missed == {e["id"] for e in links}                            # every link is either reached or named as not reached
+    # the 22 the present rule reaches are all reached (--wide, read the same way)
+    wide_all = set()
+    for r in reads:
+        wide_all |= {frozenset((p[0], p[2])) for p in brief_pairs((tmp_path / f"wide-{r.replace(':', '-')}.txt").read_text(encoding="utf-8"))}
+    present = {e["id"] for e in links if frozenset((e["src"], e["dst"])) in wide_all}
+    assert len(present) == 22 and present <= reached
+
+
+def test_a_claim_with_no_candidate_pair_goes_through_the_step_and_its_task_says_no_candidate(scratch, capsys, tmp_path):
+    root, g = scratch
+    store = GraphStore(root, graph_dir=g)
+    added, pairs = consolidate.candidates(store, SMALL_READ)
+    with_pair = {p[0] for p in pairs} | {p[1] for p in pairs if p[3] == "order"}
+    none = sorted(c for c in added if c not in with_pair)
+    assert none and len(none) < len(added)
+    pf = tmp_path / "none.json"
+    pf.write_text(json.dumps({"pairs": []}), encoding="utf-8")
+    assert run_cmd(consolidate, root, g, "apply", "--read", SMALL_READ, "--pairs", str(pf), "--run", APPLIER) == 0
+    res = json.loads(capsys.readouterr().out)
+    task = GraphStore(root, graph_dir=g).node(res["task"])["attrs"]
+    assert task["no_candidate"] == none and res["no_candidate"] == len(none) and "no candidate" in task["text"]
+    reads, counts, _ = status(root, g, capsys)
+    assert reads[SMALL_READ] == (150, "through the step") and counts["through_the_step"] == 150     # all 150, those with no pair too
+
+
+def test_each_pairs_own_run_makes_its_link_and_the_task_names_every_run_with_its_counts(scratch, capsys, tmp_path):
+    root, g = scratch
+    pairs = hand_pairs(root, READ)                          # 9 real pairs of the read, from run 96's real answer
+    assert len(pairs) == 9
+    take_back_hand_links(root, g, pairs, capsys)
+    store = GraphStore(root, graph_dir=g)
+    first, second = "run:0092", "run:0033"                  # two real AgentRuns of the graph other than the applier
+    assert store.node(first)["type"] == store.node(second)["type"] == "AgentRun"
+    # change: the real pairs of run 96's answer each get a "run" key (4 under run:0092, 5 under run:0033); nothing else of them
+    mixed = [{**x, "run": first if i < 4 else second} for i, x in enumerate(pairs)]
+    # a pair naming a run that is not in the graph refuses the whole file: nothing applied
+    bad = [dict(mixed[0], run="run:9999")] + mixed[1:]
+    bf = tmp_path / "bad.json"
+    bf.write_text(json.dumps({"pairs": bad}), encoding="utf-8")
+    before = len(store.edges("SUPERSEDES"))
+    with pytest.raises(schema.Refused, match="run:9999.*not an AgentRun"):
+        run_cmd(consolidate, root, g, "apply", "--read", READ, "--pairs", str(bf), "--run", APPLIER)
+    assert len(GraphStore(root, graph_dir=g).edges("SUPERSEDES")) == before and GraphStore(root, graph_dir=g).node(consolidate.task_id(READ)) is None
+    pf = tmp_path / "pairs.json"
+    pf.write_text(json.dumps({"pairs": mixed}), encoding="utf-8")
+    assert run_cmd(consolidate, root, g, "apply", "--read", READ, "--pairs", str(pf), "--run", APPLIER) == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["refused"] == [] and len(res["applied"]) == 9
+    store = GraphStore(root, graph_dir=g)
+    for i, x in enumerate(pairs):
+        e = next(e for e in store.edges("SUPERSEDES") if e["src"] == x["new"] and e["dst"] == x["old"])
+        assert e["attrs"]["made_by"] == (first if i < 4 else second)
+    t = store.node(res["task"])["attrs"]
+    assert t["runs"] == {first: {"returned": 4, "applied": 4, "refused": 0, "already_standing": 0},
+                         second: {"returned": 5, "applied": 5, "refused": 0, "already_standing": 0}}
+    assert t["applied_by"] == APPLIER and first in t["text"] and second in t["text"]
+    assert store.check_all() == []
+    # a second apply for the read is still refused
+    with pytest.raises(schema.Refused, match="already been through the step"):
+        run_cmd(consolidate, root, g, "apply", "--read", READ, "--pairs", str(pf), "--run", APPLIER)
+
+
 # ==== POINT 2: apply TAKES ONLY PAIRS WHOSE LATER CLAIM IS ONE OF THE READ'S OWN ====
 OTHER_READ_CLAIM = "claim:6c0b6129f869"   # a real claim of run:0092 (ROOT_GAMEPLAN_DECISIONS.md), offered below with --read run:0022
 
@@ -346,3 +481,23 @@ def test_a_same_date_pair_with_an_unreadable_commit_time_is_refused_naming_the_r
     left_out = {k: v for k, v in dirs.items() if k != "paper-trading-platform"}
     with pytest.raises(schema.Refused, match="paper-trading-platform"):
         resolve.supersede(GraphStore(root, graph_dir=g), "claim:2689fd7e52d1", "claim:61549a6d6869", "run 96's pair, platform folder left out", "code:test", left_out)
+
+
+# ---- the real graph as it stands in the working copy: a count, from the graph itself ----
+
+def test_the_real_graph_counts_add_up_and_every_consolidation_task_names_its_read_and_its_counts(capsys):
+    root = data_root()
+    if not (root / "graph").is_dir():
+        pytest.skip(f"no graph/ in the markets-data checkout {root}")
+    store = GraphStore(root)
+    lines, c = consolidate.status(store)
+    n = len(store.nodes("Claim"))
+    last = lines[-1]
+    kv = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", last)}
+    assert last.startswith("COUNTS ") and kv["through_the_step"] + kv["not_yet"] == kv["claims"] == n == c["claims"]
+    reads = {r for r in consolidate.reads_of(store) if r}
+    for t in (x for x in store.nodes("Task") if x["id"].startswith(consolidate.TASK_PREFIX)):
+        a = t["attrs"]
+        assert a["read"] in reads or a["read"] is None
+        assert a["claims"] == len(a["claim_ids"]) and a["candidate_pairs"] >= 0
+        assert a["pairs_applied"] >= 0 and a["pairs_refused"] >= 0 and a["read"] in a["text"]
