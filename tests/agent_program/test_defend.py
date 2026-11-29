@@ -20,7 +20,7 @@ from tools.kgraph import defend, grounding, schema
 from tools.kgraph.extract import repo_dirs
 from tools.kgraph.store import GraphStore
 
-from .realrecords import PAPER, WORK, data_root
+from .realrecords import PAPER, WORK, data_root, graph_at_commit
 
 CLAIM_ID = "claim:70038adffed2"
 PROPOSER, REVIEWER, REVIEWER2, SCOUT = "run:0002", "run:0003", "run:0005", "run:0001"
@@ -42,8 +42,8 @@ def world(tmp_path_factory):
                             capture_output=True, text=True).stdout.strip()
     raw = subprocess.run(["git", "-C", str(plat), "show", f"{commit}:paper_platform/rules/CL01.json"],
                          capture_output=True).stdout
-    g = tmp_path_factory.mktemp("g") / "graph"
-    shutil.copytree(root / "graph", g)
+    # the graph is read from git at markets-data GRAPH_COMMIT (a0609d36), before the real claims were registered under run:0119
+    g = graph_at_commit(root, tmp_path_factory.mktemp("g"))
     store = GraphStore(root, graph_dir=g)
     for need in (CLAIM_ID, PROPOSER, REVIEWER, REVIEWER2, SCOUT):
         if not store.node(need):

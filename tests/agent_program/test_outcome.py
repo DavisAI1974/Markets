@@ -12,6 +12,7 @@ any order and one failing never turns the others into errors.
 """
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -21,7 +22,7 @@ import pytest
 from tools.kgraph import defend, outcome
 from tools.kgraph.store import GraphStore
 
-from .realrecords import PAPER, data_root
+from .realrecords import GRAPH_COMMIT, PAPER, data_root, graph_at_commit
 
 PROPOSER, REVIEWER, REVIEWER2 = "run:0002", "run:0003", "run:0005"
 R0 = "0f33fec49f8c4905b6c212912077d439"
@@ -47,8 +48,10 @@ def world():
 @pytest.fixture()
 def w(world, tmp_path):
     """One scratch copy of the graph for ONE check (markets-data is only read)."""
-    g = tmp_path / "graph"
-    shutil.copytree(world["root"] / "graph", g)
+    # the graph is read from git at markets-data GRAPH_COMMIT (a0609d36), before the real claims were registered under run:0119
+    g0 = tmp_path / "g0"
+    g0.mkdir()
+    g = graph_at_commit(world["root"], g0)
     (tmp_path / "f").mkdir()
     out = dict(world, graph=g, tmp=tmp_path / "f", n=0)
     for run in (PROPOSER, REVIEWER, REVIEWER2):
@@ -330,7 +333,8 @@ def test_a_held_trials_folder_is_tied_by_its_trial_id_not_by_order(w, tmp_path, 
     assert "trial 3" in kept[4] and "held" in kept[4] and "inference alone" in kept[4] and str(keep / "r-e") not in kept[4]
     text, _ = p.brief("def decide(packet):\n    return 1\n", hist, 3, clone)
     for held_or_unmatched in ("r-b", "r-c", "r-d", "r-e"):         # no later brief holds the path of any of the three
-        assert str(keep / held_or_unmatched) not in text and held_or_unmatched not in text
+        # the folder's name as a word of its own (the graph's session text holds 'ccr-c5bddb47', which holds 'r-c' inside a word)
+        assert str(keep / held_or_unmatched) not in text and not re.search(rf"(?<![\w-]){held_or_unmatched}(?![\w-])", text)
     assert str(keep / "r-a") in text
 
 
