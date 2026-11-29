@@ -447,15 +447,42 @@ def test_every_stored_plane_of_the_trade_day_is_named_in_the_foot_with_its_reaso
         print(f"\nseq {s}: layers {{name: rows}} =", {n: l["count"] for n, l in pk["layers"].items()})
 
 
+def _afterwards_root(mb):
+    """The root of the after-the-fact files (ruling on F3, 2026-11-29): beside the mailbox a decider is handed, not in it."""
+    return mb.parent / f"{mb.name}-afterwards"
+
+
 def _after_file(box):
-    """Where the door writes the after-the-fact file of a question: a sibling folder of the question's, not in it."""
-    return box.parent / f"afterwards-{box.name}" / "afterwards_layers.json"
+    """Where the door writes the after-the-fact file of a question: under a root of its own, outside the mailbox."""
+    return _afterwards_root(box.parent) / f"afterwards-{box.name}" / "afterwards_layers.json"
 
 
 def _after_file_of_decision(mb, decision_id):
-    """The after-the-fact file found from a decision's id alone (the learning side's way in): the sibling folder of the
-    question the id is of."""
-    return mb / f"afterwards-q-{int(decision_id.removeprefix('decision-'))}" / "afterwards_layers.json"
+    """The after-the-fact file found from a decision's id alone (the learning side's way in), under the root of its own."""
+    return _afterwards_root(mb) / f"afterwards-q-{int(decision_id.removeprefix('decision-'))}" / "afterwards_layers.json"
+
+
+def _the_mailbox_holds_no_afterwards_file_and_names_no_path_to_the_root(mb):
+    """No `afterwards` file is under the mailbox, and no file under it names the root (its path, or its name), read in
+    1 MB pieces so that planes_since.json (hundreds of MB) is read whole too."""
+    root = _afterwards_root(mb)
+    assert root.exists() and mb.resolve() not in root.resolve().parents and root.resolve() not in mb.resolve().parents
+    needles = [str(root).encode(), root.name.encode(), str(root.resolve()).encode()]
+    keep = max(len(n) for n in needles) - 1
+    for f in mb.rglob("*"):
+        assert "afterwards" not in f.name, f
+        if not f.is_file():
+            continue
+        tail = b""
+        with open(f, "rb") as fh:
+            while True:
+                piece = fh.read(1 << 20)
+                if not piece:
+                    break
+                chunk = tail + piece
+                for n in needles:
+                    assert n not in chunk, (f.name, n)
+                tail = chunk[-keep:]
 
 
 def _nothing_in_the_folder_points_to_the_afterwards_file(box):
@@ -567,6 +594,7 @@ def test_the_afterwards_file_is_written_beside_the_question_and_reaches_no_decid
     srv.once()
     assert not (box / "afterwards_layers.json").exists() and _after_file(box).exists()
     _nothing_in_the_folder_points_to_the_afterwards_file(box)
+    _the_mailbox_holds_no_afterwards_file_and_names_no_path_to_the_root(mb)
     doc = json.loads(_after_file(box).read_text())
     # joined by id: the file found from the decision's id is the one written for that question
     decision_id = f"decision-{q['sequence']}"
@@ -988,6 +1016,7 @@ def test_the_door_writes_planes_afterwards_references_and_one_decision_per_line(
         last = pk["plane_ids"]["calc-resting-facts"]["ranges"][-1][1]
         assert rr["row_ranges"][-1][0] == last and counts[s]["calc-resting-facts"] == pk["plane_ids"]["calc-resting-facts"]["count"] - total_before
         total_before = pk["plane_ids"]["calc-resting-facts"]["count"]       # a question's file holds the rows new since the one before
+    _the_mailbox_holds_no_afterwards_file_and_names_no_path_to_the_root(mb)         # the ruling on F3: the whole mailbox, once
     # the chain: each file holds only the rows made known since the previous question, and names the earlier files
     a, b, c = (docs[s] for s in world["picks"])
     assert a["since_moment_ns"] is None and a["earlier_files"] == []

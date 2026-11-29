@@ -232,10 +232,21 @@ def validate_decision(d, ids):
     return None
 
 
+def afterwards_root_of(mailbox, root=None) -> Path:
+    """The root of the after-the-fact files: the one given, else a folder beside the mailbox (`<mailbox name>-afterwards`).
+    It is never inside the mailbox a decider is handed and the mailbox never inside it; no file of the mailbox names it."""
+    mailbox = Path(mailbox).resolve()
+    root = (mailbox.parent / f"{mailbox.name}-afterwards") if root is None else Path(root).resolve()
+    if root == mailbox or mailbox in root.parents or root in mailbox.parents:
+        raise ValueError(f"the after-the-fact root {root} and the mailbox {mailbox} must be separate folders, neither in the other")
+    return root
+
+
 class Server:
     def __init__(self, mailbox, data, platform, budget, by, graph_dir=None, clock_ns=time.time_ns,
-                 program=None, program_timeout_s=5.0, planes=None):
+                 program=None, program_timeout_s=5.0, planes=None, afterwards_root=None):
         self.mailbox, self.budget, self.by, self.platform = Path(mailbox), budget, by, platform
+        self.afterwards_root = afterwards_root_of(self.mailbox, afterwards_root)
         self.program, self.program_timeout_s, self.program_sha = program, program_timeout_s, None
         if program:
             self.by, self.program_sha = program_identity(program)
@@ -364,8 +375,8 @@ class Server:
         """The whole of every layer beside the brief: state.json (the question's state, whole), layers.json (every
         other layer, whole, each row with its id; a stored plane by its count) and planes_since.json (the plane rows made
         known since the previous question, its earlier files named). Nothing is dropped; the text is the head of each.
-        The after-the-fact file is written beside the question's folder (a sibling folder afterwards-<question's folder
-        name>), for learning only; nothing in the question's folder points to it. Returns the breaches of the two files' own checks
+        The after-the-fact file is written under a root of its own (`afterwards_root_of`), outside the mailbox a decider
+        is handed, in a folder afterwards-<question's folder name>, for learning only; no file of the mailbox names the root. Returns the breaches of the two files' own checks
         (planes_since.json, the afterwards file); empty when none."""
         breach = []
         if pk.get("state") is not None:
@@ -382,8 +393,8 @@ class Server:
                                              sp.planes_named(self.store, pk["trade_day"], self.platform),
                                              plane_after=plane_after)
             after_doc["decision_id"] = f"decision-{int(box.name.removeprefix('q-'))}"   # the decision it belongs to
-            after_dir = box.parent / f"afterwards-{box.name}"      # beside the question's folder, never in it
-            after_dir.mkdir(exist_ok=True)
+            after_dir = self.afterwards_root / f"afterwards-{box.name}"      # outside the mailbox, never in it
+            after_dir.mkdir(parents=True, exist_ok=True)
             write_whole(after_dir / "afterwards_layers.json", json.dumps(after_doc, sort_keys=True) + "\n")
             breach += [f"the after-the-fact file: {b}" for b in sp.afterwards_check(after_doc, pk["moment_ns"])]
             write_json(box / "layers.json", {n: {k: v for k, v in l.items() if k != "in_text"}
@@ -456,10 +467,12 @@ def main(argv=None):
     ap.add_argument("--program-timeout-s", type=float, default=5.0)
     ap.add_argument("--planes-git", help="a git dir holding the record branch root-rows-<yyyymmdd> of markets-data "
                                          "(ROOT's stored planes); without it each plane is named in the foot")
+    ap.add_argument("--afterwards-root", help="where the after-the-fact files are written: outside the mailbox "
+                                              "(default: <mailbox>-afterwards, beside it)")
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args(argv)
     srv = Server(a.mailbox, a.data, a.platform, a.budget, a.by, a.graph_dir, program=a.program,
-                 program_timeout_s=a.program_timeout_s, planes=a.planes_git)
+                 program_timeout_s=a.program_timeout_s, planes=a.planes_git, afterwards_root=a.afterwards_root)
     srv.mailbox.mkdir(parents=True, exist_ok=True)
     stop = None if a.max_wall_clock_s is None else time.monotonic() + a.max_wall_clock_s
     while True:
