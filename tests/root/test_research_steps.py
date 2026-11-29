@@ -178,6 +178,43 @@ def test_one_value_placed_earlier_than_its_key_stops_the_run_and_nothing_is_writ
     assert not list(out.glob("*")) if out.exists() else True
 
 
+# ------------------------------------------------------------------------------------------------ P3
+def test_the_stored_table_gives_the_plans_count_of_step_lines(folder):
+    lines = rs.read_steps(folder, "20231002")
+    assert sum(1 for f in lines["columns"]["fact"] if f == "step") == 45340 == rs.COUNTS_IN_THE_PLAN["20231002"]
+
+
+def test_a_count_that_differs_from_the_stored_table_stops_before_anything_is_written(folder, tmp_path_factory, monkeypatch):
+    # change: the plan's count is set to 45341 (the stored table gives 45340)
+    monkeypatch.setitem(rs.COUNTS_IN_THE_PLAN, "20231002", 45341)
+    out = Path(tmp_path_factory.getbasetemp()) / "out-count"
+    with pytest.raises(checks.CheckFailed, match="45340 step lines; the plan says 45341"):
+        rs.run(DAY, folder, out, first=20)
+    assert not out.exists() or not list(out.glob("*"))
+
+
+def test_the_receipt_names_the_counts_the_layers_laid_and_not_laid_the_kept_and_the_commit(ran):
+    r = ran["receipt"]
+    on_disk = json.loads((ran["out"] / "RESEARCH-STEPS-20231002.json").read_text())
+    assert on_disk["step_lines_in_the_stored_table"] == 45340 and on_disk["step_lines_written"] == FIRST and on_disk["only_the_first"] == FIRST
+    assert on_disk["code_commit"] and "rows" in on_disk["layers_laid"] and "calc-research_columns" in on_disk["layers_laid"]
+    assert on_disk["layers_not_laid"] and on_disk["afterwards_kept"] and on_disk["out_not_written"]
+    assert on_disk["files"][0]["bytes"] > 0 and len(on_disk["files"][0]["sha256"]) == 64
+    tables = on_disk["counts"]["tables"]
+    assert "step_line.direction" in tables and "calc-research_columns.exhaustion_20s" in tables
+    for table in tables.values():                       # each word table holds every step line once (or more, for a list)
+        assert sum(x["step_lines"] for x in table["by_step_number_word_and_steps_left"]) >= FIRST
+    assert not [k for k in tables if k.endswith("best_bid") or k.endswith("price")]       # a column along a scale: no table
+    assert r["counts"]["columns_along_a_scale_not_tabled"] > 0
+
+
+def test_a_first_above_the_check_limit_is_refused_without_whole(folder, tmp_path_factory, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["x", "20231002", "--rows", str(folder), "--out", str(tmp_path_factory.getbasetemp() / "o"),
+                                     "--first", "201"])
+    with pytest.raises(SystemExit, match="above the check limit"):
+        rs.main()
+
+
 # ------------------------------------------------------------------------------------------------ what the real record does not hold
 def test_a_move_with_no_closing_line_has_none_for_steps_left_never_0(folder, tmp_path_factory):
     """change: the stored table calc-move_steps-facts with the closing lines of the first three step lines' moves REMOVED (the
