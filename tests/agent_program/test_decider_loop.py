@@ -28,6 +28,8 @@ from .realrecords import data_root
 
 REPO = Path(__file__).resolve().parents[2]
 R0 = "0f33fec49f8c4905b6c212912077d439"
+JOURNAL_COMMIT = "2caade96e057a4d07f78db40a028c84abfcb5f71"     # markets-data: the commit the journal of R0 is read at (the tip of its record branch)
+DATA_COMMIT = "831772b965f29d9bd1dfca7ad9c32cf286efede4"        # markets-data: the commit the graph and agent-runs.jsonl are read at
 PLATFORM = Path("/home/user/paper-trading-platform")
 PROGRAMS = REPO / "tools" / "decider" / "programs"
 LOOP_FILE = "tools/decider/programs/loop_decider.py"
@@ -45,10 +47,10 @@ def root():
 
 @pytest.fixture(scope="module")
 def journal(root, tmp_path_factory):
-    r = subprocess.run(["git", "-C", str(root), "show", f"origin/paper-runs/{R0}:paper-trading/{R0}/events.jsonl"],
+    r = subprocess.run(["git", "-C", str(root), "show", f"{JOURNAL_COMMIT}:paper-trading/{R0}/events.jsonl"],
                        capture_output=True)
     if r.returncode:
-        pytest.skip(f"no record branch for {R0} in {root}")
+        pytest.skip(f"commit {JOURNAL_COMMIT[:8]} with the journal of {R0} is not in {root}")
     p = tmp_path_factory.mktemp("journal") / "events.jsonl"
     p.write_bytes(r.stdout)
     return p
@@ -56,9 +58,12 @@ def journal(root, tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def graph(root, tmp_path_factory):
-    g = tmp_path_factory.mktemp("graph") / "graph"
-    shutil.copytree(root / "graph", g)
-    return g
+    d = tmp_path_factory.mktemp("graph")
+    tar = subprocess.run(["git", "-C", str(root), "archive", DATA_COMMIT, "graph"], capture_output=True)
+    if tar.returncode:
+        pytest.skip(f"commit {DATA_COMMIT[:8]} is not in {root}")
+    subprocess.run(["tar", "-x", "-C", str(d)], input=tar.stdout, check=True)
+    return d / "graph"
 
 
 def replay(root, journal, tmp_path, program, limit=LIMIT):
@@ -190,9 +195,10 @@ VALID = '''def decide(packet):
 '''
 
 
-def answer(mb, n, source=VALID, hypothesis="a try", rests_on=(CLAIM_PLAIN,), inference=None, usage=True, stop=False):
+def answer(mb, n, source=VALID, hypothesis=None, rests_on=(CLAIM_PLAIN,), inference=None, usage=True, stop=False):
     d = mb / f"trial-{n}"
     d.mkdir(parents=True, exist_ok=True)
+    hypothesis = hypothesis or real_run_119()["task"]
     if stop:
         (d / "answer.json").write_text(json.dumps({"stop": True, "reason": "nothing more"}))
         return
@@ -200,8 +206,7 @@ def answer(mb, n, source=VALID, hypothesis="a try", rests_on=(CLAIM_PLAIN,), inf
         (d / "proposed.py").write_text(source)
     (d / "answer.json").write_text(json.dumps({"hypothesis": hypothesis, "rests_on": list(rests_on), "inference": inference}))
     if usage:
-        (d / "usage.json").write_text(json.dumps({"agent_run": f"run:{900 + n:04d}", "model_calls": 1, "tokens": 10,
-                                                  "tool_calls": None, "sub_agents": 0}))
+        (d / "usage.json").write_text(json.dumps(real_usage_119()))
 
 
 def proposer(mb, program, root, graph, timeout_s=0.5):
@@ -211,7 +216,7 @@ def proposer(mb, program, root, graph, timeout_s=0.5):
 
 def test_the_brief_holds_the_present_file_the_contract_and_every_earlier_trial(tmp_path, root, graph, clone):
     mb = tmp_path / "mb"
-    answer(mb, 1, hypothesis="first change")
+    answer(mb, 1)
     answer(mb, 2, stop=True)
     program = load(tmp_path, clone)
     assert program.proposer_kind == "file"
@@ -227,7 +232,7 @@ def test_the_brief_holds_the_present_file_the_contract_and_every_earlier_trial(t
     assert "(none yet)" not in b1 and "- trial 0:" in b1                        # trial 0 is already a line of its own
     b2 = (mb / "trial-2" / "brief.md").read_text()
     lines = [l for l in b2.splitlines() if l.startswith("- trial ")]
-    assert len(lines) == 2 and lines[1].startswith("- trial 1:") and "hypothesis: first change" in lines[1]
+    assert len(lines) == 2 and lines[1].startswith("- trial 1:") and f"hypothesis: {real_run_119()['task']}" in lines[1]
     assert "program_lines=" in lines[1] and VALID.rstrip("\n") in b2             # the file as it now stands
     assert "counts of what each trial wrote, not results" in b2 and "Claim ids in the text above: claim:" in b2
     # the file was applied, applied.json holds the diff, and the proposal is in the trial's record
@@ -267,7 +272,7 @@ def test_a_file_that_breaks_a_rule_is_refused_with_its_reason(tmp_path, root, gr
     ans = json.loads((mb / "trial-1" / "answer.json").read_text())
     with pytest.raises(ProposalFailed, match=reason) as e:
         px(clone, 1, [])                                                   # the proposer's own entry path
-    assert e.value.hypothesis == "a try"
+    assert e.value.hypothesis == real_run_119()["task"]
     assert (clone / LOOP_FILE).read_text() == PRESENT                      # nothing was changed
     assert not (mb / "trial-1" / "applied.json").exists()
 
@@ -427,3 +432,26 @@ def test_the_loop_on_the_platform_decider_is_refused_without_a_go_and_passes_a_g
     assert q.command == p.command + f" --go {go}" and q.loop == p.loop
     other = prog.load(REPO / "tools" / "ratchet" / "programs" / "platform_exit.md")
     assert ratchet_loop.go_needed(other, None) is None and ratchet_loop.with_go(other, None).command == other.command
+
+
+# ---- THE ONE SEPARATED SECTION: a real record with exactly the named thing changed -----------------------------------
+# No kept proposer answer.json or usage.json of a real loop trial exists in markets-data (experiments/trials.jsonl holds
+# platform-run rows only). A real proposer run does: run 119 ("as proposer, write the claim files of decider_v1"), its row in
+# agent-runs.jsonl at DATA_COMMIT.
+def real_run_119():
+    """The last line of agent-runs.jsonl for run 119 (the one that carries the figures from the kept transcript)."""
+    path = "tasks/family-research-20261022/research-union-current/paper-trading-20261123/agent-runs.jsonl"
+    r = subprocess.run(["git", "-C", str(data_root()), "show", f"{DATA_COMMIT}:{path}"], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"commit {DATA_COMMIT[:8]} is not in the markets-data checkout")
+    rows = [json.loads(l) for l in r.stdout.decode().splitlines() if l.strip()]
+    return [x for x in rows if x["run"] == 119][-1]
+
+
+def real_usage_119():
+    # change: the row's own figures put under the four names usage.json takes (model_replies -> model_calls,
+    # tokens_reported -> tokens, tool_calls -> tool_calls, sub_agent_calls -> sub_agents) and run 119 -> "run:0119".
+    # Nothing else is changed: the numbers are the row's.
+    x = real_run_119()
+    return {"agent_run": "run:0119", "model_calls": x["model_replies"], "tokens": x["tokens_reported"],
+            "tool_calls": x["tool_calls"], "sub_agents": x["sub_agent_calls"]}

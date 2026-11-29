@@ -89,10 +89,21 @@ def test_a_task_brings_the_claims_about_the_things_it_names(graph):
     sandbox = next(c["id"] for c in store.nodes("Claim") if "5WY79188 is short 13 lots" in c["attrs"]["quote"])
     assert sandbox in out["not_reached"] and sandbox not in out["included"]
     _accounted(store, out)
-    for cid in out["included"]:        # everything shown was reached from the task, or is marked "by words" (piece 6)
-        assert cid in out["reached"] or cid in out["by_words"]
-    for cid in out["by_words"]:
-        assert f"(by words) " in next(l for l in text.splitlines() if f"[c:{cid.split(':', 1)[1]} |" in l)
+    # The code puts a claim in `included` two ways, and `by_words` is a fill of claims the hops did NOT reach (context.py: they
+    # are taken out of not_reached): so the first form of this check, `cid in reached` for all, was true only before piece 6.
+    # Each shown claim is asserted by the way it got there, and the two ways are asserted apart, each on a real claim id.
+    line_of = lambda cid: next(l for l in text.splitlines() if f"[c:{cid.split(':', 1)[1]} |" in l)
+    assert not set(out["reached"]) & set(out["by_words"])
+    for cid in out["included"]:
+        assert (cid in out["reached"]) != (cid in out["by_words"]), cid           # exactly one of the two ways
+        assert ("(by words) " in line_of(cid)) == (cid in out["by_words"]), cid     # and the line says which
+    hopped = next(c for c in out["included"] if c in out["reached"])               # a real claim reached by the task's hops
+    assert hopped not in out["by_words"] and "(by words) " not in line_of(hopped)
+    wide = context.build(store, "Build stage 5a, the context builder that starts a session from the graph.",
+                         budget_tokens=9000, dirs=dirs)
+    worded = next((c for c in wide["by_words"]), None)                             # a real claim the words reached, not the hops
+    assert worded is not None and worded in wide["included"] and worded not in wide["reached"]
+    assert "(by words) " in next(l for l in wide["text"].splitlines() if f"[c:{worded.split(':', 1)[1]} |" in l)
     two = context.build(store, "Build stage 5a, the context builder that starts a session from the graph.",
                         budget_tokens=4000, hops=2, dirs=dirs)
     assert set(two["reached"]) > set(out["reached"])
