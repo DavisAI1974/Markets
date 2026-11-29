@@ -268,7 +268,9 @@ def cmd_append(a):
         tokens_reported = a.tokens_reported
         tokens_note = ("the harness's total for the run when it ended (input and output together)" if a.tokens_reported is not None
                        else "the harness's total was not given")
-    line = {"run": a.run, "agent_id": a.agent_id, "session": (plan or {}).get("session") or (f["_lines"][0].get("sessionId") if f["_lines"] else None),
+    # a correcting line is of the session of the line it corrects; only a first line takes its plan's or the harness's
+    session = (earlier or {}).get("session") or (plan or {}).get("session") or (f["_lines"][0].get("sessionId") if f["_lines"] else None)
+    line = {"run": a.run, "agent_id": a.agent_id, "session": session,
             "stage": a.stage, "role": a.role,
             "model": model,
             "task": a.task}
@@ -298,6 +300,16 @@ def cmd_append(a):
         line["tickets"] = [t for t in a.tickets.split(",") if t]
     if a.corrects:
         line["corrects"] = a.corrects
+        # every key an earlier line of the run holds and this line does not is copied from the newest earlier line
+        # that holds it, and named in one field
+        carried = []
+        for r in reversed([r for r in _records(base) if r["run"] == a.run]):
+            for k, v in r.items():
+                if k not in line and k != "carried_from_earlier_lines":
+                    line[k] = v
+                    carried.append(k)
+        if carried:
+            line["carried_from_earlier_lines"] = carried
     with (base / "agent-runs.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(line, ensure_ascii=False) + "\n")
     print(f"appended run {a.run} to {base / 'agent-runs.jsonl'}")
