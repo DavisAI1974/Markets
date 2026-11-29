@@ -954,6 +954,7 @@ def test_the_door_writes_planes_afterwards_references_and_one_decision_per_line(
     srv = serve.Server(mb, world["root"], world["plat"], PLANES_BUDGET, "run:0090", planes=planes)
     srv.once()
     docs, counts = {}, {}
+    total_before = 0       # the question before: its packet's count of the plane's rows
     for s in world["picks"]:
         box = boxes[s]
         for f in ("state.json", "layers.json", "planes_since.json", "brief.md", "packet.json"):
@@ -985,7 +986,8 @@ def test_the_door_writes_planes_afterwards_references_and_one_decision_per_line(
         assert aw["stored_planes"] and all(v["id_prefix"].startswith("afterwards:plane:") for v in aw["stored_planes"].values())
         rr = aw["stored_planes"]["calc-resting-facts"]
         last = pk["plane_ids"]["calc-resting-facts"]["ranges"][-1][1]
-        assert rr["row_ranges"][-1][0] == last and counts[s]["calc-resting-facts"] == pk["plane_ids"]["calc-resting-facts"]["count"]
+        assert rr["row_ranges"][-1][0] == last and counts[s]["calc-resting-facts"] == pk["plane_ids"]["calc-resting-facts"]["count"] - total_before
+        total_before = pk["plane_ids"]["calc-resting-facts"]["count"]       # a question's file holds the rows new since the one before
     # the chain: each file holds only the rows made known since the previous question, and names the earlier files
     a, b, c = (docs[s] for s in world["picks"])
     assert a["since_moment_ns"] is None and a["earlier_files"] == []
