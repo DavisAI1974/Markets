@@ -42,7 +42,6 @@ import numpy as np
 
 from root import checks, tape
 from root.calendar import parse_trade_day
-from root.research_threads import sided
 from tools.decider.feed_rows import layer_files
 from tools.kgraph import known_at as ka
 
@@ -53,7 +52,6 @@ COUNTS_IN_THE_PLAN = {'20231002': 45340, '20231003': 48145, '20231017': 48493, '
 CHECK_LIMIT = 200              # a check run (`--first`) may read this many step lines; more needs `--whole`
 CHUNK = 40                     # columns of the stored rows taken through the gate at a time
 LISTED_AT_A_TICK = ('book-pictures',)       # a tick-kind layer that holds several rows at one tick
-SIGNED = ('calc-research_columns.exhaustion_20s', 'calc-research_columns.dipole_60s')   # the two stored lines, sided as `research_threads.sided`
 
 
 def _pq():
@@ -419,35 +417,41 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
 
 
 def the_counts(in_play, types, listed, chosen, c) -> dict:
-    """Step lines counted, each trade day alone, against after.steps_left: every column that holds a word or a flag (stored
-    as text or true/false) by its stored value; the two stored lines by `sided`. A column along a scale has no cut-off and
-    no table: its values stand on the lines. Nothing is pooled, ranked or capped."""
+    """Step lines counted, each trade day alone, against `after.steps_left` as a whole number. Every column that holds a word or a
+    flag (text or true/false) is counted BY ITS STORED VALUE AS IT STANDS: a list column row by row, a null as a null in its own
+    count. A move with no closing line (steps left `none`) is counted in its own tables, named so, with no steps-left figure. A
+    column along a scale gets no cut-off and no table: its values stand on the lines. No word is made here. Nothing is pooled,
+    ranked or capped."""
     import pyarrow as pa
     move = [(c['move'][k], c['direction'][k]) for k, _, _ in chosen]
     step = [c['step'][k] for k, _, _ in chosen]
-    left = ['none' if s is None else s for _, s, _ in chosen]
+    left = [s for _, s, _ in chosen]
     out, along_a_scale = {}, 0
     for key in in_play:
         t = types[key]
-        if key in SIGNED:
-            words = [[sided(v, m[1])] for v, m in zip(in_play[key].to_pylist(), move)]
-        elif pa.types.is_string(t) or pa.types.is_boolean(t):
-            words = [sorted({str(x) for x in (v if listed[key] else [v]) if x is not None} if v is not None else set()) or ['empty']
-                     for v in in_play[key].to_pylist()]
-        else:
+        if not (pa.types.is_string(t) or pa.types.is_boolean(t)):
             along_a_scale += 1
             continue
-        by_move, by_step = collections.Counter(), collections.Counter()
-        for w, m, s, lf in zip(words, move, step, left):
-            for x in w:
-                by_move[(m[0], m[1], x, lf)] += 1
-                by_step[(s, x, lf)] += 1
+        by_move, by_step, going_move, going_step = (collections.Counter() for _ in range(4))
+        for v, m, st, lf in zip(in_play[key].to_pylist(), move, step, left):
+            for x in (v if (listed[key] and v) else [None] if listed[key] else [v]):
+                if lf is None:
+                    going_move[(m[0], m[1], x)] += 1
+                    going_step[(st, x)] += 1
+                else:
+                    by_move[(m[0], m[1], x, lf)] += 1
+                    by_step[(st, x, lf)] += 1
         out[key] = dict(
             by_move_direction_word_and_steps_left=[dict(move=a, direction=b, word=x, steps_left=lf, step_lines=k)
                                                    for (a, b, x, lf), k in sorted(by_move.items(), key=str)],
             by_step_number_word_and_steps_left=[dict(step=s, word=x, steps_left=lf, step_lines=k)
-                                                for (s, x, lf), k in sorted(by_step.items(), key=str)])
-    return dict(columns_counted=len(out), columns_along_a_scale_not_tabled=along_a_scale, tables=out)
+                                                for (s, x, lf), k in sorted(by_step.items(), key=str)],
+            still_going_by_move_direction_and_word=[dict(move=a, direction=b, word=x, step_lines=k)
+                                                    for (a, b, x), k in sorted(going_move.items(), key=str)],
+            still_going_by_step_number_and_word=[dict(step=s, word=x, step_lines=k) for (s, x), k in sorted(going_step.items(), key=str)])
+    return dict(columns_counted=len(out), columns_along_a_scale_not_tabled=along_a_scale, tables=out,
+                note='steps_left is the whole number after.steps_left; a move still going (no closing line) is counted in the '
+                     'still_going_ tables, which carry no steps-left figure')
 
 
 def main():

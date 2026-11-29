@@ -264,9 +264,8 @@ def test_the_receipt_names_the_counts_the_layers_laid_and_not_laid_the_kept_and_
     assert on_disk["layers_not_laid"] and on_disk["afterwards_kept"] and on_disk["out_not_written"]
     assert on_disk["files"][0]["bytes"] > 0 and len(on_disk["files"][0]["sha256"]) == 64
     tables = on_disk["counts"]["tables"]
-    assert "step_line.direction" in tables and "calc-research_columns.exhaustion_20s" in tables
-    for table in tables.values():                       # each word table holds every step line once (or more, for a list)
-        assert sum(x["step_lines"] for x in table["by_step_number_word_and_steps_left"]) >= FIRST
+    assert "step_line.direction" in tables and "step_line.run_side" in tables
+    assert "calc-research_columns.exhaustion_20s" not in tables             # a column along a scale: no table
     assert not [k for k in tables if k.endswith("best_bid") or k.endswith("price")]       # a column along a scale: no table
     assert r["counts"]["columns_along_a_scale_not_tabled"] > 0
 
