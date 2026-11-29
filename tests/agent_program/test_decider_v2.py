@@ -151,10 +151,15 @@ def test_divergence_has_no_threshold_the_smallest_nonzero_value_counts_and_zero_
 
 def test_divergence_is_read_only_for_the_20_second_line_and_only_for_the_with_the_move_rules(world):
     assert decide(case(world, "CL03", "buy", now=-0.5, width=60))["action"] == "take"       # not the 20-second line
-    for rule, side in (("CL10", "buy"), ("CL04", "buy"), ("CL05", "sell"), ("CL17", "buy")):   # not in WITH_THE_MOVE
+    for rule, side in (("CL04", "buy"), ("CL05", "sell"), ("CL17", "buy")):   # not in WITH_THE_MOVE
         pk = case(world, rule, side, now=-0.5 if side == "buy" else 0.5)
         assert not decide(pk)["why"].startswith("[divergence-at-tick]")
-    assert "CL10" not in decider_v2.WITH_THE_MOVE
+    # CL10's own SIDE line reads "BUY for a run up. SELL for a run down. (With the price.)" (platform rules/CL10.json at 28d4dbb): its
+    # trade is with the move, so conditions 4, 5 and 6 read it; condition 7 does not (its trigger is the dipole on the other side).
+    assert "CL10" in decider_v2.WITH_THE_MOVE
+    for kw, start in ((dict(now=-0.5), "[divergence-at-tick]"), (dict(now=0.2, before=0.6), "[leader-weakening]"),
+                      (dict(bid_size=5, ask_size=7), "[book-against]")):
+        assert decide(case(world, "CL10", "buy", **kw))["why"].startswith(start)
 
 
 def test_the_leader_weakening_is_a_move_toward_balance_on_the_trades_own_side_not_a_crossing(world):
@@ -209,7 +214,28 @@ def test_a_book_level_cut_from_the_text_is_read_from_the_packets_structure(world
     cut = copy.deepcopy(pk)
     cut["lines"] = [l for l in cut["lines"] if not l["source"].startswith("state:book")]
     a = decide(cut)
-    assert a["action"] == "skip" and a["why"].startswith("[book-against]") and "state:book:ask:1" in a["rests_on"]
+    _valid(a, cut)       # rests_on names only ids that are in the packet: the cut lines are not
+    assert a["action"] == "skip" and a["why"].startswith("[book-against]") and "state:book:ask:1" not in a["rests_on"]
+    assert "state.book" in a["why"]       # the field the sizes were read from is named in the why
+
+
+def test_a_value_read_from_a_field_and_not_a_line_names_that_field_and_no_line_that_is_not_in_the_packet(world):
+    # change: the real packet's `state:` lines (dipole, exhaustion, both book levels) are cut out of its `lines`, so the values are read
+    # from `flow_lines` and `state.book`; the stand-in values are those of the case; nothing else is changed.
+    for kw, start, field in ((dict(now=-0.5), "[divergence-at-tick]", "flow_lines"), (dict(dip=-0.5), "[dipole-against]", "flow_lines"),
+                             (dict(bid_size=5, ask_size=7), "[book-against]", "state.book")):
+        pk = case(world, "CL03", "buy", **kw)
+        cut = copy.deepcopy(pk)
+        cut["lines"] = [l for l in cut["lines"] if not l["source"].startswith(("state:dipole", "state:exhaustion", "state:book"))]
+        a = decide(cut)
+        _valid(a, cut)
+        assert a["action"] == "skip" and a["why"].startswith(start) and field in a["why"], a
+        assert not any(i.startswith("state:") and i not in {l["source"] for l in cut["lines"]} for i in a["rests_on"])
+    cut = copy.deepcopy(case(world, "CL03", "buy", now=0.4, dip=0.3, bid_size=7, ask_size=5))
+    cut["lines"] = [l for l in cut["lines"] if not l["source"].startswith(("state:dipole", "state:exhaustion", "state:book"))]
+    a = decide(cut)
+    _valid(a, cut)
+    assert a["action"] == "take" and not {"state:dipole", "state:exhaustion", "state:book:bid:1", "state:book:ask:1"} & set(a["rests_on"])
 
 
 def test_the_two_no_ground_cases_are_two_named_things_and_a_signal_with_its_state_and_nothing_against_is_take(world):
@@ -225,6 +251,36 @@ def test_a_take_names_every_line_it_read(world):
     a = decide(case(world, "CL03", "buy", now=0.4, before=0.4, bid_size=7, ask_size=5, dip=0.3))
     assert a["action"] == "take" and {"state:exhaustion", "state:before", "state:dipole", "state:book:bid:1",
                                                       "state:book:ask:1"} <= set(a["rests_on"])
+
+
+def test_an_earlier_read_counts_only_if_it_is_of_the_20_second_line_and_not_later_than_the_signals_tick(world):
+    base = case(world, "CL03", "buy", now=0.2, before=0.6)
+    assert decide(base)["why"].startswith("[leader-weakening]")
+    # change: the real packet's `state.inputs.strategy_inputs.exhaustion.width` (the width of the flow `exhaustion_before` was read
+    # from) is set to 60 seconds in nanoseconds; the 20-second `state:exhaustion` line and every other field stay as they were.
+    pk = copy.deepcopy(base)
+    pk["state"]["inputs"]["strategy_inputs"]["exhaustion"]["width"] = 60 * 10**9
+    a = decide(pk)
+    assert a["action"] == "take" and "state:before" not in a["rests_on"]          # as an absent earlier read: no leader-weakening
+    # change: the packet's `flow_lines.exhaustion.width_s` is set to 60 (the line stays at 20); nothing else is changed.
+    pk = copy.deepcopy(base)
+    pk["flow_lines"]["exhaustion"]["width_s"] = 60
+    assert decide(pk)["action"] == "take"
+    # change: the `state:exhaustion` line's `width_s` text is set to 60 (the `flow_lines` stay); with no 20-second line
+    # at the tick there is no earlier read of it either (the divergence, which also needs the line, is not read).
+    pk = copy.deepcopy(base)
+    next(l for l in pk["lines"] if l["source"] == "state:exhaustion")["text"] = "state:exhaustion | exhaustion; value=0.2; width_s=60"
+    assert decide(pk)["action"] == "take"
+    # the time: `_exhaustion_before` on a `state:before` line that is known after the signal's tick is an absent read; at or before it, read.
+    by_id = {l["source"]: l for l in base["lines"]}
+    t = _tick(base)
+    # change: the `state:before` line's `known_at_ns` is set to the tick plus one, then the tick minus one (a direct call; `decide`
+    # would stop earlier on the state's time, so this is the reader's own check).
+    for when, counted in ((t + 1, False), (t, True), (t - 1, True), (None, False)):
+        by = {k: dict(v) for k, v in by_id.items()}
+        by["state:before"]["known_at_ns"] = when
+        got = decider_v2._exhaustion_before(base, by, t)
+        assert got == ((0.6, "state:before") if counted else (None, None)), (when, got)
 
 
 def _tick(pk):
@@ -258,6 +314,21 @@ def test_a_state_whose_time_is_not_the_signals_tick_is_not_read_the_cannot_read_
     pk["lines"] = [l for l in pk["lines"] if not l["source"].startswith("state:")]
     pk["state"]["known_at_tape_ns"] = t + 1
     assert decide(pk)["why"].startswith(decider_v2.SKIP_WHY_CANNOT_READ)
+
+
+def test_a_signal_with_no_buy_or_sell_side_cannot_be_read_the_cannot_read_skip(world):
+    base = case(world, "CL03", "buy")
+    assert decide(base)["action"] == "take"
+    # change: the real signal line's text loses its `side=buy` field (once cut out whole, once set to `side=empty`, once to a word
+    # that is neither buy nor sell); nothing else of the packet is changed.
+    for repl in ("", "side=empty; ", "side=hold; "):
+        pk = copy.deepcopy(base)
+        sig = next(l for l in pk["lines"] if l.get("section") == "signal")
+        assert "side=buy; " in sig["text"]
+        sig["text"] = sig["text"].replace("side=buy; ", repl)
+        a = decide(pk)
+        _valid(a, pk)
+        assert a["action"] == "skip" and a["why"].startswith(decider_v2.SKIP_WHY_CANNOT_READ) and "side" in a["why"], a
 
 
 def test_pure_and_never_raises(world):
