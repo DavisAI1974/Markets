@@ -155,8 +155,9 @@ def standing_rules(markets: Path) -> str:
     if missing:
         raise ShortPageError(f"CLAUDE.md has no section named: {', '.join(missing)}")
     out = ["## 2. THE STANDING RULES", "",
-           "The bold lead of every rule bullet of Markets CLAUDE.md under five sections, word for word, each with its "
-           "line number in that file. The rest of each bullet is in the file."]
+           "The bold lead of every rule bullet of Markets CLAUDE.md under five sections, each with its line number in "
+           "that file, and under it the first sentence that follows the lead, both word for word. The rest of each "
+           "bullet is in the file at the line named."]
     for name in RULE_SECTIONS:
         start = heads[name]
         end = next((n for n in range(start + 1, len(lines)) if lines[n].startswith("## ")), len(lines))

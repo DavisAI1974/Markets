@@ -275,3 +275,10 @@ def test_section2_the_longest_sentences_are_whole_not_capped(page):
     assert ("  after the lead: Every data file, table, workbook, CSV/parquet/gz/tar part, render, export, receipt bundle, "
             "research result, handoff evidence and task output is committed to `markets-data` (index: its "
             "`MARKET_DATA_INDEX.md`), never to this repo.\n") in s
+
+
+def test_section2_opening_words_say_what_it_gives(page):
+    s = section(page, 2)
+    assert ("The bold lead of every rule bullet of Markets CLAUDE.md under five sections, each with its line number in "
+            "that file, and under it the first sentence that follows the lead, both word for word. The rest of each "
+            "bullet is in the file at the line named.\n") in s
