@@ -331,3 +331,44 @@ def test_a_timer_signal_is_handed_the_last_row_before_it_marked_and_the_program_
     answer = decider_v2.decide(packet)
     assert answer["action"] == "skip" and "is not the signal's tick" in answer["why"]
     assert rd.check_packet(packet, sig, prev.received_ns, True) == []      # nothing known afterwards: only earlier
+
+
+# ============================================================================================ P5: after the stretch
+def test_afterwards_lays_every_take_and_skip_against_what_came_after_and_names_steps_left_empty(decided, folder):
+    import pyarrow.parquet as pq
+    run, rows, ticks, signals, header = decided
+    lines = [json.loads(l) for l in (run / "afterwards.jsonl").read_text().splitlines()]
+    head, lines = lines[0], lines[1:]
+    assert head["known_only_afterwards"] is True and head["opening_signals"] == len(lines) == sum(
+        1 for r in rows if r["kind"] == "signal" and r.get("action") == "open")
+    asked = {s["sequence"]: s for s in signals}
+    table = pq.read_table(folder / f"rows-{DAY:%Y%m%d}-part000.parquet", columns=["received_time_ns", "best_bid", "best_ask"]).to_pylist()
+    for l in lines:
+        assert l["known_only_afterwards"] is True and "steps_left" in l and l["steps_left"] is None
+        if l["sequence"] in asked:
+            w = l["with_or_against"]
+            assert l["answer_was"] in ("take", "skip") and w["reading"] in ("WITH", "AGAINST", "no change in the series", "no quote on this side at the signal")
+            if w["reading"] in ("WITH", "AGAINST"):          # read again from the stored rows, one side by itself
+                key = w["price_read"]
+                later = [r[f"best_{key}"] for r in table if r["received_time_ns"] >= l["tape_received_ns"] and r[f"best_{key}"] is not None
+                         and r[f"best_{key}"] != w["signal_quote"]]
+                assert later and later[0] == w["first_changed_to"]
+                assert (w["first_changed_to"] > w["signal_quote"]) == ((w["reading"] == "WITH") == (l["side"] == "buy"))
+        else:
+            assert l["with_or_against"]["reading"] == "not asked or not answered take or skip"
+    src = Path(__file__).resolve().parents[2] / "tools" / "decider"
+    import re
+    for name in ("row_deciders.py", "row_feed.py", "paper_from_rows.py"):          # only the after-the-stretch module imports afterwards
+        imports = re.findall(r"^\s*(?:from|import)\s+([\w.]+)(?:\s+import\s+([\w, ]+))?", (src / name).read_text(), re.M)
+        names = [a + "." + b for a, b in imports]
+        assert not [n for n in names if "afterwards" in n and "after_stretch" not in n], (name, names)
+
+
+def test_the_run_header_names_what_it_took_the_differences_the_timer_signals_and_the_three_counts(decided):
+    run, rows, ticks, signals, header = decided
+    h = json.loads((run / "header.json").read_text())
+    assert set(h) == {"took", "row_for_row", "timer_signals", "the_three_counts"}
+    assert h["took"]["memory_high_water_kb"] > 0 and h["took"]["time_in_all_s"] > 0
+    assert [q["sequence"] for q in h["took"]["question_bytes_for_each_in_signals_jsonl"]] == [s["sequence"] for s in signals]
+    assert h["the_three_counts"]["of_signals"] == len(signals) and h["timer_signals"] == 0
+    assert h["row_for_row"]["differences"] == 0

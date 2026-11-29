@@ -32,6 +32,7 @@ from pathlib import Path
 from tools.decider import feed_rows as fr
 from tools.decider import row_feed as rf
 from tools.decider import row_deciders as rd
+from tools.decider import after_stretch
 
 PROGRAM = "tools.decider.paper_from_rows"
 PLAN = "ngx3-12be6ea6e40347def5f574b1c2f36093bba99200-giveback20.json"
@@ -184,6 +185,7 @@ def run(args, parser, finish=None) -> int:
         stopped=session.state, journal_rows_by_kind=kinds, pace=args.pace, published=bool(args.publish_url),
         wall_s=round((time.monotonic_ns() - began) / 1e9, 3), max_rss_kb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     header["deciders"] = driver.finish()
+    header.update(after_stretch.finish(session, driver, header, args.rows, day, args.from_ns, to_bound))
     if finish is not None:
         header.update(finish(session, driver))
     (session.folder / "program-header.json").write_text(json.dumps(header, indent=1, default=str) + "\n")
