@@ -329,7 +329,8 @@ def test_git_order_from_the_lines_start_time_without_a_transcript(tmp_path, caps
 
 def test_git_order_without_start_time_and_without_transcript_says_so(tmp_path, capsys):
     d = _repo(tmp_path, transcript=False)
-    (d / PAPER / "agent-runs.jsonl").write_text(json.dumps(_line_117({})) + "\n")
+    # change: started_at removed from the real newest line of run 117 (a correcting line now holds the real start time)
+    (d / PAPER / "agent-runs.jsonl").write_text(json.dumps({k: v for k, v in _line_117({}).items() if k != "started_at"}) + "\n")
     _git(d, "add", "-A")
     _git(d, "commit", "-q", "-m", "early", when="2026-11-24T13:08:54+00:00")
     rc = run_plan.main(["check", "--data", str(d), "--run", "117"])
