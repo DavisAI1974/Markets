@@ -9,7 +9,7 @@ line for the same sequence is its own revision of that node (the first stays in 
 loaded: a line that is not JSON, or that carries no whole-number sequence or no action, is loaded too, with `action: invalid`
 and its reason (`invalid_reason`), the text as it stands in the file (`raw`) when it could not be read.
 THE TIE TO THE CLAIM: `Decision -DERIVED_FROM-> Claim` for each REGISTERED claim whose artifact is the decider program that
-answered (the program's name is on the line, `by`) and whose text names the reason tag the line's `why` carries (a take
+answered (the program's whole path, found from the name, the commit and the sha256 on the line, as the claim's `artifact_path` holds it) and whose text names the reason tag the line's `why` carries (a take
 carries the program's no-ground words). A decision that matches none is loaded all the same and says
 `bears_on: none registered`, with `looked_for` (the program and the tag). No tie is guessed from any other words.
 THE AFTER-THE-FACT NODE (`--afterwards`): `Afterwards -DERIVED_FROM-> Decision`, the line held whole, `known_only_afterwards:
@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 from pathlib import Path
 
 from . import defend, outcome
@@ -73,12 +74,47 @@ def _looked_for(attrs: dict) -> dict:
     return {"program": prog, "tag": tag}
 
 
-def _claims_for(store: GraphStore, looked: dict) -> list[str]:
-    if not looked["program"] or not looked["tag"]:
+REPO = Path(__file__).resolve().parents[2]       # the Markets checkout this code is in: where a decider program lives
+COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+def _git(repo: Path, *a: str) -> bytes | None:
+    r = subprocess.run(["git", "-C", str(repo), *a], capture_output=True, timeout=60)
+    return r.stdout if r.returncode == 0 else None
+
+
+def _program_path(attrs: dict, looked: dict, repo: Path, cache: dict) -> tuple[str | None, str | None, str | None]:
+    """(whole repository-relative path of the program that answered, the commit it names, why no path). A decision line holds
+    the program's file NAME, the commit of that file and the sha256 of its bytes (`serve.program_identity`), not its folder. The
+    path is the one file of that commit's tree with that name whose bytes at that commit have that sha256. The commit is used
+    to find the file; it is not compared with any claim's commit."""
+    by, sha = attrs["line"].get("by"), attrs["line"].get("program_sha256")
+    commit = by.split("@", 1)[1] if isinstance(by, str) and "@" in by else None
+    name = looked["program"]
+    if not name or not commit or not COMMIT.fullmatch(commit):
+        return None, commit, f"the line names no commit of the program ({commit!r}), so its folder cannot be read"
+    key = (name, commit, sha)
+    if key not in cache:
+        tree = _git(repo, "ls-tree", "-r", "--name-only", commit)
+        names = [] if tree is None else [x for x in tree.decode("utf8").splitlines() if x.rsplit("/", 1)[-1] == name]
+        same = [x for x in names if hashlib.sha256(_git(repo, "show", f"{commit}:{x}") or b"").hexdigest() == sha]
+        cache[key] = (same[0], None) if len(same) == 1 else (None, (
+            f"commit {commit} is not in {repo}" if tree is None else
+            f"no file named {name} at commit {commit} has the program_sha256 of the line" if not same else
+            f"{len(same)} files named {name} at commit {commit} have the program_sha256 of the line: {same}"))
+    path, why = cache[key]
+    return path, commit, why
+
+
+def _claims_for(store: GraphStore, looked: dict, path: str | None) -> list[str]:
+    """The registered claims whose artifact is the program that answered: the program's WHOLE path as the claim holds it
+    (`artifact_path`, in the Markets repository) is the whole path the line names, and whose text holds the tag."""
+    if not path or not looked["tag"]:
         return []
     return sorted(c["id"] for c in store.nodes("Claim")
                   if c["attrs"].get("registration") == defend.REGISTRATION
-                  and str(c["attrs"].get("artifact_path", "")).rsplit("/", 1)[-1] == looked["program"]
+                  and c["attrs"].get("artifact_repo") == "Markets"
+                  and c["attrs"].get("artifact_path") == path
                   and looked["tag"] in str(c["attrs"].get("text", "")))
 
 
@@ -147,7 +183,7 @@ def load(store: GraphStore, run: str, decisions, afterwards=None) -> dict:
     sha = hashlib.sha256(raw).hexdigest()
     by = code_stamp(WRITER)
     written = {"new": 0, "revised": 0, "unchanged": 0}
-    ids, invalid = [], 0
+    ids, invalid, paths = [], 0, {}
     for n, text in enumerate(raw.decode("utf8").splitlines(), 1):
         if not text.strip():
             continue
@@ -159,10 +195,15 @@ def load(store: GraphStore, run: str, decisions, afterwards=None) -> dict:
             node["attrs"]["bears_on"] = "none registered"
         elif isinstance(node["attrs"].get("line"), dict):
             looked = _looked_for(node["attrs"])
-            claims = _claims_for(store, looked)
+            path, commit, why = _program_path(node["attrs"], looked, REPO, paths)
+            claims = _claims_for(store, looked, path)
             node["attrs"]["looked_for"] = looked
+            node["attrs"]["program_path"], node["attrs"]["program_commit"] = path, commit
+            if why:
+                node["attrs"]["program_path_not_found"] = why
             node["attrs"]["bears_on"] = claims or "none registered"
-            edges = [link("DERIVED_FROM", node["id"], c, tag=looked["tag"], program=looked["program"]) for c in claims]
+            edges = [link("DERIVED_FROM", node["id"], c, tag=looked["tag"], program=looked["program"], program_path=path,
+                          program_commit=commit) for c in claims]
         for k, v in store.write([node], edges, written_by=by).items():
             written[k] += v
         ids.append(node["id"])

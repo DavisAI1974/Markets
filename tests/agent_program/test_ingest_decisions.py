@@ -213,6 +213,56 @@ def test_no_tie_is_guessed_a_line_of_another_program_or_with_no_tag_bears_on_non
     assert store.node(f"decision:{R0}:7001")["attrs"]["looked_for"]["program"] == "decider_v9.py"
 
 
+def test_a_claim_registered_on_another_folders_file_of_the_same_name_is_not_tied(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing
+    from tools.kgraph.sources import link
+    real = [c for c in _registered_on_program(store) if "[same-run]" in c["attrs"]["text"]][0]
+    # change: the real claim node of the [same-run] condition is written again under a new id with `artifact_path` changed to
+    # "other/decider_v1.py" (the file name is the same, the folder is not); nothing else of the claim is changed.
+    other = "claim:reg-other-folder-case"
+    store.write([{"id": other, "type": "Claim", "attrs": {**real["attrs"], "artifact_path": "other/decider_v1.py"}}],
+                [link("SUPPORTS", real["attrs"]["source"], other)], written_by="run:0307")
+    ing.load(store, R0, world["decisions"])
+    skip = store.node(f"decision:{R0}:1671")
+    want = sorted(c["id"] for c in _registered_on_program(store) if "[same-run]" in c["attrs"]["text"])
+    assert other not in skip["attrs"]["bears_on"] and skip["attrs"]["bears_on"] == want
+    assert other not in [e["dst"] for e in store.edges("DERIVED_FROM") if e["src"] == skip["id"]]
+
+
+def test_the_tie_carries_the_commit_of_the_program_that_answered_and_a_later_commit_of_the_same_file_still_ties(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing
+    skip = world["rows"][-1]
+    commit = skip["by"].split("@")[1]
+    head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=ing.REPO).stdout.strip()
+    assert len(head) == 40
+    # change: the real skip line of sequence 1671 is written once more with `sequence` changed to 7003 and the commit of `by`
+    # changed to the commit this working copy stands on (a real commit whose tree holds the same bytes of the file, so its
+    # `program_sha256` is kept); nothing else of the line is changed.
+    later = {**skip, "sequence": 7003, "by": skip["by"].split("@")[0] + "@" + head}
+    f = tmp_path / "decisions.jsonl"
+    f.write_text("".join(json.dumps(x, sort_keys=True) + "\n" for x in (skip, later)), encoding="utf8")
+    ing.load(store, R0, f)
+    want = sorted(c["id"] for c in _registered_on_program(store) if "[same-run]" in c["attrs"]["text"])
+    for seq, c in ((1671, commit), (7003, head)):
+        n = store.node(f"decision:{R0}:{seq}")
+        assert n["attrs"]["bears_on"] == want and n["attrs"]["program_path"] == PROGRAM and n["attrs"]["program_commit"] == c
+        es = [e for e in store.edges("DERIVED_FROM") if e["src"] == n["id"]]
+        assert sorted(e["dst"] for e in es) == want and {e["attrs"]["program_commit"] for e in es} == {c}
+        assert {e["attrs"]["program_path"] for e in es} == {PROGRAM}
+
+
+def test_a_line_with_no_commit_of_the_program_is_tied_to_nothing_and_says_why(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing
+    skip = world["rows"][-1]
+    # change: the real skip line of sequence 1671 is written with `sequence` changed to 7004 and `by` changed to
+    # "program:decider_v1.py@uncommitted" (as `serve.program_identity` writes it for a file not committed); nothing else changed.
+    f = tmp_path / "decisions.jsonl"
+    f.write_text(json.dumps({**skip, "sequence": 7004, "by": "program:decider_v1.py@uncommitted"}, sort_keys=True) + "\n", encoding="utf8")
+    ing.load(store, R0, f)
+    a = store.node(f"decision:{R0}:7004")["attrs"]
+    assert a["bears_on"] == "none registered" and a["program_path"] is None and "no commit" in a["program_path_not_found"]
+
+
 def test_a_take_bears_on_the_programs_no_ground_claim_when_one_is_registered(world, store, tmp_path):
     from tools.kgraph import ingest_decisions as ing
     real = [c for c in _registered_on_program(store) if "[same-run]" in c["attrs"]["text"]][0]
