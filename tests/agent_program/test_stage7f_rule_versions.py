@@ -37,7 +37,9 @@ def made(tmp_path_factory):
 
 def test_each_edit_of_the_rules_is_a_trial_in_the_order_it_was_made(made):
     store, dag, plat, report = made
-    commits = _git(plat, "log", "--reverse", "--format=%H", "--", *rule_versions.RULE_FILES).split()
+    commits = _git(plat, "log", "--reverse", "--format=%H", rule_versions.RULE_REF, "--", *rule_versions.RULE_FILES).split()
+    assert rule_versions.RULE_REF == "origin/claude/tasty-runner"
+    assert len(commits) == 5 and report["rule_versions"] == commits
     assert len(commits) >= 5 and report["rule_versions"] == commits
     trials = [t for t in dag.log() if (t.get("key") or "").startswith("rule-version:")]
     assert [t["change"]["commit"] for t in trials] == commits
@@ -47,6 +49,14 @@ def test_each_edit_of_the_rules_is_a_trial_in_the_order_it_was_made(made):
         assert t["hypothesis"] == _git(plat, "log", "-1", "--format=%s", c) and t["status"] == "recorded"
         assert t["metrics"] == []                         # no figure: the feed is not scored
     assert store.node(f"commit:paper-trading-platform:{commits[-1][:10]}")["attrs"]["sha"] == commits[-1]
+
+
+def test_the_old_walk_refuses_when_its_branch_is_not_in_the_checkout(made, tmp_path):
+    store, dag, plat, _ = made
+    _git(tmp_path, "init", "-q")                 # a checkout with no branch of that name
+    with pytest.raises(RuntimeError) as e:
+        rule_versions.load(dag, store, tmp_path)
+    assert rule_versions.RULE_REF in str(e.value)
 
 
 def test_each_paper_run_is_tied_to_the_rule_version_it_ran_under(made):

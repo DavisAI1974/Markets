@@ -30,13 +30,20 @@ from .sources import REPOS, code_stamp, commit_node, git, link
 from .store import GraphStore, sha
 
 RULE_FILES = ("tasty/paper/rules_cl.py", "tasty/paper/rules_cx.py")
+# The old runner's two rule files live on this branch of the platform, not in the history of the checkout's head.
+RULE_REF = "origin/claude/tasty-runner"
 REPO = "paper-trading-platform"
 LOOP_PROGRAM = Path(__file__).resolve().parents[1] / "ratchet" / "programs" / "paper_rules.md"
 
 
 def load(dag: ExpDag, store: GraphStore, platform_dir) -> dict:
     by = code_stamp("tools.kgraph.rule_versions")
-    commits = git(platform_dir, "log", "--reverse", "--format=%H", "--", *RULE_FILES).split()
+    try:
+        git(platform_dir, "rev-parse", "--verify", "--quiet", RULE_REF + "^{commit}")
+    except RuntimeError:
+        raise RuntimeError(f"refused: the ref {RULE_REF} is not in the checkout {platform_dir}; the old runner's rule "
+                           f"files are read from that branch by name and are not walked without it") from None
+    commits = git(platform_dir, "log", "--reverse", "--format=%H", RULE_REF, "--", *RULE_FILES).split()
     runs = [t for t in dag.log() if (t.get("key") or "").startswith("paper-run:") and t.get("change")]
     in_force = {}
     for run in runs:
@@ -121,7 +128,11 @@ def main(argv=None) -> int:
         if REPO not in dirs:
             print("no paper-trading-platform checkout: pass --platform", file=sys.stderr)
             return 2
-        out = load(ExpDag(a.data), store, dirs[REPO])
+        try:
+            out = load(ExpDag(a.data), store, dirs[REPO])
+        except RuntimeError as e:
+            print(e, file=sys.stderr)
+            return 2
         print(json.dumps({k: v for k, v in out.items() if k != "trial_ids"}, indent=1))
     else:
         reviewer = a.reviewer or code_stamp("tools.kgraph.rule_versions")
