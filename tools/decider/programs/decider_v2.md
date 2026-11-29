@@ -1,0 +1,78 @@
+# decider_v2: what it skips and what it takes
+
+PROPOSED, NOT YET READ BY THE REVIEWER. It takes every opening signal, except in six cases where it skips and says
+why. If the packet gives no ground, the answer is the one named constant `NO_GROUND_ACTION` (today `take`, which is how
+the platform runs today; whether the answer should be skip is Greg's, on his sheet, and changing it is one line). It
+never raises: a packet it cannot read gets the same plain answer with the reason said. It decides take or skip only; the
+hold and the exit are not its business. Nothing here has been tried on the tape, nothing is claimed about it being good,
+and nothing compares it with decider_v1.
+
+NO CRYPTO NUMBER IS A THRESHOLD. The research's figure for a strong divergence and its reversal share were measured on
+crypto markets, and Markets CLAUDE.md line 227 says "The crypto work gives the FORMULAS and nothing else". Conditions 4,
+5 and 6 read a sign or a direction of move, and every number in the program's code is 0 or 1 (a check holds that). No
+number is invented.
+
+It reads, from the packet at the signal's own tick, the lines `state:exhaustion` (the 20-second line), `state:before`
+(`exhaustion_before`) and `state:book:bid:1`, `state:book:ask:1` (when a level is cut from the text it reads the same
+level from `packet["state"]`). Each answer's `rests_on` names the ids it read. The line `state:dipole` is not read by a
+condition (see "left out").
+
+## The six skips
+
+Conditions 1 to 3 are decider_v1's three conditions that use no crypto figure, carried as v1 reads them (a program is
+run with no Markets code on its path, so v1 cannot be imported; its grounds are its own page and claims). They are
+not new claims here.
+
+1. **Suspended additions** (`[suspended-additions]`), as v1's page, item 1 (CX13, CX14).
+2. **Same run again** (`[same-run]`), as v1's page, item 2 (CL16).
+3. **Crossed quote** (`[crossed-quote]`), as v1's page, item 3 (CL06).
+4. **Divergence at the tick** (`[divergence-at-tick]`). For CL01, CL03, CL06, CL13, CL15 and CL16, skip when the
+   20-second line AT THE SIGNAL'S OWN TICK (`state:exhaustion`, width 20, value not empty) is on the other side of
+   zero from the trade (a buy with a value below zero, a sell with a value above zero). Rests on CLAUDE.md line 391:
+   "DIVERGENCE -- `aligned_flow = imb_level x sign(price_drift)`", line 389-390: "markets are follow-the-leader (a
+   trend = a flow) until the leader exhausts -> new leader, usually opposite", and the rules' SIDE lines (the same
+   seven grounds as v1's condition 4, less CL10). It replaces v1's reading of the flow carried on an older dipole event.
+5. **The leader weakening** (`[leader-weakening]`). For the same rules, skip when the 20-second line is on the trade's
+   own side of zero, has moved toward zero since its earlier read (`state:before`, `exhaustion_before`: the line just
+   before this tick's trade), and has not crossed zero. Rests on CLAUDE.md lines 392-394: "EXHAUSTION -- the dipole
+   COLLAPSING toward 0.5 (leader weakening; the MOVE toward balance, NOT the discrete crossing, which is a coin flip)".
+   A line that has crossed is condition 4's.
+6. **The book leans against the trade** (`[book-against]`). For the same rules, skip a buy when the size resting at
+   the first level of the offer is greater than at the first level of the bid, and a sell when the bid's is greater
+   than the offer's (strictly; equal or a missing level is no ground). Rests on CLAUDE.md line 241: "book imbalance +
+   flow + exhaustion = direction + magnitude". This is the weakest-grounded condition: the sentence names no level, no
+   netting and no entry rule (inferences 6a and 6b).
+
+## Inferences (for Greg)
+
+- 4a: that the 20-second exhaustion line at the tick is the flow the divergence formula means (CLAUDE.md does not
+  say which of its lines `imb_level` is; the page of v1 carried the 20-second flow too, and its challenge raised it).
+- 4b: that any aligned flow below zero stands for the research's "strong" (the number is not carried, so the skip
+  fires on any negative value, which is a wider set than the research's).
+- 4c: that the six rules are the "with the move" rules (v1's list without CL10, whose own trigger is "the dipole line
+  stands on the OTHER side"; CL05, CL07, CL08 read the lines themselves and are left out).
+- 5a: that "toward 0.5" on the research's scale is "toward 0" on ours (both lines are bought minus sold over bought plus
+  sold, between -1 and 1), and that the line's value just before this tick's trade is the earlier read of a "move".
+- 5b: that a with-the-move entry on a weakening leader is a ground to skip (the research gives a reversal share for
+  "with-trend+exhaust", in numbers that are crypto's and are not carried).
+- 6a: that the imbalance the sentence names is the first level's size of one side against the other.
+- 6b: that its direction is a ground to set aside a with-the-move trade the other way (the sentence says "direction").
+- 7: that when the packet gives no ground the answer is take (the platform today; Greg's to answer).
+
+## What it cannot know
+
+It sees no future and only the packet's data at the tick. It was written with these trade days already studied, as the
+rule texts were. A line value can rest on one trade (the 20-second window can be nearly empty). It cannot know whether
+the 20-second line is the research's `imb_level`. Natural gas has no measured threshold here for any of the six.
+
+## What I left out, and why
+
+- **The 60-second dipole line (`state:dipole`).** No quoted sentence says what it adds to the 20-second read at an
+  entry; CL10's own trigger uses it, and CL10 is excluded. It is not read by any condition.
+- **A skip on a strong divergence by a number** (the research's figure) and **its reversal share**: crypto numbers.
+- **`exhaustion_prior_read`** (the platform's `claude_rules.py` reads its sign): no quoted ground for it here.
+- **Deeper levels, or the sum of the book.** The sentence names none; any choice would be an invented cut.
+- **A mirror for entries against the move.** Nothing quoted gives its sign.
+- **Lateness, hold time, trades closed earlier**: as v1's page leaves them out.
+- **v1's condition 4 on a packet with no state.** It carries the crypto figure; v2 takes (or `NO_GROUND_ACTION`) there, with the
+  reason said. This is the one place a no-state packet is not answered as v1 answers it.
