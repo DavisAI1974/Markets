@@ -472,9 +472,12 @@ FOLDER = f"{PAPER}"
 OLD_FOLDER = "tasks/family-research-20261022/research-union-current/desktop-peak-lives-on-clock-20261117"
 
 
-def _clone(tmp_path, root):
+def _clone(tmp_path, root, commit=None):
     scratch = tmp_path / "md"
     subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(root), str(scratch)], check=True)
+    if commit:
+        _needs(root, commit)
+        subprocess.run(["git", "-C", str(scratch), "reset", "-q", "--soft", commit], check=True)
     subprocess.run(["git", "-C", str(scratch), "checkout", "-q", "HEAD", "--", FOLDER, OLD_FOLDER], check=True)
     return scratch
 
@@ -487,7 +490,8 @@ def _commit(scratch, msg):
 def test_write_adds_an_entry_for_each_committed_file_from_the_blob_and_a_second_run_adds_nothing(capsys, tmp_path):
     from tools.kgraph.manifest_check import main as run
     root = _root()
-    scratch = _clone(tmp_path, root)
+    # markets-data be617112: the parent of 8d74eb9a, which added FOLDER/MANIFEST.json; the last commit where the folder has none
+    scratch = _clone(tmp_path, root, "be617112144f6f025c0f2edadac8add3cee731fe")
     folder = scratch / FOLDER
     assert not (folder / "MANIFEST.json").exists()
     committed = subprocess.run(["git", "-C", str(scratch), "ls-tree", "-r", "--name-only", "HEAD", "--", FOLDER],
