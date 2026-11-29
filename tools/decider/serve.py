@@ -310,20 +310,22 @@ class Server:
         if pk.get("layers"):
             plane_after = None
             if pk.get("plane_source") and self.planes is not None:
-                ps = sp.plane_state(self.planes, pk["trade_day"], pk["moment_ns"])
+                ps = sp.plane_state(self.planes, pk["trade_day"], pk["moment_ns"], pk.get("moment_position"))
                 prev_file, prev = self.earlier_planes_file(box, pk["moment_ns"], pk["trade_day"], ps["commit"])
                 earlier = [] if prev is None else list(prev.get("earlier_files") or []) + [
                     os.path.relpath(prev_file, box)]
                 since_doc = {
-                    "moment_ns": pk["moment_ns"], "trade_day": pk["trade_day"],
-                    "since_moment_ns": None if prev is None else prev["moment_ns"], "earlier_files": earlier,
+                    "moment_ns": pk["moment_ns"], "moment_position": pk.get("moment_position"), "trade_day": pk["trade_day"],
+                    "since_moment_ns": None if prev is None else prev["moment_ns"],
+                    "since_position": None if prev is None else prev.get("moment_position"), "earlier_files": earlier,
                     "source": {"commit": ps["commit"], "layers": {k: i["sha256"] for k, i in ps["layers"].items()}},
                     "layers": sp.plane_since(self.planes, pk["trade_day"], None if prev is None else prev["moment_ns"],
-                                             pk["moment_ns"], ps)}
+                                             pk["moment_ns"], ps, position=pk.get("moment_position"),
+                                             prev_position=None if prev is None else prev.get("moment_position"))}
                 write_json(box / "planes_since.json", since_doc)
                 breach += [f"planes_since.json: {b}" for b in sp.plane_since_check(
                     since_doc, pk["moment_ns"], self.planes, pk["plane_source"])]
-                plane_after = sp.plane_afterwards(self.planes, pk["trade_day"], pk["moment_ns"], ps)
+                plane_after = sp.plane_afterwards(self.planes, pk["trade_day"], pk["moment_ns"], ps, pk.get("moment_position"))
             # the after-the-fact layers, for learning only: never in the brief, never in `pk`, never an id of a decision
             after_doc = sp.afterwards_layers(self.store, pk["trade_day"], pk["moment_ns"],
                                              sp.planes_named(self.store, pk["trade_day"], self.platform),
