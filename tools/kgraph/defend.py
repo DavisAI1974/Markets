@@ -479,6 +479,12 @@ def _register(store: GraphStore, claim_file, run: str, dirs: dict) -> dict:
     scope, mechanism = _text(d, "scope", w), _text(d, "mechanism", w)
     alternatives, falsifiers = _list_of_text(d, "alternatives", w), _falsifiers(d, w)
     visibility, manifest = _outcome(d), _manifest(d, dirs)
+    from . import outcome        # (here, not at the top: outcome.py imports this module)
+    released = bool(prev) and bool(outcome.releases_of(store, cid))
+    if released and not visibility["outcome_seen"]:       # ticket 05: after a first release a later revision says it was written after the outcome was handed over
+        raise schema.Refused(f"{w}: outcome_visibility: {cid} has had outcome records released to a run; a revision registered "
+                             "after a release is accepted only with outcome_seen true (it is stamped "
+                             "registered_after_outcome_release)")
     code_commit, art_path = _text(d, "code_commit", w), _text(d, "artifact_path", w)
     art_repo, art_sha = _text(d, "artifact_repo", w), _text(d, "artifact_sha256", w)
     if not _hex.match(code_commit):
@@ -521,6 +527,8 @@ def _register(store: GraphStore, claim_file, run: str, dirs: dict) -> dict:
         "rests_on": [{k_: v for k_, v in g.items() if k_ != "_node"} for g in grounds],
     }
     attrs.update(opt)
+    if released:
+        attrs["registered_after_outcome_release"] = True
     changed_at = list(prev[-1]["attrs"].get("falsifiers_changed_at_revisions", [])) if prev else []
     if prev and prev[-1]["attrs"]["falsifiers"] != falsifiers:
         attrs["falsifiers_changed_from_revision"] = prev[-1]["rev"]

@@ -39,7 +39,7 @@ def checks_of(store: GraphStore, claim_id: str) -> list[dict]:
             if e and e["attrs"].get("rubric") == FALSIFIER_RUBRIC]
 
 
-def _inputs(store: GraphStore, d: dict, dirs: dict) -> list[dict]:
+def _inputs(store: GraphStore, d: dict, dirs: dict, released: list[dict]) -> list[dict]:
     v = d.get("inputs")
     if not isinstance(v, list) or not v:
         raise schema.Refused("check file: inputs needs at least one entry")
@@ -63,6 +63,10 @@ def _inputs(store: GraphStore, d: dict, dirs: dict) -> list[dict]:
             if not isinstance(x["outcome_record"], bool):
                 raise schema.Refused(f"{w}: outcome_record must be true or false")
             rec["outcome_record"] = x["outcome_record"]
+        if rec.get("outcome_record") and not any((r["repo"], r["path"], r["commit"], r["sha256"]) ==
+                                                 (rec["repo"], rec["path"], rec["commit"], rec["sha256"]) for r in released):
+            raise schema.Refused(f"{w}: {repo}:{path} at {full} is an outcome record that is not named in a release of "
+                                 "records to this run for this revision")
         out.append(rec)
     return out
 
@@ -83,13 +87,28 @@ def _check(store: GraphStore, claim_id: str, check_file, run: str, dirs: dict | 
     defend._independent(store, claim_id, run)              # a reviewer, and not the run that registered or grounded the claim
     w = "check file"
     defend._unknown(d, FILE_KEYS, w)
-    rev = c["rev"]
+    if not defend.challenges_of(store, claim_id):
+        raise schema.Refused(f"claim: no independent challenge of {claim_id} is on record; a check is written after the challenge")
+    mine = [r for r in outcome.releases_of(store, claim_id) if r["attrs"].get("run") == run]
+    if not mine:
+        raise schema.Refused(f"release: no release of outcome records to {run} for {claim_id} is on record; the check answers "
+                             "the revision named in a release (`outcome release`)")
+    revs = sorted({r["attrs"]["claim_revision"] for r in mine})
+    if "claim_revision" in d:
+        if d["claim_revision"] not in revs:
+            raise schema.Refused(f"claim_revision: {d['claim_revision']!r} is not a revision released to {run} (released: {revs})")
+        rev = d["claim_revision"]
+    elif len(revs) > 1:
+        raise schema.Refused(f"claim_revision: records of revisions {revs} were released to {run}; say which one the check answers")
+    else:
+        rev = revs[0]
+    released = [x for r in mine if r["attrs"]["claim_revision"] == rev for x in r["attrs"]["records"]]
     if not any(e["attrs"].get("claim_revision") == rev for e in defend.challenges_of(store, claim_id)):
         raise schema.Refused(f"claim: no independent challenge of {claim_id} revision {rev} is on record; a check is "
                              "written after the challenge")
     falsifiers = _rev_line(store, claim_id, rev)["attrs"]["falsifiers"]
     dirs = dirs or repo_dirs(store.data_root, None, None)
-    inputs = _inputs(store, d, dirs)
+    inputs = _inputs(store, d, dirs, released)
     entries = d.get("checks")
     if not isinstance(entries, list) or not entries:
         raise schema.Refused(f"{w}: checks needs one entry for each falsifier")

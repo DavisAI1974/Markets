@@ -16,7 +16,7 @@ import tarfile
 
 import pytest
 
-from tools.kgraph import defend, verify
+from tools.kgraph import defend, outcome, verify
 from tools.kgraph.store import GraphStore
 
 from .realrecords import PAPER, data_root
@@ -25,6 +25,8 @@ COMMIT = "e7aa593e"          # markets-data: the commit the scratch graph and th
 PROPOSER, REVIEWER, REVIEWER2 = "run:0002", "run:0003", "run:0005"
 CLAIMS = f"{PAPER}/claims-20261124/decider_v1"
 ART = "tools/decider/programs/decider_v1.py"
+# a real record tracked in markets-data (the journal of a feed-only live run): the outcome record of these checks
+JOURNAL = f"{PAPER}/live-runs/feed-only-20261124T011440Z/events.jsonl"
 
 
 def _git(root, *a):
@@ -89,6 +91,25 @@ def program_input(w, cid):
     return {"what": "the decider program", "repo": c["artifact_repo"], "path": c["artifact_path"], "commit": c["code_commit"]}
 
 
+def journal_input(w):
+    c = _git(w["root"], "log", "-1", "--format=%H", COMMIT, "--", JOURNAL).stdout.decode().strip()
+    if not c:
+        pytest.skip(f"{JOURNAL} is not tracked at {COMMIT}")
+    return {"what": "the journal of the feed-only run", "repo": "markets-data", "path": JOURNAL, "commit": c, "outcome_record": True}
+
+
+def release(w, cid, run=REVIEWER):
+    j = journal_input(w)
+    w["n"] += 1
+    return outcome.release(fresh(w), cid, run, [f"markets-data:{JOURNAL}@{j['commit']}"], w["tmp"] / f"out{w['n']}")
+
+
+def ready(w, cid, run=REVIEWER):
+    """The reviewer's own challenge, then the release of the outcome records to it: the order the plan says."""
+    chal(w, cid, run)
+    return release(w, cid, run)
+
+
 def check_file(w, cid, name="check.json", mutate=None):
     """A check file in the shape of the plan: one entry for EACH falsifier of the claim, over the real program."""
     s = fresh(w)
@@ -101,7 +122,7 @@ def check_file(w, cid, name="check.json", mutate=None):
             "what_was_observed": ["the lines read hold no such skip"], "what_remains_open": ["how it behaves on the tape"],
             "reproducibility": "open the file at the commit named in inputs and read the lines named",
             "exceptions": []})
-    d = {"inputs": [program_input(w, cid)], "checks": entries}
+    d = {"inputs": [program_input(w, cid), journal_input(w)], "checks": entries}
     if mutate:
         mutate(d)
     p = w["tmp"] / name
@@ -129,7 +150,7 @@ def test_a_check_is_refused_until_an_independent_challenge_is_on_record_and_the_
 
 def test_a_check_is_refused_from_the_proposer_and_from_a_run_that_is_not_a_reviewer(w):
     cid = reg(w)
-    chal(w, cid)
+    ready(w, cid)
     f = check_file(w, cid)
     with pytest.raises(defend.schema.Refused, match="registered"):
         run_check(w, cid, f, PROPOSER)
@@ -141,7 +162,7 @@ def test_a_check_is_refused_from_the_proposer_and_from_a_run_that_is_not_a_revie
 
 def test_one_evaluation_for_each_falsifier_with_no_verdict_and_the_hashes_code_computed(w):
     cid = reg(w)
-    chal(w, cid)
+    ready(w, cid)
     s = fresh(w)
     fals = s.node(cid)["attrs"]["falsifiers"]
     assert len(fals) == 2
@@ -164,7 +185,7 @@ def test_one_evaluation_for_each_falsifier_with_no_verdict_and_the_hashes_code_c
 
 def test_a_check_needs_one_entry_for_each_falsifier_and_names_only_those_of_the_revision(w):
     cid = reg(w)
-    chal(w, cid)
+    ready(w, cid)
     for name, mut, why in (("one.json", lambda d: d["checks"].pop(), "no entry for the falsifier"),
                            ("odd.json", lambda d: d["checks"][0].update(falsifier="a falsifier nobody registered"), "not one of revision"),
                            ("dup.json", lambda d: d["checks"].append(dict(d["checks"][0])), "twice"),
@@ -178,7 +199,7 @@ def test_a_check_needs_one_entry_for_each_falsifier_and_names_only_those_of_the_
 
 def test_unchecked_lists_each_falsifier_with_no_check_and_a_check_removes_it(w):
     cid = reg(w)
-    chal(w, cid)
+    ready(w, cid)
     lines = [l for l in verify.unchecked(fresh(w)) if l.startswith(cid)]
     assert len(lines) == 2 and "falsifier 0:" in lines[0] and "falsifier 1:" in lines[1]
     run_check(w, cid, check_file(w, cid))
@@ -186,3 +207,56 @@ def test_unchecked_lists_each_falsifier_with_no_check_and_a_check_removes_it(w):
     cid2 = reg(w, "condition-2")
     assert [l for l in verify.unchecked(fresh(w)) if l.startswith(cid2)]
     assert defend.main(["unchecked", "--data", str(w["root"]), "--graph-dir", str(w["graph"])]) == 0
+
+
+# ---- [9]: the check answers the revision named in the release, and only records named in a release --------------
+def test_a_check_is_refused_when_no_release_of_records_to_the_run_is_on_record(w):
+    cid = reg(w)
+    chal(w, cid)                               # challenged, nothing handed over
+    with pytest.raises(defend.schema.Refused, match="no release"):
+        run_check(w, cid, check_file(w, cid))
+    assert not verify.checks_of(fresh(w), cid)
+
+
+def test_an_outcome_record_input_must_be_named_in_a_release_to_that_run(w):
+    cid = reg(w)
+    ready(w, cid)
+    other = lambda d: d["inputs"][1].update(path=f"{PAPER}/agent-runs.jsonl", what="a record that was never released")
+    with pytest.raises(defend.schema.Refused, match="not named in a release"):
+        run_check(w, cid, check_file(w, cid, "o.json", other))
+    assert not verify.checks_of(fresh(w), cid)
+    run_check(w, cid, check_file(w, cid, "ok.json"))            # the same record, named in the release: written
+    assert len(verify.checks_of(fresh(w), cid)) == 2
+
+
+def test_a_check_answers_the_released_revision_not_the_one_current_later(w):
+    cid = reg(w)
+    ready(w, cid)
+    raw = json.loads(_git(w["root"], "show", f"{COMMIT}:{CLAIMS}/condition-1.json").stdout)
+    raw["scope"] += " (reworded after the release)"
+    raw["falsifiers"][0]["observation"] += " (reworded)"
+    raw["outcome_visibility"] = {"outcome_seen": True, "what": "the released records were handed to a reviewer"}
+    f = w["tmp"] / "rev2.json"
+    f.write_text(json.dumps(raw))
+    assert defend.register(fresh(w), f, PROPOSER)["claim"] == cid
+    s = fresh(w)
+    assert s.node(cid)["rev"] == 2 and s.node(cid)["attrs"]["registered_after_outcome_release"] is True
+    assert "registered_after_outcome_release" not in s.history(cid)[0]["attrs"]
+    old = s.history(cid)[0]["attrs"]["falsifiers"]
+    entries = lambda d: [e.update(falsifier=old[i]["observation"]) for i, e in enumerate(d["checks"])]
+    run_check(w, cid, check_file(w, cid, "old.json", entries))
+    assert {e["attrs"]["claim_revision"] for e in verify.checks_of(fresh(w), cid)} == {1}
+    assert any("reworded" in l for l in verify.unchecked(fresh(w)))         # revision 2 is still unchecked
+
+
+def test_a_later_revision_after_a_release_without_outcome_seen_is_refused(w):
+    cid = reg(w)
+    ready(w, cid)
+    raw = json.loads(_git(w["root"], "show", f"{COMMIT}:{CLAIMS}/condition-1.json").stdout)
+    raw["scope"] += " (reworded after the release)"
+    raw["outcome_visibility"] = {"outcome_seen": False, "what": "nothing of an outcome had been seen"}
+    f = w["tmp"] / "rev2.json"
+    f.write_text(json.dumps(raw))
+    with pytest.raises(defend.schema.Refused, match="after a release"):
+        defend.register(fresh(w), f, PROPOSER)
+    assert fresh(w).node(cid)["rev"] == 1
