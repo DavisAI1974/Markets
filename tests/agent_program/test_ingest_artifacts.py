@@ -57,11 +57,14 @@ def world(tmp_path_factory):
     git_before = _heads(root)
     snap = ingest_artifacts.read_snapshot(root, dirs)
     git_after = _heads(root)
-    first = ingest_artifacts.ingest(store, snap)
-    second = ingest_artifacts.ingest(store, snap)                        # the same snapshot twice
-    third = ingest_artifacts.ingest(store, dict(snap, read_at="2099-01-01T00:00:00Z"))   # same state, read later
+    ingest_artifacts.ingest(store, snap)                                 # the scratch copy of the real graph holds the Artifact nodes the checks read
+    # the idempotence checks run on the graph of f9c4212a (no Artifact node yet), never on the real graph as it stands: once a real
+    # ingest_artifacts has brought the real graph to the current versions, a first ingest into it writes nothing new
+    first = ingest_artifacts.ingest(store_b, snap)
+    second = ingest_artifacts.ingest(store_b, snap)                      # the same snapshot twice
+    third = ingest_artifacts.ingest(store_b, dict(snap, read_at="2099-01-01T00:00:00Z"))   # same state, read later
     store = GraphStore(root, graph_dir=g)
-    return {"store": store, "root": root, "dirs": dirs, "snap": snap, "before_problems": before_problems,
+    return {"store": store, "fresh": store_b, "root": root, "dirs": dirs, "snap": snap, "before_problems": before_problems,
             "text_before": text_before, "git": (git_before, git_after), "ingests": (first, second, third),
             "after_problems": store.check_all(),
             "text_after": context.build(store, None, 6000, dirs=dirs)["text"]}
@@ -89,8 +92,15 @@ def test_a_builders_outcome_text_names_the_author(world):
         assert a["authoring_run"] == "run:0087", f
         assert a["authoring_basis"].startswith("outcome text of a builder") and "not from a field" in a["authoring_basis"]
     # record: run 88 (builder) outcome names Markets 6fdd4e1, ad57e2b, 131a9dc, 1e9a7c5
-    for rel in ("tools/decider/programs/loop_decider.py", "tools/ratchet/programs/platform_decider.md"):
-        assert _node(world, "Markets", rel)["attrs"]["authoring_run"] == "run:0088", rel
+    assert _node(world, "Markets", "tools/decider/programs/loop_decider.py")["attrs"]["authoring_run"] == "run:0088"
+    # platform_decider.md was added by 131a9dc (run 88) and changed since (904506f, point 9 of ticket 39, which the newest
+    # line of its run no longer names): its LAST commit is no longer run 88's. What stays true is that the node holds the
+    # file's last commit as git gives it, and that the ingest's rule gives run 88 the commit run 88 pushed.
+    pd = _node(world, "Markets", "tools/ratchet/programs/platform_decider.md")["attrs"]
+    assert pd["version"] == git(MARKETS, "log", "-1", "--format=%H", "--", "tools/ratchet/programs/platform_decider.md")
+    added = git(MARKETS, "rev-parse", "131a9dc")
+    got = ingest_artifacts.authorship("Markets", added, world["snap"]["runs"], {}, {})
+    assert got["authoring_run"] == "run:0088" and got["authoring_basis"].startswith("outcome text of a builder")
     mine = [e["src"] for e in world["store"].edges("PRODUCED") if e["dst"] == "artifact:Markets:tools/decider/programs/decider_v1.py"]
     assert sorted(mine) == ["commit:Markets:04f4378612", "run:0087"]
 
@@ -131,12 +141,16 @@ def test_platform_rule_files_were_made_outside_the_agent_runs(world):
 
 
 def test_every_listed_file_has_an_artifact_and_a_missing_one_is_named(world):
+    # the nodes are read from the graph of f9c4212a that held no Artifact node before this ingest (world["fresh"]): a file the ingest
+    # leaves out is missing there, where the real graph (world["store"]) may already hold a node an earlier ingest wrote
+    fresh = lambda rel: world["fresh"].node(f"artifact:Markets:{rel}")
     for f in ("packet_graph_v1.md", "paper_rules.md", "platform_decider.md", "platform_exit.md"):
-        assert _node(world, "Markets", f"tools/ratchet/programs/{f}"), f
+        assert fresh(f"tools/ratchet/programs/{f}"), f
     decider = [p for p in os.listdir(MARKETS / "tools/decider/programs") if (MARKETS / "tools/decider/programs" / p).is_file()]
-    assert len(decider) == 5
+    # the five of the first decider (record: the folder held these five when ticket 25 was written; decider_v2 added two since)
+    assert {"README.md", "decider_v1.md", "decider_v1.py", "loop_decider.py", "skip_all.py"} <= set(decider)
     for f in decider:
-        assert _node(world, "Markets", f"tools/decider/programs/{f}"), f
+        assert fresh(f"tools/decider/programs/{f}"), f
     for f in ("scout.md", "builder.md", "reviewer.md", "frankie-performance-auditor.md"):
         n = _node(world, "Markets", f".claude/agents/{f}")
         assert n and n["attrs"]["set"] == "agent files", f
@@ -303,7 +317,7 @@ def test_a_null_figure_writes_no_metric(world):
 
 def test_the_same_snapshot_ingested_twice_writes_nothing_new(world):
     first, second, third = world["ingests"]
-    assert first["written"]["new"] > 0
+    assert first["written"]["new"] > 0      # into the graph of f9c4212a, which holds no Artifact node
     assert second["written"]["new"] == 0 and second["written"]["revised"] == 0
     # the same state read at a later time: still nothing new (first_read_at is the first read of a state)
     assert third["written"]["new"] == 0 and third["written"]["revised"] == 0
@@ -379,7 +393,9 @@ def test_at_a_small_budget_the_branch_lines_stay_and_the_file_lines_go(world):
     lines = ingest_artifacts.current_versions_lines(world["store"], 1000)
     assert len([l for l in lines if ": branch " in l and l.startswith("- ")]) == 4
     assert not [l for l in lines if l.startswith("- tools/")]
-    assert any("9 control files and decider programs are not shown" in l and "never cut" in l for l in lines)
+    # each control file (tools/ratchet/programs) and decider program (tools/decider/programs) is one hidden file line: 4 and 5 at ticket 25, 4 and 7 now
+    nfiles = sum(1 for d in ("tools/ratchet/programs", "tools/decider/programs") for p in os.listdir(MARKETS / d) if (MARKETS / d / p).is_file())
+    assert any(f"- {nfiles} control files and decider programs are not shown" in l and "never cut" in l for l in lines)
     assert lines[-1].endswith("check each with git before trusting it.")
     _held_to_a_tenth_or_says_it_is_not(lines, 1000)
     assert any("branch lines are kept whole" in l for l in lines)       # four branch lines are over a tenth of 1,000 tokens
