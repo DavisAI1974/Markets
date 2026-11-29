@@ -148,6 +148,36 @@ def test_the_stored_steps_in_all_on_a_moves_first_step_row_agrees_with_the_subtr
     assert seen
 
 
+# ------------------------------------------------------------------------------------------------ P2
+def test_the_leakage_rule_holds_on_every_line_and_values_were_compared(ran):
+    leak = ran["receipt"]["leakage"]
+    assert leak["lines_checked"] == FIRST and leak["values_checked"] > FIRST
+    t = ran["table"]
+    assert t.column("step_line.known_received_time_ns").to_pylist() == t.column("rows.received_time_ns").to_pylist()
+    for lay in ("crypto-ng-tick-line-20s", "crypto-ng-tick-lean-60s", "info-measure"):
+        for at, rec in zip(t.column(f"{lay}.moment_received_ns").to_pylist(), t.column("rows.received_time_ns").to_pylist()):
+            assert at is None or all(x <= rec for x in at)
+
+
+def test_the_comparison_of_a_values_own_key_says_later_where_it_is_later(folder):
+    e = {"kind": "known", "strict": False, "pos": "known_position"}
+    kt, kp = np.array([10, 10, 11]), np.array([5, 7, 1])
+    ok = rs.key_is_not_later(e, kt, kp, np.array([10, 10, 10]), np.array([6, 6, 6]))
+    assert ok.tolist() == [True, False, False]
+    strict = {"kind": "end", "strict": True, "pos": None}
+    assert rs.key_is_not_later(strict, np.array([9, 10]), np.array([-1, -1]), np.array([10, 10]), np.array([3, 3])).tolist() == [True, False]
+
+
+def test_one_value_placed_earlier_than_its_key_stops_the_run_and_nothing_is_written(folder, tmp_path_factory, monkeypatch):
+    # change: the placing is made one tick EARLY for every fact row (the real stored layers, the rule bent), to see the stop
+    real = rs.placing_tick
+    monkeypatch.setattr(rs, "placing_tick", lambda *a: np.maximum(real(*a) - 1, 0))
+    out = Path(tmp_path_factory.getbasetemp()) / "out-leak"
+    with pytest.raises(checks.CheckFailed, match="LEAKAGE"):
+        rs.run(DAY, folder, out, first=20)
+    assert not list(out.glob("*")) if out.exists() else True
+
+
 # ------------------------------------------------------------------------------------------------ what the real record does not hold
 def test_a_move_with_no_closing_line_has_none_for_steps_left_never_0(folder, tmp_path_factory):
     """change: the stored table calc-move_steps-facts with the closing lines of the first three step lines' moves REMOVED (the
