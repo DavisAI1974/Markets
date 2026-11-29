@@ -166,3 +166,44 @@ def test_a_named_section_the_claude_md_no_longer_has_is_an_error(checkouts, tmp_
     (tmp_path / "CLAUDE.md").write_text(text.replace("## The trading rules (", "## The trading rulez ("))
     with pytest.raises(sp.ShortPageError, match="no section named: The trading rules"):
         sp.standing_rules(tmp_path)
+
+
+# ---- section 3: what needs his go -----------------------------------------------------------------------------
+
+GO_SENTENCE = ("Still on Greg's go, each with its budget: a run of the swarm, a run of the token test, switching "
+               "Frankie's input, dispatching a loop, reading the documents not read yet, any paper run.")
+
+
+def sheet_headings(text):
+    """Independent of the command: every '### ' heading under a '## STILL HIS' or '## ADDED' part, with its line."""
+    got, inside = [], False
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.startswith("## "):
+            inside = line.startswith("## STILL HIS") or line.startswith("## ADDED")
+        elif inside and line.startswith("### "):
+            got.append((n, line[4:]))
+    return got
+
+
+def test_section3_the_go_sentence_word_for_word(page):
+    assert f"- CLAUDE.md line 39: {GO_SENTENCE}\n" in section(page, 3)
+
+
+def test_section3_every_sheet_heading_under_still_his_and_added(page, checkouts):
+    s = section(page, 3)
+    heads = sheet_headings((checkouts[1] / PAPER / "to-questionnaire-what-only-greg-can-say.md").read_text())
+    assert len(heads) == 21 and heads[0][0] == 42                   # 9 + 3 + 3 + 2 + 4 at markets-data 1e8eab0d
+    for n, h in heads:
+        assert f"- sheet line {n}: {h}\n" in s
+    assert len([l for l in s.splitlines() if l.startswith("- sheet line ")]) == 21
+    assert "- sheet line 62: Ticket 29: who makes the gold set the readers are measured against?\n" in s
+
+
+def test_a_claude_md_without_the_go_sentence_is_an_error(checkouts, tmp_path):
+    # change: the real CLAUDE.md of Markets 64b07f5 with the two words "Still on" changed to "Not on" (the sentence's start);
+    # nothing else changed.
+    text = (checkouts[0] / "CLAUDE.md").read_text()
+    assert text.count("Still on Greg's go") == 1
+    (tmp_path / "CLAUDE.md").write_text(text.replace("Still on Greg's go", "Not on Greg's go"))
+    with pytest.raises(sp.ShortPageError, match="Still on Greg's go"):
+        sp.needs_his_go(checkouts[1], tmp_path)

@@ -153,12 +153,47 @@ def standing_rules(markets: Path) -> str:
     return "\n".join(out) + "\n"
 
 
+def needs_his_go(data: Path, markets: Path) -> str:
+    """The CLAUDE.md sentence that begins "Still on Greg's go", then every heading of the sheet under its STILL HIS and
+    ADDED parts, each word for word with its line number."""
+    f = markets / "CLAUDE.md"
+    if not f.exists():
+        raise ShortPageError(f"{f} does not exist")
+    lines = f.read_text().splitlines()
+    at = next((n for n, l in enumerate(lines) if "Still on Greg's go" in l), None)
+    if at is None:
+        raise ShortPageError("CLAUDE.md has no sentence beginning \"Still on Greg's go\"")
+    text, k = lines[at][lines[at].index("Still on Greg's go"):], at + 1
+    while "." not in text and k < len(lines) and lines[k].strip():
+        text += " " + lines[k].strip()
+        k += 1
+    sentence = text[:text.index(".") + 1]
+    sheet = data / PAPER / "to-questionnaire-what-only-greg-can-say.md"
+    if not sheet.exists():
+        raise ShortPageError(f"{sheet} does not exist")
+    out = ["## 3. WHAT NEEDS HIS GO", "",
+           "The sentence of CLAUDE.md that names what is still on Greg's go (line wraps joined by one space):",
+           f"- CLAUDE.md line {at + 1}: {sentence}", "",
+           "Every heading of the sheet (to-questionnaire-what-only-greg-can-say.md) under its STILL HIS and ADDED parts, "
+           "word for word, each with its line number in the sheet:"]
+    inside, found = False, 0
+    for n, line in enumerate(sheet.read_text().splitlines(), 1):
+        if line.startswith("## "):
+            inside = line.startswith("## STILL HIS") or line.startswith("## ADDED")
+        elif inside and line.startswith("### "):
+            out.append(f"- sheet line {n}: {line[4:]}")
+            found += 1
+    if not found:
+        raise ShortPageError("the sheet has no heading under STILL HIS or ADDED")
+    return "\n".join(out) + "\n"
+
+
 def build(data: Path, markets: Path, platform: Path) -> str:
     data, markets, platform = Path(data), Path(markets), Path(platform)
     head = ("# SHORT PAGE: where things are, the standing rules, what needs his go\n\n"
             "Made by `python3 -m tools.kgraph.short_page`: no model, git and files only; the same state of git gives "
             "the same bytes. Nothing on it is reworded.\n")
-    return head + "\n" + where_things_are(data, markets, platform) + "\n" + standing_rules(markets)
+    return head + "\n" + where_things_are(data, markets, platform) + "\n" + standing_rules(markets) + "\n" + needs_his_go(data, markets)
 
 
 def main(argv=None) -> int:
