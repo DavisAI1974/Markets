@@ -1343,3 +1343,47 @@ def test_an_earlier_question_line_with_no_question_row_in_the_journal_is_a_breac
     without = [r for r in rows if r.get("kind") != "question"]          # the journal the line is said to come from, without its row
     out = sp.leakage_check(pk, store=world["store"], journal_rows=without)
     assert any(f"q:{e}" in x and "no question row" in x for x in out), out
+
+
+# ---- ticket 14, the door (reviewer runs 183, serve.py): nothing a program or a file says is dropped silently -----------------
+
+@pytest.mark.parametrize("name,body,reason,decision_kept", [
+    ("raises", "def decide(packet):\n    raise RuntimeError('boom')\n", "raised", False),
+    ("badid", "def decide(packet):\n    return {'action': 'take', 'why': 'Because.', 'rests_on': ['nope#1']}\n", "not in the packet", True),
+])
+def test_a_rejected_program_answer_is_kept_beside_the_question_as_the_decider_files_are(world, tmp_path, name, body, reason, decision_kept):
+    prog = tmp_path / f"{name}.py"
+    prog.write_text(body)
+    s = world["picks"][0]
+    mb = _mailbox(world, tmp_path, [s])
+    _program_server(world, mb, prog, timeout=5).once()
+    kept = json.loads((mb / f"q-{s}" / "decision.rejected.json").read_text())
+    assert reason in kept["reason"]
+    if decision_kept:
+        assert kept["decision"]["rests_on"] == ["nope#1"] and kept["decision"]["action"] == "take"
+    else:
+        assert kept["decision"] is None and "RuntimeError: boom" in kept["stderr"]
+
+
+def test_a_question_or_a_decision_that_is_not_readable_is_recorded_once_for_each_state_of_the_file(world, tmp_path):
+    s = world["picks"][0]
+    mb = _mailbox(world, tmp_path, [s])
+    box = mb / f"q-{s}"
+    q = (box / "question.json").read_text()
+    (box / "question.json").write_text("{not json")
+    srv = _server(world, mb)
+    srv.once()
+    srv.once()
+    seen = [json.loads(l) for l in (mb / "unreadable.jsonl").read_text().splitlines()]
+    assert len(seen) == 1 and seen[0]["box"] == f"q-{s}" and seen[0]["file"] == "question.json" and seen[0]["size"] == len("{not json")
+    assert not (box / "answer.json").exists()                              # no answer is made up for a file that may be half written
+    (box / "question.json").write_text("{still not")
+    srv.once()
+    assert len((mb / "unreadable.jsonl").read_text().splitlines()) == 2    # a new state of the file is a new line
+    (box / "question.json").write_text(q)
+    srv.once()
+    assert (box / "brief.md").exists()
+    (box / "decision.json").write_text("[1,")
+    srv.once()
+    last = [json.loads(l) for l in (mb / "unreadable.jsonl").read_text().splitlines()][-1]
+    assert last["file"] == "decision.json" and last["box"] == f"q-{s}" and not (box / "answer.json").exists()

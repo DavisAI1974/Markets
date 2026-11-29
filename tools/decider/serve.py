@@ -46,11 +46,12 @@ def program_identity(path):
     return f"program:{path.name}@{commit}", sha
 
 
-def run_program(path, packet, timeout_s):
+def run_program(path, packet, timeout_s, raw=None):
     """(decision, None) or (None, reason). The program gets the packet as JSON on stdin and nothing else: a fresh
     interpreter in isolated mode (no script folder, no current folder, no user site, no PYTHON* variables) that
     runs in an empty scratch folder with an empty environment. NOT a sandbox: a program that opens a file by its
-    absolute path can still read it, so a program is read before it is committed."""
+    absolute path can still read it, so a program is read before it is committed. `raw`, a dict given by the caller, is
+    filled with the program's stdout and stderr as they were, so that a rejected answer can be kept whole."""
     import tempfile
     with tempfile.TemporaryDirectory() as empty:
         try:
@@ -59,6 +60,8 @@ def run_program(path, packet, timeout_s):
                                cwd=empty, env={})
         except subprocess.TimeoutExpired:
             return None, f"the program took longer than {timeout_s} seconds"
+    if raw is not None:
+        raw.update(stdout=r.stdout, stderr=r.stderr, returncode=r.returncode)
     if r.returncode != 0:
         last = (r.stderr.strip().splitlines() or ["no message"])[-1]
         return None, f"the program raised: {last[:300]}"
@@ -254,6 +257,22 @@ class Server:
         self.planes = None if planes is None else (planes if isinstance(planes, sp.PlaneSource) else sp.PlaneSource(planes))
         self.clock_ns = clock_ns
         self.journals = {}                       # path -> (size, rows)
+        self.unreadable_seen = set()             # (folder, file, size, mtime_ns) already recorded as not readable
+
+    def unreadable(self, box, name, why):
+        """A file of a question's folder that cannot be read (or is not a question): one line in unreadable.jsonl of the
+        mailbox for each state of the file (its size and time of change). No answer is made for it: it may be half written."""
+        try:
+            st = (box / name).stat()
+        except OSError:
+            return
+        key = (box.name, name, st.st_size, st.st_mtime_ns)
+        if key in self.unreadable_seen:
+            return
+        self.unreadable_seen.add(key)
+        with open(self.mailbox / "unreadable.jsonl", "a", encoding="utf8") as f:
+            f.write(json.dumps({"box": box.name, "file": name, "reason": why, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                                "seen_ns": self.clock_ns()}, sort_keys=True) + "\n")
 
     def rows(self, path):
         size = os.stat(path).st_size
@@ -304,7 +323,8 @@ class Server:
     def brief(self, box):
         q, bad = read_json(box / "question.json")
         if bad or not isinstance(q, dict) or type(q.get("sequence")) is not int or not isinstance(q.get("journal"), str):
-            return                                         # not whole yet, or not a question; left alone
+            # not whole yet, or not a question: no answer is made for it, and each state of the file is recorded
+            return self.unreadable(box, "question.json", bad or "not a question: it needs a whole-number sequence and a journal path")
         pk = None
         try:
             rows = self.rows(q["journal"])
@@ -410,10 +430,12 @@ class Server:
             return self.refuse(box, q, pk, breach)
         ids = packet_ids(pk)
         handed = {k: v for k, v in pk.items() if k not in ("plane_ids", "plane_source")}   # counts and heads only
-        d, reason = run_program(self.program, handed, self.program_timeout_s)
+        raw = {}
+        d, reason = run_program(self.program, handed, self.program_timeout_s, raw)
         if reason is None:
             reason = validate_decision(d, ids)
         if reason:
+            write_json(box / "decision.rejected.json", {"reason": reason, "decision": d, **raw})     # what the program said, kept
             why = f"the decider's answer was not valid: {reason}"
             self.log(box, q, meta, self.answer(box, q, "skip", why, meta), "this code", why)
             return
@@ -425,7 +447,7 @@ class Server:
         meta, _ = read_json(box / "packet.json")
         d, bad = read_json(box / "decision.json")
         if bad:
-            return                                          # maybe half written; the next pass reads it again
+            return self.unreadable(box, "decision.json", bad)    # maybe half written: the next pass reads it again; each state is recorded
         pk = meta
         state, _ = read_json(box / "state.json")
         ids = sp.PacketIds(meta.get("layer_of") or {i: None for i in meta["ids"]}, state, meta.get("plane_ids"))
