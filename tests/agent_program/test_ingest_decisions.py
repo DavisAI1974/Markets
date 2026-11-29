@@ -272,3 +272,54 @@ def test_a_release_of_other_records_or_of_another_revision_does_not_release_the_
     res = ing.load(store, R0, world["decisions"], world["after"])
     assert not store.nodes("Afterwards") and res["afterwards_loaded"] == 0
     assert all("names no record of the run" in h["reason"] for h in res["afterwards_held"] if h["sequence"] == 1671)
+
+
+# ---- [5]: nothing a decider is handed reads either type ----------------------------------------------------------------
+def _with_both_types(world, store, tmp_path):
+    """The store with every Decision of the real decisions and the Afterwards of the skip loaded (its two claims are released)."""
+    from tools.kgraph import ingest_decisions as ing
+    ing.load(store, R0, world["decisions"], world["after"])
+    for i, c in enumerate(store.node(f"decision:{R0}:1671")["attrs"]["bears_on"]):
+        _release(world, store, tmp_path, c, name=f"o{i}")
+    res = ing.load(store, R0, world["decisions"], world["after"])
+    assert res["afterwards_loaded"] == 1 and store.nodes("Afterwards") and store.nodes("Decision")
+
+
+def _bytes(x):
+    return json.dumps(x, sort_keys=True, default=str).encode("utf8")
+
+
+def test_the_packets_a_decider_is_handed_are_the_same_bytes_with_the_new_node_types_in_the_graph(world, store, tmp_path):
+    import shutil as sh
+    from tools.kgraph import packet, signal_packet as sp
+    from tools.kgraph.extract import repo_dirs
+    from tools.kgraph.store import GraphStore
+    plat = repo_dirs(world["root"], None, None)["paper-trading-platform"]
+    plain = GraphStore(world["root"], graph_dir=_copy(world, tmp_path, "plain"))
+    _with_both_types(world, store, tmp_path)
+    assert not plain.nodes("Decision") and not plain.nodes("Afterwards")
+    rows = sp.journal_from_file(world["journal"])
+    for seq in (world["rows"][0]["sequence"], 1671):
+        a = sp.build(rows, seq, 20000, store=plain, platform_dir=plat)
+        b = sp.build(rows, seq, 20000, store=store, platform_dir=plat)
+        assert _bytes(a) == _bytes(b) and a["sha256"] == b["sha256"]
+        assert "afterwards:" not in json.dumps(b) and '"Afterwards"' not in json.dumps(b)
+    ev = sorted(n["id"] for n in plain.nodes("DipoleEvent"))
+    assert ev, "the graph at GRAPH_COMMIT holds dipole events"
+    for e in (ev[0], ev[len(ev) // 2]):
+        assert _bytes(packet.build_packet(plain, e, 6000)) == _bytes(packet.build_packet(store, e, 6000))
+
+
+def _copy(world, tmp_path, name):
+    g = tmp_path / name
+    shutil.copytree(world["graph0"], g)
+    return g
+
+
+def test_the_session_text_names_no_afterwards_node(world, store, tmp_path):
+    from tools.kgraph import context
+    _with_both_types(world, store, tmp_path)
+    ties = store.node(f"decision:{R0}:1671")["attrs"]["bears_on"]
+    for task in (None, "decider_v1 same-run skip " + ties[0]):
+        t = context.build(store, task, 20000)["text"]
+        assert "afterwards:" not in t and "Afterwards" not in t and R0 not in t
