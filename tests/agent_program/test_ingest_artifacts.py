@@ -415,6 +415,10 @@ def _scratch_record(tmp_path, world, *changes):
     return ingest_artifacts.run_lines(root)
 
 
+# Put-backs run by the builder (run 234), each on the unchanged check file: (c) `len(named) == 1` to `>= 1` in the
+# field step of `authorship` is noticed by test_case_two_runs_name_one_commit_in_a_field (and by the task-text
+# case); (f) step (b) also reading the task text is noticed by test_case_a_builders_task_text_is_not_authorship.
+# No new check was needed for either.
 def test_case_two_runs_name_one_commit_in_a_field(tmp_path, world):
     # change: run 121's real line re-appended with its code_commit set to 68d65a6, which run 114's real line names
     runs = _scratch_record(tmp_path, world, (121, {"code_commit": "68d65a6"}))
