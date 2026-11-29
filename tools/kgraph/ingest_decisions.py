@@ -117,7 +117,10 @@ def _load_afterwards(store: GraphStore, run: str, path, written: dict, by: str) 
         except ValueError as e:
             held.append({"line_number": n, "sequence": None, "reason": f"the line is not JSON ({e})"})
             continue
-        if not isinstance(line, dict) or line.get("header") is True:
+        if not isinstance(line, dict):
+            held.append({"line_number": n, "sequence": None, "reason": "the line is not an object"})
+            continue
+        if line.get("header") is True:
             continue
         seq = line.get("sequence")
         d = store.node(f"decision:{run}:{seq}") if type(seq) is int else None

@@ -276,6 +276,25 @@ def test_a_release_of_other_records_or_of_another_revision_does_not_release_the_
     assert all("names no record of the run" in h["reason"] for h in res["afterwards_held"] if h["sequence"] == 1671)
 
 
+def test_an_afterwards_line_that_is_json_but_not_an_object_is_held_with_its_line_number_and_its_reason_and_printed(world, store, tmp_path, capsys):
+    from tools.kgraph import ingest_decisions as ing
+    lines = world["after"].read_text(encoding="utf8").splitlines()
+    # change: the real after-the-fact file of R0 has its last line replaced by `[1]` (valid JSON, not an object); nothing
+    # else of the file is changed.
+    lines[-1] = "[1]"
+    f = tmp_path / "afterwards.jsonl"
+    f.write_text("".join(t + "\n" for t in lines), encoding="utf8")
+    g = tmp_path / "graph2"
+    shutil.copytree(world["graph0"], g)
+    ing.load(store, R0, world["decisions"])
+    res = ing.load(store, R0, world["decisions"], f)
+    mine = [h for h in res["afterwards_held"] if h["line_number"] == len(lines)]
+    assert len(mine) == 1 and "not an object" in mine[0]["reason"] and mine[0]["sequence"] is None
+    assert len(res["afterwards_held"]) == len(lines) - 1                       # the header line (line 1) is no decision's; every other line is held with its reason
+    ing.main(["--data", str(world["root"]), "--run", R0, "--decisions", str(world["decisions"]), "--afterwards", str(f), "--graph-dir", str(g)])
+    assert f"HELD afterwards line {len(lines)} (sequence None): the line is not an object" in capsys.readouterr().out
+
+
 # ---- [5]: nothing a decider is handed reads either type ----------------------------------------------------------------
 def _with_both_types(world, store, tmp_path):
     """The store with every Decision of the real decisions and the Afterwards of the skip loaded (its two claims are released)."""
