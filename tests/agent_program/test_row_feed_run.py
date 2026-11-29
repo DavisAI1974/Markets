@@ -464,3 +464,86 @@ def test_without_a_publish_url_nothing_is_posted(folder, platform, tmp_path, mon
     data = _scratch_data(tmp_path / "data")
     assert _main_with(dict(http=stand, url="http://stand-in", git=False), folder, platform, data) == 0
     assert stand.calls == []
+
+
+# ================================================================================ F1: the prints go on while the journal never empties
+def test_the_prints_reach_the_page_while_the_journal_never_empties(platform, tmp_path, monkeypatch):
+    """The run of 9c738b13: `Publication.deliver_pending` does not return while rows keep arriving, and `send_prints` ran only after
+    it. The stand-in page here (the platform's relay through its test client) makes a new journal row arrive with every post it
+    takes, so the journal never empties; the traded prices must reach its chart all the same, before the journal is caught up."""
+    import threading
+    import time
+    from types import SimpleNamespace
+    from tools.decider import paper_from_rows as pr
+    stand = _StandIn(platform, tmp_path, monkeypatch)
+    run = "ab" * 16
+    (tmp_path / "j").mkdir()
+    (tmp_path / "j" / "events.jsonl").write_text("")
+    session = SimpleNamespace(lock=threading.RLock(), state="active", run=run, folder=tmp_path / "j",
+                              status=lambda: dict(run=run, market="nymex-ng", events=0, status="active"))
+    from paper_platform.run import Publication
+    pub = Publication(session, "http://stand-in", "")
+    page = pr.PagePosts(pub, session)
+    counter = [0]
+
+    def row():
+        n = counter[0]
+        counter[0] += 1
+        return dict(run=run, market="nymex-ng", sequence=n, kind="flow line", recorded_ns=time.time_ns(),
+                    received=FROM_NS + n, position=n, dipole=0.5, exhaustion=0.5)
+
+    class Growing:
+        on = True
+
+        def post(self, url, json=None, timeout=None, allow_redirects=None):
+            response = stand.post(url, json=json)
+            if url.endswith(("/ingest", "/ingest/batch")) and self.on:
+                for _ in range(130):                      # more rows arrive than a post takes: the journal never empties
+                    page.on_event(row())
+            return response
+
+    grower = Growing()
+    pub.http = grower
+    for _ in range(300):
+        page.on_event(row())
+    for k in range(5):                                      # five trades of the tape, as the run's steps hand them over
+        page.sample(dict(cursor=k, in_session=True, raw=dict(action="T", ts_recv=FROM_NS + 1000 * k, price=2_900_000_000 + k)))
+    page.thread.start()
+    try:
+        deadline, got = time.monotonic() + 5, []
+        while time.monotonic() < deadline and len(got) < 5:
+            time.sleep(0.1)
+            got = stand.client.get("/api/chart", params=dict(run=run), auth=("greg", stand.view)).json()["prints"]
+        assert len(got) == 5, f"{len(got)} prints reached the page in 5 s while {len(page.pending)} journal rows were waiting"
+        assert len(page.pending) > 0                        # and the journal was still not caught up
+    finally:
+        grower.on = False
+        page.done.set()
+        page.thread.join(timeout=20)
+
+
+# ================================================================================ F2: the writer gives the newest state only at the tape's pace
+def test_at_the_tapes_pace_the_journal_writer_is_given_newest_only(folder, platform, tmp_path, monkeypatch):
+    sys.path.insert(0, str(platform))
+    import paper_platform.journal_publication as jp
+    made = []
+
+    class Recorder:
+        def __init__(self, session, publication, **kw):
+            made.append(kw)
+
+        def start(self):
+            pass
+
+        def on_event(self, event):
+            pass
+
+        def finish(self):
+            pass
+    monkeypatch.setattr(jp, "GitJournal", Recorder)
+    stand = _StandIn(platform, tmp_path, monkeypatch)
+    for more in (("--pace", "tape"), ()):
+        data = _scratch_data(tmp_path / f"data{len(made)}")
+        assert _main_with(dict(http=stand, url="http://stand-in"), folder, platform, data,
+                          "--publish-url", "git@github.com:DavisAI1974/markets-data", *more) == 0
+    assert made == [dict(newest_only=True), dict(newest_only=False)]
