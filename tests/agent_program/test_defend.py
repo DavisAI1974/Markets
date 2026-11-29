@@ -12,6 +12,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -871,3 +872,9 @@ def test_the_same_words_in_lower_case_with_spaces_inside_a_sentence_are_still_ac
     cid = _reg(world, "labels-prose")["claim"]
     _challenge(world, cid, what_remains_open=["the evidence is supported within the scope, and more evidence is needed; the old one was superseded and retained"])
 
+
+def test_build_notes_say_the_revises_link_is_built_beside_the_line_that_said_not_yet():
+    lines = (Path(defend.__file__).parent / "BUILD_NOTES_DEFEND.md").read_text().splitlines()
+    first = next(i for i, l in enumerate(lines) if "Not built yet: a REVISES link on a revision" in l)
+    later = [l for l in lines[first + 1:] if "the REVISES link between claim files is built (Markets dc44b3a)" in l]
+    assert later, "the note that says the REVISES link is built is gone, or stands before the line that said not yet"
