@@ -1,4 +1,4 @@
-This decider is a record and is not run in any trial, test or loop (Greg, 2026-11-29). The one condition that rested on a crypto cut-off figure is deleted with that figure, on his word.
+This decider is a record and is not run in any trial or loop (Greg, 2026-11-29); its checks still run it on kept packets. The one condition that rested on a crypto cut-off figure is deleted with that figure, on his word.
 
 # decider_v1: what it skips and what it takes
 
