@@ -674,3 +674,66 @@ def test_scratch_29629bb4_all_thirty_tie_591_ties_503_unchanged_88_new_and_a_sec
     assert sum(len(p["tied"]) for p in first["plans"] if p["rule"].startswith("CL")) == 503
     for p in first["plans"]:                                  # CX09 and CX15 have no rule version: not among the 30
         assert p["rule"] not in ("CX09", "CX15")
+
+
+# ---- the REAL record at markets-data 7a076b93: the real write of ticket 07 (rule `--session`, the page beside) -----------
+# The graph of that commit is read from git into the check's own scratch folder (never written to). Not in the checkout:
+# a SKIP that says so, never a pass. The pins on 94d4f788 above stand: that commit still says what it said.
+
+REAL_WRITE_AT = "7a076b93"
+SESSION_MADE = "the main session, session_017eY1WQLVjVycxk3Y7SBxSZ"
+CL_TIES_ON_REAL = {"CL01": 57, "CL02": 57, "CL03": 26, "CL04": 26, "CL05": 43, "CL06": 12, "CL07": 41, "CL08": 41,
+                   "CL09": 66, "CL10": 24, "CL11": 24, "CL12": 12, "CL13": 6, "CL14": 22, "CL15": 17, "CL16": 19, "CL17": 10}
+
+
+@pytest.fixture(scope="module")
+def real_write(tmp_path_factory):
+    root = Path(os.environ.get("MARKETS_DATA") or "/home/user/markets-data")
+    if subprocess.run(["git", "-C", str(root), "cat-file", "-e", REAL_WRITE_AT + "^{commit}"],
+                      capture_output=True).returncode != 0:
+        pytest.skip(f"SKIPPED, NOT PASSED: markets-data commit {REAL_WRITE_AT} (the real write of ticket 07) is not in {root}")
+    work = tmp_path_factory.mktemp("realwrite")
+    arc = subprocess.run(["git", "-C", str(root), "archive", REAL_WRITE_AT, "graph"], capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", str(work)], input=arc.stdout, check=True)
+    return GraphStore(root, graph_dir=work / "graph"), root
+
+
+def _real_ties(store):
+    return [e for e in store.edges("DERIVED_FROM")
+            if e["src"].startswith(RV) and e["attrs"].get("what", "").startswith("the claim's quote stands")]
+
+
+def test_real_7a076b93_thirty_of_thirty_tie_591_ties_each_with_its_own_count(real_write):
+    store, _ = real_write
+    ties = _real_ties(store)
+    per = {}
+    for e in ties:
+        rule = store.node(e["src"])["attrs"]["rule"]
+        per[rule] = per.get(rule, 0) + 1
+    assert len(_platform_versions(store)) == 30 and len(per) == 30 and len(ties) == 591
+    assert {r: n for r, n in per.items() if r.startswith("CL")} == CL_TIES_ON_REAL and sum(CL_TIES_ON_REAL.values()) == 503
+    assert {r: n for r, n in per.items() if r.startswith("CX")} == CX_TIES_ON_SCRATCH and sum(CX_TIES_ON_SCRATCH.values()) == 88
+
+
+def test_real_7a076b93_every_tie_carries_made_by_the_main_session_and_no_run(real_write):
+    store, _ = real_write
+    ties = _real_ties(store)
+    assert len(ties) == 591
+    for e in ties:
+        assert e["attrs"]["made_by"] == SESSION_MADE and "run" not in e["attrs"] and e["rev"] == 1
+        assert e["written_by"].startswith("code:tools.kgraph.rule_ties@")
+
+
+def test_real_7a076b93_a_cx_tie_names_the_document_it_points_at_and_the_page_it_was_tied_through(real_write):
+    store, _ = real_write
+    n = 0
+    for e in _real_ties(store):
+        a, rule = e["attrs"], store.node(e["src"])["attrs"]["rule"]
+        if rule.startswith("CX"):
+            n += 1
+            assert a["points_at"] == "src:markets-data:" + EVIDENCE_CX
+            assert a["tied_through"] == a["document"] == "src:markets-data:" + VERSIONS_CX
+            assert a["rule_commit"] == CX_COMMIT and "VERSIONS.md" in a["tied_through_words"]
+        else:
+            assert "points_at" not in a and "tied_through" not in a
+    assert n == 88
