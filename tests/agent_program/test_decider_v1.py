@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from tools.decider.programs.decider_v1 import TAKE_WHY, decide
-from tools.kgraph import packet as dp
 from tools.kgraph import signal_packet as sp
 from tools.kgraph.store import GraphStore
 
@@ -71,27 +70,3 @@ def test_unreadable_packets_never_raise(world):
                 {"lines": [{"section": "signal", "text": "x", "source": "s"}]}, "text", 7):
         a = decide(bad)
         assert a["action"] == "take" and a["why"].startswith(TAKE_WHY)
-
-
-def test_the_divergence_read_on_real_dipole_lines(world):
-    """Real dipole events of the graph put into a real packet of a with-the-move rule, to exercise the reading of
-    a dipole line. The pairing is not a real moment; only the line's own numbers decide the expected answer."""
-    store = world["store"]
-    base = next(p for p in world["packets"] if p["rule"] == "CL03"
-                and "side=buy" in next(l for l in p["lines"] if l["section"] == "signal")["text"])
-    nodes = [n for n in store.nodes("DipoleEvent")
-             if n["attrs"]["trade_day"] == base["trade_day"]]
-    against = next(n for n in nodes if n["attrs"]["pinned"]["our_flow_sold_20s_after"] > 0
-                   and n["attrs"]["pinned"]["our_flow_bought_20s_after"] == 0)
-    withit = next(n for n in nodes if n["attrs"]["pinned"]["our_flow_bought_20s_after"] > 0
-                  and n["attrs"]["pinned"]["our_flow_sold_20s_after"] == 0)
-    for node, want in ((against, "skip"), (withit, "take")):
-        q = copy.deepcopy(base)
-        q["lines"] = q["lines"] + [{"section": "dipoles", "source": node["id"], "sequence": None, "run": None,
-                                    "known_at_ns": dp._known_ns(node), "row_kind": "dipole",
-                                    "text": dp._line(node, {}, q["moment_ns"])}]
-        a = decide(q)
-        _valid(a, q)
-        assert a["action"] == want
-        if want == "skip":
-            assert a["why"].startswith("[divergence]") and node["id"] in a["rests_on"]

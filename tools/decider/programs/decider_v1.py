@@ -1,7 +1,7 @@
 """decider_v1: a written decider. One function, `decide(packet)`, take or skip, from the packet alone.
 
 Pure: standard library only, no file, no clock, no store. It never raises. Taking is the default (the platform
-today takes every signal); a skip always names its ground, one of four conditions below, each with what it rests
+today takes every signal); a skip always names its ground, one of three conditions below, each with what it rests
 on written directly above it. The hold and the exit are not decided here. Nothing here was scored.
 """
 
@@ -16,9 +16,6 @@ TAKE_WHY = "no ground in the packet to skip; the rule's own signal stands"
 # direction"; CL16 "with the step". Rules that read the dipole or exhaustion themselves (CL05, CL07, CL08) and
 # rules that enter before a move or against it (CL02, CL04, CL09, CL11, CL12, CL14, CL17, CX*) are left out.
 WITH_THE_MOVE = ("CL01", "CL03", "CL06", "CL10", "CL13", "CL15", "CL16")
-
-# "strong divergence (<= -0.20)": Markets CLAUDE.md, "Dipole research (standing)", DIVERGENCE.
-STRONG_DIVERGENCE = -0.20
 
 _FIELD = re.compile(r"(?:^|; )(\w+)=")
 
@@ -100,25 +97,6 @@ def _decide(packet):
     if bid is not None and ask is not None and ask <= bid:
         return _skip(f"[crossed-quote] the best offer {ask} is at or below the best bid {bid} at the signal.",
                      [sig_id])
-
-    # CONDITION 4, strong divergence on an entry made with the move.
-    # Rests on: Markets CLAUDE.md "Dipole research (standing)": DIVERGENCE, "aligned_flow = imb_level x
-    # sign(price_drift); strong divergence (<= -0.20) -> ~65% reversal"; the rule's SIDE text puts the drift's
-    # sign on the trade's side for the rules in WITH_THE_MOVE. INFERENCES: that the 20-second flow carried on
-    # the newest known dipole event (bought - sold over bought + sold, the 2026-11-23 formula) stands for the
-    # line now, and that -0.20 is on that scale (CLAUDE.md does not state the scale of imb_level).
-    if rule in WITH_THE_MOVE and side in ("buy", "sell"):
-        dip = [l for l in lines if l.get("section") == "dipoles"]
-        if dip:
-            newest = max(dip, key=lambda l: l.get("known_at_ns") or 0)
-            d = _fields(newest["text"])
-            bought, sold = _num(d.get("our_flow_bought_20s_after")), _num(d.get("our_flow_sold_20s_after"))
-            if bought is not None and sold is not None and bought + sold > 0:
-                aligned = (bought - sold) / (bought + sold) * (1 if side == "buy" else -1)
-                if aligned <= STRONG_DIVERGENCE:
-                    return _skip(f"[divergence] {rule} goes {side} with the move while the 20-second flow of the "
-                                 f"newest known dipole event ({bought} bought, {sold} sold) runs against it "
-                                 f"(aligned flow {aligned:.2f}).", [sig_id, newest["source"]])
 
     rule_line = next((l for l in lines if l.get("section") == "rule"), None)
     out = _take("", [sig] + ([rule_line] if rule_line else []))
