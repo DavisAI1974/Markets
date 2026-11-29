@@ -83,7 +83,23 @@ def agent_runs(store: GraphStore) -> dict:
         seen[nid] = (line_no, d.get("session"))
         nodes.append({"id": nid, "type": "AgentRun", "attrs": attrs})
         edges.append(link("DERIVED_FROM", nid, src["id"], line=line_no))
+    nodes, edges = _not_standing(store, nodes), _not_standing(store, edges)
     return store.write(nodes, edges, written_by=code_stamp("tools.kgraph.ingest_agent_runs"))
+
+
+def _not_standing(store: GraphStore, items: list) -> list:
+    """A run's lines make one id with a revision for each line, so a second load meets the revisions it already
+    wrote. The store compares a line only with the newest revision and would add every earlier one again: the
+    k-th line of an id that is the k-th revision on record, the same in every field, is left out (it stands)."""
+    seen, out = {}, []
+    for it in items:
+        k = seen[it["id"]] = seen.get(it["id"], -1) + 1
+        hist = store.history(it["id"])
+        if k < len(hist) and all(json.dumps(hist[k].get(f), sort_keys=True) == json.dumps(it.get(f), sort_keys=True)
+                                 for f in ("type", "src", "dst", "attrs")):
+            continue
+        out.append(it)
+    return out
 
 
 def _figures(prefix: str, obj, out: list) -> None:

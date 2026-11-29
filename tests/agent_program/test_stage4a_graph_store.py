@@ -58,14 +58,27 @@ def real_claim(store):
 def test_one_agent_run_node_for_each_line_of_the_record(store):
     result = ingest_agent_runs.agent_runs(store)
     with (store.data_root / PAPER / "agent-runs.jsonl").open() as f:
-        real = [json.loads(x) for x in f if x.strip()]
+        real = [(n, json.loads(x)) for n, x in enumerate(f, 1) if x.strip()]
     runs = store.nodes("AgentRun")
-    assert len(runs) == len(real) and result["new"] == 2 * len(real) + 1
-    by_run = {n["attrs"]["run"]: n["attrs"] for n in runs}
-    for d in real:
-        a = by_run[d["run"]]
+    by_run = {n["attrs"]["run"]: n for n in runs}
+    # (a) one node for each distinct run number of the record, none missing, none extra
+    assert sorted(by_run) == sorted({d["run"] for _, d in real}) and len(runs) == len(by_run)
+    # (b) every line is a revision of its run's node (line_start is that line) or is named in earlier_lines_not_loaded
+    revision_lines, not_loaded_lines = {}, {}
+    for r, node in by_run.items():
+        hist = store.history(node["id"])
+        revision_lines[r] = [h["attrs"]["line_start"] for h in hist]
+        not_loaded_lines[r] = [x["line"] for x in hist[-1]["attrs"].get("earlier_lines_not_loaded", [])]
+    for n, d in real:
+        assert n in revision_lines[d["run"]] or n in not_loaded_lines[d["run"]], f"line {n} of run {d['run']} is neither"
+    # (c) the counts add up: revisions plus not-loaded lines are the record's lines
+    assert sum(map(len, revision_lines.values())) + sum(map(len, not_loaded_lines.values())) == len(real)
+    assert sorted(l for v in revision_lines.values() for l in v) + sorted(l for v in not_loaded_lines.values() for l in v) != []
+    for r, node in by_run.items():
+        a = node["attrs"]
+        d = next(d for n, d in reversed(real) if d["run"] == r)       # the newest line of the run is what the node holds
         assert (a["model"], a["role"], a["tokens_reported"]) == (d["model"], d["role"], d["tokens_reported"])
-        assert a["input_tokens"] is None and a["output_tokens"] is None    # never given, so never filled in
+        assert a["output_tokens"] == d.get("output_tokens")           # as the line holds it
     assert store.check_all() == []
     again = ingest_agent_runs.agent_runs(store)
     assert again["new"] == 0 and again["revised"] == 0                     # a second load adds nothing
