@@ -204,6 +204,12 @@ class Decider:
                                           tokens=0))     # the platform wants {sha256, tokens}; no model reads this packet: tokens 0
         ns = time.perf_counter_ns() - started
         d.decider_ns += ns
+        # P7: the platform's answer row cannot hold the lines the answer rested on (its keys are fixed), so the page reads them
+        # from this companion row, written between the question row and the answer row.
+        d.session.write("decider reading", signal_sequence=sequence, rule=question["rule"], trade_id=question["trade_id"],
+                        answer=answer.get("action"), rests_on=[] if packet is None or problems else list(program["rests_on"]),
+                        timer_signal=timer, marked=marked, row_named=None if tick is None else tick.position,
+                        row_fingerprint=None if tick is None else fingerprint(tick.row), guard_problems=problems, by=BY)
         d.signals.append(dict(
             sequence=sequence, rule=question["rule"], side=question["side"], trade_id=question["trade_id"],
             tape_received_ns=question["tape_received_ns"], timer_signal=timer, row_named=None if tick is None else tick.position,
@@ -344,6 +350,13 @@ class Driver:
         json.dumps(record, default=str)
         record["wall_ns"] = time.perf_counter_ns() - started - ((pace.waited_ns - waited) if pace else 0)
         self._flush(record)
+        if tick.in_stretch:
+            # P6: the page draws these two lines from the journal: one row a tick of the stretch, the STORED values of the
+            # sheet as the known-at table hands them at the tick (nothing smoothed, averaged or put on a time grid).
+            self.session.write("flow line", received=tick.received_ns, position=tick.position,
+                               dipole=stored.get("dipole_60s"), exhaustion=stored.get("exhaustion_20s"),
+                               dipole_width_s=60, exhaustion_width_s=20,
+                               source="calc-research_columns of the trade day's sheet, as the known-at table hands them at the tick")
         self.covered = len(self.rows)
         return result
 

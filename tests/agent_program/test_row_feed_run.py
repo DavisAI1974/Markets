@@ -237,13 +237,14 @@ def test_the_answer_of_a_tick_is_read_from_the_journal_rows_written_since_the_ti
     run, rows, ticks, signals, header = decided
     by_seq = {r["sequence"]: r for r in rows}
     seen = []
+    rows = [r for r in rows if r["kind"] != "flow line"]       # the page's own rows (P6) are not a tick's answer
     for t in ticks:
         seen += [j["sequence"] for j in t["journal_rows"]]
         assert t["said"] == ("+".join(dict.fromkeys(a["kind"] for a in t["answer"])) or "nothing")
         if t["answer"] and t["answer"][0]["kind"] == "open":
             assert by_seq[t["answer"][0]["sequence"]]["action"] == "open" and t["answer"][0]["rule"]
     after = header["deciders"]["journal_rows_written_at_the_stop_after_the_last_tick"]
-    expected = [r["sequence"] for r in rows if r["sequence"] > 0]       # every row after the start row ...
+    expected = [r["sequence"] for r in rows if r["sequence"] > 0 and r["kind"] != "flow line"]   # every row after the start row ...
     assert seen == expected[:len(expected) - after] and after > 0         # ... but the stop's own rows (flattening), after the last tick
     assert {r["kind"] for r in rows[len(rows) - after:]} <= {"status", "signal", "paper order", "order status", "fill"}
     assert any(t["said"] != "nothing" for t in ticks)
@@ -372,3 +373,37 @@ def test_the_run_header_names_what_it_took_the_differences_the_timer_signals_and
     assert [q["sequence"] for q in h["took"]["question_bytes_for_each_in_signals_jsonl"]] == [s["sequence"] for s in signals]
     assert h["the_three_counts"]["of_signals"] == len(signals) and h["timer_signals"] == 0
     assert h["row_for_row"]["differences"] == 0
+
+
+# ================================================================================ P6: the two lines written for the page
+def test_the_run_writes_one_flow_line_row_for_every_tick_of_the_stretch_with_the_stored_values(decided, folder):
+    run, rows, ticks, signals, header = decided
+    flow = [r for r in rows if r["kind"] == "flow line"]
+    stretch = [t for t in ticks if t["in_stretch"]]
+    assert len(flow) == len(stretch) == 50
+    assert [r["position"] for r in flow] == [t["position"] for t in stretch]
+    assert [r["received"] for r in flow] == [t["received"] for t in stretch]
+    for r in flow:
+        assert set(r) >= {"received", "position", "dipole", "exhaustion", "dipole_width_s", "exhaustion_width_s"}
+        assert r["dipole_width_s"] == 60 and r["exhaustion_width_s"] == 20
+    import pyarrow.parquet as pq
+    table = pq.read_table(folder / f"calc-research_columns-{DAY:%Y%m%d}-part000.parquet",
+                          columns=["position_on_tape", "exhaustion_20s", "dipole_60s"]).to_pylist()
+    stored = {r["position_on_tape"]: r for r in table}
+    for r in flow:
+        assert r["dipole"] == stored[r["position"]]["dipole_60s"] and r["exhaustion"] == stored[r["position"]]["exhaustion_20s"]
+
+
+# ========================================================================= P7: what the page reads of the second decider
+def test_a_companion_row_between_the_question_and_the_answer_holds_the_lines_the_answer_rested_on(decided):
+    run, rows, ticks, signals, header = decided
+    readings = [r for r in rows if r["kind"] == "decider reading"]
+    assert [r["signal_sequence"] for r in readings] == [s["sequence"] for s in signals] and readings
+    by_seq = {s["sequence"]: s for s in signals}
+    position = {r["sequence"]: i for i, r in enumerate(rows)}
+    for r in readings:
+        s = by_seq[r["signal_sequence"]]
+        assert r["rests_on"] == s["rests_on"] and r["timer_signal"] is False and r["answer"] == s["answer"]
+        q = next(x for x in rows if x["kind"] == "question" and x["signal_sequence"] == r["signal_sequence"])
+        a = next(x for x in rows if x["kind"] == "answer" and x["asked_at_sequence"] == r["signal_sequence"])
+        assert position[q["sequence"]] < position[r["sequence"]] < position[a["sequence"]]
