@@ -114,10 +114,6 @@ def signed_flow_features(buy_vol, sell_vol) -> dict | None:
             "mi_flow": mi_flow, "imb_flow": imb_flow}
 
 
-# aligned-flow threshold below which a reversal is high-conviction (validated tier boundary)
-DIVERGE_STRONG = -0.20
-
-
 def _imbalance(buy_vol, sell_vol) -> float:
     b = float(np.sum(buy_vol)); s = float(np.sum(sell_vol)); t = b + s
     return (b - s) / t if t > 0 else 0.0
@@ -131,8 +127,6 @@ def divergence(buy_vol, sell_vol, price_drift: float) -> dict | None:
     changeover. The info dipole detects it on TWO factors (_info_dipole_trend_flip.py, pooled n=1560):
 
       (1) DIVERGENCE  aligned_flow = imb_level * sign(price_drift)  (>0 flow confirms trend; <0 opposes).
-          Strong divergence (aligned <= -0.20) -> ~65% reversal, temporally stable (early 70%/late 62%),
-          consistent per cell (btc_bybit_sell 100%, btc_kraken_buy 84% ... btc_bybit_buy neutral).
       (2) EXHAUSTION  the order-flow dipole COLLAPSING toward 0.5 (|late-half imbalance| < |early-half|,
           i.e. the leader weakening). Greg's "dipole going to 0.5 = change in flow" -- not the discrete
           0.5 crossing (coin flip), but the dipole MOVING toward balance.
@@ -159,8 +153,7 @@ def divergence(buy_vol, sell_vol, price_drift: float) -> dict | None:
     opposing = aligned < 0
     mid = n // 2
     exhausting = abs(_imbalance(A[mid:], S[mid:])) < abs(_imbalance(A[:mid], S[:mid]))  # dipole -> 0.5
-    strong_div = aligned <= DIVERGE_STRONG
-    if (opposing and exhausting) or strong_div:
+    if opposing and exhausting:
         expect = "reversal"
     elif opposing:
         expect = "flip_risk"
