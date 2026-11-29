@@ -1,10 +1,11 @@
 # decider_v2: what it skips and what it takes
 
-PROPOSED, NOT YET READ BY THE REVIEWER. It takes every opening signal, except in seven cases where it skips and says
-why. If the packet gives no ground, the answer is the one named constant `NO_GROUND_ACTION` (today `take`, which is how
-the platform runs today; whether the answer should be skip is Greg's, on his sheet, and changing it is one line). It
-never raises: a packet it cannot read gets the same plain answer with the reason said. It decides take or skip only; the
-hold and the exit are not its business. Nothing here has been tried on the tape, nothing is claimed about it being good,
+PROPOSED, NOT YET READ BY THE REVIEWER. One rule (Greg, 2026-11-29: "If we don't have a good signal we should skip",
+then "Do what is best"): the rule's own signal is the ground to take. It skips, and says what, when something in the
+packet speaks against the signal (seven cases). It skips when the packet does not hold what it needs to read at the
+signal's tick (no signal line, no state at the tick, a packet it cannot read), saying what was missing: it cannot read,
+so it does not trade. With the state there and nothing against, the signal stands and the answer is take. It never
+raises. It decides take or skip only; the hold and the exit are not its business. Nothing here has been tried on the tape, nothing is claimed about it being good,
 and nothing compares it with decider_v1.
 
 NO CRYPTO NUMBER IS A THRESHOLD. The research's figure for a strong divergence and its reversal share were measured on
@@ -70,7 +71,9 @@ not new claims here.
   that are not theirs (their entries are their own rules).
 - 7c: that a sign is enough (the sentence counts cells; no figure is carried), so the skip fires on any value against
   the trade.
-- 8: that when the packet gives no ground the answer is take (the platform today; Greg's to answer).
+- 8: that the rule's own signal is the ground to take; that a packet which does not hold what is needed to read at the
+  signal's tick (no signal line, no state at the tick) gives skip with what was missing; and that with the state there
+  and nothing against, the answer is take (Greg's word of 2026-11-29 and the main session's choice on it).
 
 ## What it cannot know
 
@@ -88,5 +91,5 @@ the 20-second line is the research's `imb_level`. Natural gas has no measured th
 - **Deeper levels, or the sum of the book.** The sentence names none; any choice would be an invented cut.
 - **A mirror for entries against the move.** Nothing quoted gives its sign.
 - **Lateness, hold time, trades closed earlier**: as v1's page leaves them out.
-- **v1's condition 4 on a packet with no state.** It carries the crypto figure; v2 takes (or `NO_GROUND_ACTION`) there, with the
-  reason said. This is the one place a no-state packet is not answered as v1 answers it.
+- **v1's condition 4 on a packet with no state.** It carries the crypto figure; v2 skips there (it cannot read the state at the tick),
+  with what was missing said. This is the one place a no-state packet is not answered as v1 answers it: v1 takes.
