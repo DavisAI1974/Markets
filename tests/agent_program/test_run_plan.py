@@ -19,6 +19,8 @@ import re
 import shutil
 import subprocess
 
+import pytest
+
 from tools.kgraph import run_plan
 from tools.swarm.plan import BUDGET_KEYS
 
@@ -195,7 +197,43 @@ def test_every_real_plan_is_unchanged_since_it_was_added(capsys):
     assert nums[0] == 114
     for n in nums:
         run_plan.main(["check", "--data", str(root), "--run", str(n)])
-        assert "unchanged since it was added" in capsys.readouterr().out, n
+        out = capsys.readouterr().out
+        if n == CHANGED_BY_THE_DELETION:
+            continue    # held exactly by the check below
+        assert "unchanged since it was added" in out, n
+
+
+# change: ticket 49. On Greg's word ("delete all mentions") the thirty-second session replaced a deleted figure by the words
+# "[figure deleted]" in place in 39 text records of markets-data (commit 4d261c5b). One of them is the plan of run 403, which
+# was added by ab0a425b. Before, this file held every plan from 114 on to "unchanged since it was added"; it still does for
+# every plan but this one. For run 403 it holds the exact fact: `check` says the plan was changed after it was written, the
+# plan as added and as it stands differ only where "[figure deleted]" now stands (found without writing the figure here),
+# and no other key of the plan differs.
+CHANGED_BY_THE_DELETION = 403
+ADDED_403 = "ab0a425b"
+MARK = "[figure deleted]"
+
+
+def test_the_one_plan_the_deletion_changed_is_held_to_exactly_that(capsys):
+    root = data_root()
+    rel = f"{PAPER}/run-plans/run-0403.json"
+    r = subprocess.run(["git", "-C", str(root), "show", f"{ADDED_403}:{rel}"], capture_output=True, text=True)
+    if r.returncode:
+        pytest.skip(f"markets-data commit {ADDED_403} is not in {root}")
+    added = json.loads(r.stdout)
+    now = json.loads((root / rel).read_text())
+    # (a) what `check` prints
+    run_plan.main(["check", "--data", str(root), "--run", str(CHANGED_BY_THE_DELETION)])
+    out = capsys.readouterr().out
+    assert "plan in git: the plan was changed after it was written" in out
+    assert "unchanged since it was added" not in out
+    # (c) no other key differs; the one key that differs is the task text
+    assert set(added) == set(now)
+    assert [k for k in now if now[k] != added[k]] == ["task"]
+    # (b) the task as added equals the task as it stands, each mark standing for 1 to 8 characters, in exactly one place
+    assert now["task"].count(MARK) == 1 and MARK not in added["task"]
+    pattern = "(.{1,8})".join(re.escape(part) for part in now["task"].split(MARK))
+    assert re.fullmatch(pattern, added["task"], re.S)
 
 
 def test_check_96_with_no_plan_still_counts_its_graph_writes(capsys):
