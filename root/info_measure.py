@@ -67,9 +67,11 @@ ROUNDING = 1e-12                                       # Codex's own: shared inf
 PIECE_DIGITS = 2                                       # a piece's number in its column name, written 01 to 20
 OPERATOR_FILE = Path(info_dipole.__file__)
 CODEX_PINNED_OPERATOR = 'c04751cbe5f92952e33328f6c04fcae6392e05e5'   # the git blob Codex's program loaded
-OPERATOR_BLOB = '6a62f4d7491c02bee3af840ad7f736453fff892a'           # the operator file this may run on: the one
+OPERATOR_BLOB = '8f79a296070487e5c8429227d0a301026bb64516'           # the operator file this may run on: the one
 # compared, in the session of 2026-11-23, with the copy Codex pinned (one phrase of a comment differs; the three
-# formula functions and the smallest number are the same lines) and with its first version of 2026-06-22
+# formula functions and the smallest number are the same lines) and with its first version of 2026-06-22.
+# The pin moved on 2026-11-29: a crypto cut-off figure and its one use in divergence() were deleted from the file on
+# Greg's word; signed_flow_features and mutual_info, the two functions called here, are the same lines as before.
 FIGURES = [
     ('imb_level', 'The operator\'s first figure: bought minus sold over bought plus sold, over the twenty pieces. '
      'Checked equal to the stored exhaustion line at every read.'),

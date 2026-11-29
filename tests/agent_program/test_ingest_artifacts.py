@@ -75,10 +75,11 @@ def _node(world, repo, rel):
 
 
 def test_decider_v1_has_its_last_commit_and_the_four_required_attrs(world):
-    # fact: tools/decider/programs/decider_v1.py was last changed by Markets commit 04f43786...
+    # fact: tools/decider/programs/decider_v1.py was last changed by Markets commit 9173ca4 (04f43786 before ticket 49)
     n = _node(world, "Markets", "tools/decider/programs/decider_v1.py")
     assert n["type"] == "Artifact"
-    assert n["attrs"]["version"] == "04f437861201ba5b8be0b411346a91eafdc531c6"
+    # change: the asserted id is now the file's LAST commit, 9173ca4, which deleted the crypto flow cut-off condition (ticket 49 [4]); it was 04f43786 before
+    assert n["attrs"]["version"] == "9173ca4078c342fad84059da944e831733aea963"
     for k in ("repo", "path", "version", "authoring_run"):
         assert n["attrs"].get(k)
     assert n["attrs"]["set"] == "decider programs"
