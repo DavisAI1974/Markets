@@ -207,3 +207,17 @@ def test_a_claude_md_without_the_go_sentence_is_an_error(checkouts, tmp_path):
     (tmp_path / "CLAUDE.md").write_text(text.replace("Still on Greg's go", "Not on Greg's go"))
     with pytest.raises(sp.ShortPageError, match="Still on Greg's go"):
         sp.needs_his_go(checkouts[1], tmp_path)
+
+
+# ---- the foot: the page's size ----------------------------------------------------------------------------------
+
+def test_the_foot_gives_the_size_of_the_page_above_it_in_characters_and_estimated_tokens(page):
+    from tools.kgraph.packet import estimate_tokens
+    above, foot = page.rsplit("\n## SIZE\n", 1)
+    assert page.endswith("\n")
+    assert foot == (f"\nThe page above this line: {len(above)} characters, {estimate_tokens(above)} estimated tokens "
+                    "(the graph's own estimate: characters divided by 4, rounded up).\n")
+
+
+def test_the_foot_is_the_last_thing_on_the_page(page):
+    assert page.count("\n## SIZE\n") == 1 and section(page, 3) and page.index("## SIZE") > page.index("## 3. ")

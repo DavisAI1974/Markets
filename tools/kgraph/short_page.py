@@ -193,7 +193,16 @@ def build(data: Path, markets: Path, platform: Path) -> str:
     head = ("# SHORT PAGE: where things are, the standing rules, what needs his go\n\n"
             "Made by `python3 -m tools.kgraph.short_page`: no model, git and files only; the same state of git gives "
             "the same bytes. Nothing on it is reworded.\n")
-    return head + "\n" + where_things_are(data, markets, platform) + "\n" + standing_rules(markets) + "\n" + needs_his_go(data, markets)
+    above = (head + "\n" + where_things_are(data, markets, platform) + "\n" + standing_rules(markets) + "\n"
+             + needs_his_go(data, markets))
+    return above + "\n## SIZE\n\n" + size_foot(above)
+
+
+def size_foot(above: str) -> str:
+    """The size of everything above the foot, in characters and in the estimated tokens the graph's text uses."""
+    from .packet import estimate_tokens
+    return (f"The page above this line: {len(above)} characters, {estimate_tokens(above)} estimated tokens "
+            "(the graph's own estimate: characters divided by 4, rounded up).\n")
 
 
 def main(argv=None) -> int:
