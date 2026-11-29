@@ -402,3 +402,43 @@ def test_an_objection_in_a_challenge_stays_on_the_challenge_and_writes_no_contra
     assert s.node(eid)["attrs"]["objections"] == [objection]                      # kept, unresolved, on the challenge's record
     assert objection in defend.show(s, cid, REVIEWER)
     assert len(s.edges("CONTRADICTS", withdrawn=True)) == contra and len(s.nodes("Claim")) == claims
+
+
+# ---- [14]: `defend withdraw-link`: a link is taken back, its reason and run kept, its earlier line stays --------------
+def _seen_link(w):
+    cid = reg(w)
+    ready(w, cid)
+    run_check(w, cid, _quoting(w, cid, "seen.json"))
+    return cid, next(e for e in fresh(w).edges("CONTRADICTS") if e["dst"] == cid)
+
+
+def _cli(w, *a):
+    return defend.main([*a, "--data", str(w["root"]), "--graph-dir", str(w["graph"])])
+
+
+def test_withdraw_link_takes_a_link_back_keeping_the_reason_the_run_and_the_earlier_line(w):
+    cid, l = _seen_link(w)
+    why = "the quoted line is the plan's own text about labels, not a line of the program"
+    assert _cli(w, "withdraw-link", "--edge", l["id"], "--reason", why, "--run", REVIEWER2) == 0
+    s = fresh(w)
+    assert not [e for e in s.edges("CONTRADICTS") if e["id"] == l["id"]]                # no longer a live link
+    h = s.history(l["id"])
+    assert len(h) == 2 and "withdrawn" not in h[0]["attrs"]                             # the earlier line stands
+    assert h[1]["attrs"]["withdrawn"] is True and h[1]["attrs"]["withdrawn_reason"] == why and h[1]["written_by"] == REVIEWER2
+    assert h[1]["attrs"]["check"] == l["attrs"]["check"]
+    assert s.node(l["src"]) is not None and s.node(cid) is not None                    # the counter Claim and the claim stay
+    assert _cli(w, "withdraw-link", "--edge", l["id"], "--reason", "again", "--run", REVIEWER2) == 2     # already withdrawn
+
+
+@pytest.mark.parametrize("args,why", [
+    (("--reason", " "), "reason"),
+    ((), "reason"),
+])
+def test_withdraw_link_refuses_without_a_reason_or_a_run_or_a_link_and_keeps_the_refusal(w, args, why, capsys):
+    cid, l = _seen_link(w)
+    n = len(kept(w, "withdraw-link"))
+    assert _cli(w, "withdraw-link", "--edge", l["id"], *args, "--run", REVIEWER2) == 2
+    assert why in capsys.readouterr().err and len(kept(w, "withdraw-link")) == n + 1
+    assert _cli(w, "withdraw-link", "--edge", l["id"], "--reason", "x") == 2                # no run
+    assert _cli(w, "withdraw-link", "--edge", "e:nothinglikeit", "--reason", "x", "--run", REVIEWER2) == 2
+    assert [e for e in fresh(w).edges("CONTRADICTS") if e["id"] == l["id"]]                  # still live

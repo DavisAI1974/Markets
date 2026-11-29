@@ -256,3 +256,26 @@ def unchecked(store: GraphStore) -> list[str]:
             if (c["rev"], f["observation"]) not in done:
                 out.append(f"{c['id']}  revision {c['rev']}  falsifier {i}: {f['observation']}")
     return out
+
+
+def withdraw_link(store: GraphStore, edge_id: str, reason: str | None, run: str | None) -> dict:
+    """Take one link back (the store's withdraw_edge): the reason and the run are kept on the new line, the link's earlier
+    line stays. A refusal is kept as a Task."""
+    try:
+        why = (reason or "").strip()
+        if not why:
+            raise schema.Refused("reason: a link is taken back with a reason (--reason), which is kept")
+        defend._agent_run(store, run)
+        lines = store.history(edge_id) if edge_id else []
+        if not lines:
+            raise schema.Refused(f"edge: {edge_id!r} is not a link of the graph")
+        if lines[-1]["attrs"].get("withdrawn"):
+            raise schema.Refused(f"edge: {edge_id} is already withdrawn (reason kept: {lines[-1]['attrs'].get('withdrawn_reason')})")
+        res = store.withdraw_edge(edge_id, reason=why, written_by=run)
+        res["edge"] = edge_id
+        return res
+    except defend.NotRetained:
+        raise
+    except schema.Refused as e:
+        defend._retain(store, "withdraw-link", run, str(e), {"edge": edge_id, "reason_given": reason})
+        raise

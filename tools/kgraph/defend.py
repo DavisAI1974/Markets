@@ -877,8 +877,8 @@ def undefended(store: GraphStore) -> list[str]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("verb", choices=("register", "challenge-brief", "challenge", "show", "undefended", "check", "unchecked"))
-    for f in ("--claim-file", "--claim", "--file", "--brief", "--out", "--run", "--data", "--graph-dir"):
+    ap.add_argument("verb", choices=("register", "challenge-brief", "challenge", "show", "undefended", "check", "unchecked", "withdraw-link"))
+    for f in ("--claim-file", "--claim", "--file", "--brief", "--out", "--run", "--data", "--graph-dir", "--edge", "--reason"):
         ap.add_argument(f)
     a = ap.parse_args(argv)
     store = GraphStore(a.data, graph_dir=a.graph_dir)
@@ -895,6 +895,9 @@ def main(argv=None) -> int:
         elif a.verb == "check":
             from . import verify        # (here, not at the top: verify.py imports this module)
             print(json.dumps(verify.check(store, a.claim, a.file, a.run)))
+        elif a.verb == "withdraw-link":
+            from . import verify
+            print(json.dumps(verify.withdraw_link(store, a.edge, a.reason, a.run)))
         elif a.verb == "unchecked":
             from . import verify
             print("\n".join(verify.unchecked(store)))
