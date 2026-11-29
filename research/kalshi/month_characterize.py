@@ -159,8 +159,8 @@ def dipole_pieces(a: dict, ei: int, sign: int, win_s: float = 300.0, nbins: int 
     toolbox). Trade aggressor SIDE isn't stored, so classify each pre-entry trade buy/sell by price vs the
     concurrent mid (Lee-Ready off the tape's book), bin the window, feed the dipole. Fields:
       dip_imb_level   static order-flow dipole (the validated DETECTOR; buy vs sell pressure, signed).
-      dip_aligned_flow imb_level * move_sign = the DIVERGENCE read: <= -0.20 = flow OPPOSES the move
-                       (the ~65% reversal setup); > 0 = flow fuels it.
+      dip_aligned_flow imb_level * move_sign = the DIVERGENCE read: flow OPPOSES the move when
+                       negative; > 0 = flow fuels it.
       dip_mi_flow / dip_imb_flow  the differential (early-vs-late) sibling forms.
     Leakage-safe: strictly pre-entry window."""
     none = {"dip_imb_level": None, "dip_aligned_flow": None, "dip_mi_flow": None, "dip_imb_flow": None}
