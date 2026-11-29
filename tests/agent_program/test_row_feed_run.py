@@ -392,3 +392,18 @@ def test_the_run_writes_one_flow_line_row_for_every_tick_of_the_stretch_with_the
     stored = {r["position_on_tape"]: r for r in table}
     for r in flow:
         assert r["dipole"] == stored[r["position"]]["dipole_60s"] and r["exhaustion"] == stored[r["position"]]["exhaustion_20s"]
+
+
+# ========================================================================= P7: what the page reads of the second decider
+def test_a_companion_row_between_the_question_and_the_answer_holds_the_lines_the_answer_rested_on(decided):
+    run, rows, ticks, signals, header = decided
+    readings = [r for r in rows if r["kind"] == "decider reading"]
+    assert [r["signal_sequence"] for r in readings] == [s["sequence"] for s in signals] and readings
+    by_seq = {s["sequence"]: s for s in signals}
+    position = {r["sequence"]: i for i, r in enumerate(rows)}
+    for r in readings:
+        s = by_seq[r["signal_sequence"]]
+        assert r["rests_on"] == s["rests_on"] and r["timer_signal"] is False and r["answer"] == s["answer"]
+        q = next(x for x in rows if x["kind"] == "question" and x["signal_sequence"] == r["signal_sequence"])
+        a = next(x for x in rows if x["kind"] == "answer" and x["asked_at_sequence"] == r["signal_sequence"])
+        assert position[q["sequence"]] < position[r["sequence"]] < position[a["sequence"]]
