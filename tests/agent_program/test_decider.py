@@ -1242,3 +1242,25 @@ def test_a_row_of_the_research_trace_first_steps_at_a_signals_own_nanosecond_is_
     assert bool(lay.placed_mask(sig["received"] + 1, sig["position"])[i])           # placed by a later nanosecond
     lay.entry = dict(lay.entry, strict=False)                                       # the same row, placed with the tie-break
     assert bool(lay.placed_mask(sig["received"], sig["position"])[i])
+
+
+# ---- F4 (reviewer run 286): a row exactly at the previous moment is in exactly one delta file ------------------------------
+
+def test_a_row_exactly_at_the_previous_moment_of_a_strict_layer_is_in_the_next_delta_and_not_the_previous(world, planes):
+    """Real rows of trade day 2023-10-02, no change: research-humps is placed strictly before a moment. Take a real row of it as
+    ended at the nanosecond T, the earlier header as one with no moment_position and its moment as T: the row is not placed
+    at T (strict), so it is in no earlier file, and at the last real signal's moment it is placed. Each row placed at that
+    moment is then either placed at T or in the delta file, never both and never neither."""
+    import numpy as np
+    pk = _build_p(world, planes, _stand_in_question(world, world["picks"][2]))
+    ps, key = pk["plane_source"], "research-humps"
+    lay = sp.plane_layer(planes, ps["commit"], key, ps["layers"][key]["paths"])
+    assert lay.entry["strict"]
+    moment = pk["moment_ns"]
+    i = int(np.flatnonzero(lay.eligible & (lay.known < moment))[len(np.flatnonzero(lay.eligible & (lay.known < moment))) // 2])
+    T = int(lay.known[i])
+    ids = [r["id"] for ch in sp.plane_since_layer(planes, ps, key, T, moment, pk["moment_position"], None) for r in ch]
+    assert sp.plane_id(key, i) in ids and not bool(lay.placed_mask(T)[i])
+    now, before = lay.placed_mask(moment, pk["moment_position"]), lay.placed_mask(T)
+    assert sorted(ids) == sorted(sp.plane_id(key, int(j)) for j in np.flatnonzero(now & ~before))
+    assert len(ids) + int((now & before).sum()) == int(now.sum()) and len(set(ids)) == len(ids)

@@ -931,7 +931,7 @@ def plane_since_layer(src, ps, key, prev_moment, moment, position=None, prev_pos
     lay = plane_layer(src, ps["commit"], key, info["paths"])
     mask = lay.placed_mask(moment, position)
     if prev_moment is not None:
-        mask &= ~lay.placed_mask(prev_moment, prev_position) if prev_position is not None else lay.known > prev_moment
+        mask &= ~lay.placed_mask(prev_moment, prev_position)       # exactly what the earlier file held: a row is in one file only
     idx = np.flatnonzero(mask)
     t = lay.known[idx]
     idx = idx[np.lexsort((idx, t))]
