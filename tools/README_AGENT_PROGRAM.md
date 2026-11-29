@@ -118,6 +118,18 @@ Two things, both reading records only (git; no run of the platform, no model, no
   the experiment record, key `platform-run:<run id>`, status `recorded`, carrying counts of what the run wrote and no
   result figure. A run with no receipt is refused. A second load writes nothing new. Prices are as stored; no mid,
   no cost; open_profit and highest_open_profit are not copied.
+- **The decisions loader** `tools/kgraph/ingest_decisions.py` (ticket 09; built and checked without the engine, shown on a
+  real trial only on his go). `python3 -m tools.kgraph.ingest_decisions --data <markets-data> --run <paper run id>
+  --decisions <decisions.jsonl> [--afterwards <afterwards.jsonl>] [--graph-dir <scratch>]` puts each line of a decider's
+  `decisions.jsonl` into the graph as one `Decision` node (`decision:<run>:<sequence>`), the line held whole with the file's
+  sha256 and the line's number; a second line for the same sequence is its own revision, an unreadable line is loaded too
+  (`action: invalid`, with its reason). A Decision is tied (DERIVED_FROM) to each registered claim of the program that
+  answered whose text names the reason tag of its `why`; one that matches none says `bears_on: none registered` and what was
+  looked for (`looked_for`). The after-the-fact lines (`tools/decider/afterwards.py`) become `Afterwards` nodes
+  (`known_only_afterwards: true`, DERIVED_FROM their Decision) ONLY for a decision whose every claim has an outcome release
+  of its current revision that names a record of the run (`outcome release`); every other line is held, printed with its
+  reason, never dropped, and a later load adds it. Nothing a decider is handed reads either type. In a check after a trial
+  (`defend check`), an observation whose `event` is the id of a Decision node carries that id in `decision`.
 - **The loop's control file** `tools/ratchet/programs/platform_exit.md`: the loop on the platform checkout beside
   Markets; the one mutable file is `paper_platform/execution_plans/loop-trial.json`; the run command is the platform's
   `python3 -m paper_platform.trial ...`; its seven figures are read from the last stdout line. `metric.direction` is

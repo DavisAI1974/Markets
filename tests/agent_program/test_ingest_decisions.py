@@ -351,3 +351,15 @@ def test_an_observation_of_an_event_that_is_a_decision_carries_the_decision_node
         got = {o["event"]: o.get("decision") for o in ev["attrs"]["observations"]}
         assert got == {events[0]: events[0], events[1]: events[1], events[2]: None, events[3]: None}
         assert [set(o) for o in ev["attrs"]["observations"]][2] == {"event", "seen"}      # the line is as it was: one field is added, only where the node exists
+
+
+# ---- [7]: the manual names the loader, each of its flags, and the rule of the Afterwards node ---------------------------
+def test_the_manual_names_the_loader_and_each_of_its_flags_and_the_held_afterwards_lines():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[2] / "tools" / "README_AGENT_PROGRAM.md").read_text(encoding="utf8")
+    assert "python3 -m tools.kgraph.ingest_decisions" in text
+    flags = ["--data", "--run", "--decisions", "--afterwards", "--graph-dir"]
+    para = text[text.index("tools/kgraph/ingest_decisions.py"):][:3000]
+    assert all(f in para for f in flags)
+    for words in ("Decision", "Afterwards", "bears_on: none registered", "held", "outcome release"):
+        assert words in para
