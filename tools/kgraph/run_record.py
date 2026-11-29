@@ -345,15 +345,33 @@ def cmd_keep(a):
     d = base / "transcripts"
     gz, js = d / f"run-{a.run:04d}.jsonl.gz", d / f"run-{a.run:04d}.json"
     sha = hashlib.sha256(raw).hexdigest()
+    js_parts = None
     if gz.exists():
         # nothing kept is ever written over
         kept = hashlib.sha256(gzip.decompress(gz.read_bytes())).hexdigest()
-        if kept != sha:
+        kept_raw = gzip.decompress(gz.read_bytes())
+        if kept != sha and not (len(raw) > len(kept_raw) and raw.startswith(kept_raw)):
             raise Refused(f"run {a.run} already has a kept transcript with another sha256 ({kept}); nothing rewritten")
-        if js.exists():
+        if kept != sha:
+            # the run went on: the kept bytes are a prefix of the transcript offered. The earlier part is retained
+            # beside it with a part number; the whole becomes the run's transcript.
+            old = json.loads(js.read_text(encoding="utf-8")) if js.exists() else {}
+            n = 1
+            while (d / f"run-{a.run:04d}.part{n}.jsonl.gz").exists():
+                n += 1
+            part = d / f"run-{a.run:04d}.part{n}.jsonl.gz"
+            parts = list(old.get("earlier_parts", []))
+            parts.append({"file": part.name, "bytes": len(kept_raw), "lines": len(kept_raw.splitlines()), "sha256": kept,
+                          "is_a_byte_prefix_of_the_whole": True})
+            gz.rename(part)
+            gz.write_bytes(gzip.compress(raw, mtime=0))
+            said = f"run {a.run} went on: the earlier {len(kept_raw)} bytes kept as {part.name}; the whole ({len(raw)} bytes) kept as {gz.name}"
+            js_parts = parts
+        elif js.exists():
             print(f"run {a.run}: the same bytes are already kept; nothing new")
             return
-        said = "the same bytes were already kept without a sidecar; sidecar written"
+        if kept == sha:
+            said = "the same bytes were already kept without a sidecar; sidecar written"
     else:
         if js.exists():
             old = json.loads(js.read_text(encoding="utf-8"))
@@ -371,6 +389,8 @@ def cmd_keep(a):
             "kept_from": "the session's own sub-agent transcript folder; the gzip holds the file byte for byte"}
     if tie_note:
         meta["tie_note"] = tie_note
+    if js_parts:
+        meta["earlier_parts"] = js_parts
     js.write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
     print(said)
 
