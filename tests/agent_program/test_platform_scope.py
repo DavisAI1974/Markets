@@ -154,7 +154,10 @@ def test_the_evaluators_real_answer_confirms_marks_and_lifts_provisional_ones(tm
     store = GraphStore(root, graph_dir=tmp_path / "graph")
     ingest_agent_runs.agent_runs(store)
     dirs = extract.repo_dirs(root, None, None)
-    for f in sorted((root / "graph/reads").glob("run-*.json")):
+    # A read is what a scout RETURNED (a dict with "pieces"). `extract prompt` also writes the list of the
+    # brief's pieces beside the brief as "<name>.pieces.json" (extract.py, the `--out` line): that is not a
+    # read and is never handed to `load_result` (it takes it as `--pieces`).
+    for f in sorted(f for f in (root / "graph/reads").glob("run-*.json") if not f.name.endswith(".pieces.json")):
         extract.load_result(store, dirs, json.loads(f.read_text(encoding="utf-8")), "run:" + f.name.split("-")[1])
     before = platform_scope.ties(store)
     answer = json.loads((root / ANSWER).read_text(encoding="utf-8"))
