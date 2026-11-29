@@ -175,3 +175,82 @@ def test_the_count_of_the_stretch_is_the_count_the_walk_yields(first_ticks, fold
     w, ticks = first_ticks
     rec = pq.read_table(folder / f"rows-{DAY:%Y%m%d}-part000.parquet", columns=[fr.RECEIVED]).column(0).to_pylist()
     assert w.rows_in_stretch == sum(FROM_NS <= v < to_ns for v in rec) == len(ticks)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# F2: the message for the platform's rules, made from one stored row
+
+PLATFORM = os.environ.get("PAPER_PLATFORM_DIR", "/home/user/wt/paper-trading-platform")
+
+
+@pytest.fixture(scope="module")
+def engine_class():
+    if not (Path(PLATFORM) / "paper_platform" / "engine.py").exists():
+        pytest.skip(f"no platform checkout at {PLATFORM} (set PAPER_PLATFORM_DIR)")
+    return fr.load_engine(PLATFORM)
+
+
+@pytest.fixture(scope="module")
+def warm_walk(folder, to_ns):
+    """The first 50 rows of the stretch and the 60 seconds before it (the longest span a rule's line holds: crypto_ng.tick
+    LEAN_NS), the warm-up starting on the first tick of an exchange event so the fills of the event are whole."""
+    pytest.importorskip("crypto_ng.tick")
+    from crypto_ng.tick import LEAN_NS
+    w = fr.walk(folder, DAY, FROM_NS, to_ns, warm_ns=LEAN_NS)
+    try:
+        yield w, list(w)
+    finally:
+        w.close()
+
+
+def test_the_engine_takes_every_message_and_each_field_is_its_stored_column(warm_walk, engine_class):
+    w, ticks = warm_walk
+    assert w.warm_ticks > 0 and w.rows_in_stretch <= FIRST
+    engine = engine_class(DAY, "feed-rows-check")
+    maker = fr.MessageMaker()
+    for t in ticks:
+        row = t.row
+        m = maker.make(row)
+        assert m["raw"] == dict(ts_recv=row["received_time_ns"], ts_event=row["exchange_time_ns"], action=row["action"],
+                                price=row["price"], side=row["side"], size=row["size"], order_id=row["order_number"],
+                                flags=row["flags"], sequence=row["sequence_number"])
+        assert m["position_on_tape"] == row["position_on_tape"] and m["event_start_position"] == row["exchange_event"]
+        assert (m["best_bid"], m["best_ask"]) == (row["best_bid"], row["best_ask"])
+        assert m["period"] == row["row_label"] and m["trade_day"] == row["trade_day"]
+        assert m["source_sha256"] == row["raw_file_fingerprint"] and m["in_session"] is True
+        engine.tick(m)          # no error
+    assert engine.last["position"] == ticks[-1].position
+    assert maker.fill_side_disagreed == 0
+
+
+def test_the_order_change_is_the_row_s_own_order(warm_walk):
+    _, ticks = warm_walk
+    maker = fr.MessageMaker()
+    seen = {"A": 0, "C": 0, "M": 0, "F": 0, "price_change": 0}
+    for t in ticks:
+        row, m = t.row, None
+        m = maker.make(row)
+        old, new = m["order_change"]["old"], m["order_change"]["new"]
+        if row["action"] == "A":
+            assert old is None and new == (row["price"], row["order_size_after"], row["side"], row["first_entered_position"])
+        if row["action"] in ("C", "M", "F") and row["order_size_before"] is not None:
+            assert old[1] == row["order_size_before"] and old[3] == row["first_entered_position"] and old[2] == row["side"]
+            assert (new is None) == (row["order_size_after"] == 0)
+            if row["left_price"] is not None:
+                assert old[0] == row["left_price"] and new[0] == row["price"]
+                seen["price_change"] += 1
+        if row["action"] in seen:
+            seen["A" if row["action"] == "A" else row["action"]] += 1
+    assert seen["A"] and seen["C"]
+
+
+def test_the_trade_day_period_and_the_journal_s_file_fingerprint(warm_walk):
+    from root import tape
+    _, ticks = warm_walk
+    assert {t.row["row_label"] for t in ticks} == {tape.TRADE_DAY}
+    journal = Path("/home/user/out/trial30-kept/events.jsonl")
+    if not journal.exists():
+        pytest.skip("the kept files of the 30 minute test are not unpacked at /home/user/out/trial30-kept")
+    import json
+    first = json.loads(journal.read_text().splitlines()[1])
+    assert first["reference"][0] == ticks[0].row["raw_file_fingerprint"]
