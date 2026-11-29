@@ -1357,7 +1357,10 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
     if q_meta is not None:
         full.update(book_bid=q_meta["book_bid"], book_ask=q_meta["book_ask"])
     fixed += foot(full)
-    left = budget_chars - len("\n".join(fixed)) - 2
+    # the foot's "N of M" per section prints the shown count, 0 here and up to M in the end: reserve its width
+    shown_width = sum(_digits(len(cand[s]) if s in cand else len(lines[s])) - 1
+                      for s in sections if s not in ("state_layers", "planes"))
+    left = budget_chars - len("\n".join(fixed)) - shown_width - 2
     if left < 0:
         raise ValueError(f"budget {budget} tokens is below the fixed part of the packet ({-left} characters short)")
     cut = {"planes": 0} if use_planes else {}
