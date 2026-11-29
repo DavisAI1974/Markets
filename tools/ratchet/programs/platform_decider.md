@@ -34,6 +34,7 @@ protected:                        # everything else of Markets. A glob `tools/**
   - "tools/decider/programs/*.md"
   - "tools/decider/programs/skip_all.py"
   - "tools/decider/programs/decider_v1.py"
+  - "tools/decider/programs/decider_v2.py"
 proposer:
   kind: file                      # a proposal is a whole new program file (tools/ratchet/file_proposer.py)
 metric:
