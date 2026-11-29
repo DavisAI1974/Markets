@@ -170,7 +170,9 @@ THE RULES YOU DECIDE UNDER
   state.json (the engine's state at the signal), layers.json (every other layer) and planes_since.json (the rows of
   ROOT's stored planes made known since the previous question; its earlier files are named in it), each row with its id.
   A stored-plane row is named plane:<layer>:<row number>, any number below the layer's count in the text.
-- Say skip when the packet gives no ground to take.
+- The rule's own signal is the ground to take.
+- Say skip when something in the packet speaks against the signal, and say what.
+- Say skip when the packet does not hold what you need to read at the signal's tick.
 - The hold rule in force is "hold until the trade gives back 20% of its highest open profit". It is not yours to change.
 - There is no trade cost and no mid price in this decision; the packet shows bid and ask side by side as stored.
 
