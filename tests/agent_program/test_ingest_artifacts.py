@@ -141,12 +141,16 @@ def test_platform_rule_files_were_made_outside_the_agent_runs(world):
 
 
 def test_every_listed_file_has_an_artifact_and_a_missing_one_is_named(world):
+    # the nodes are read from the graph of f9c4212a that held no Artifact node before this ingest (world["fresh"]): a file the ingest
+    # leaves out is missing there, where the real graph (world["store"]) may already hold a node an earlier ingest wrote
+    fresh = lambda rel: world["fresh"].node(f"artifact:Markets:{rel}")
     for f in ("packet_graph_v1.md", "paper_rules.md", "platform_decider.md", "platform_exit.md"):
-        assert _node(world, "Markets", f"tools/ratchet/programs/{f}"), f
+        assert fresh(f"tools/ratchet/programs/{f}"), f
     decider = [p for p in os.listdir(MARKETS / "tools/decider/programs") if (MARKETS / "tools/decider/programs" / p).is_file()]
-    assert len(decider) == 5
+    # the five of the first decider (record: the folder held these five when ticket 25 was written; decider_v2 added two since)
+    assert {"README.md", "decider_v1.md", "decider_v1.py", "loop_decider.py", "skip_all.py"} <= set(decider)
     for f in decider:
-        assert _node(world, "Markets", f"tools/decider/programs/{f}"), f
+        assert fresh(f"tools/decider/programs/{f}"), f
     for f in ("scout.md", "builder.md", "reviewer.md", "frankie-performance-auditor.md"):
         n = _node(world, "Markets", f".claude/agents/{f}")
         assert n and n["attrs"]["set"] == "agent files", f
