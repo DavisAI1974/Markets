@@ -156,10 +156,26 @@ class PagePosts:
                 raise RuntimeError("the page did not take the traded prices")
             self.sent += len(batch)
 
+    CHUNK = 128      # the rows one `deliver_pending` call is given: it returns only when its rows are all sent
+
+    def deliver(self, final=False):
+        """The platform's own `deliver_pending`, given at most CHUNK of the waiting rows at a time. Given the whole of `pending` it
+        does not return while rows keep arriving (a row for every tick of the run), and the traded prices after it were never sent
+        (run 9c738b13: none from tape 18:35:05 to the close). Each call sends and takes off its rows, in order."""
+        from collections import deque
+        from itertools import islice
+        chunk = deque(islice(self.pending, self.CHUNK))
+        n = len(chunk)
+        try:
+            self.pub.deliver_pending(chunk, final=final)
+        finally:
+            for _ in range(n - len(chunk)):
+                self.pending.popleft()
+
     def feed(self):
         while not self.done.is_set():
             try:
-                self.pub.deliver_pending(self.pending)
+                self.deliver()
                 self.send_prints()
             except Exception as error:
                 self.failures += 1
@@ -171,7 +187,8 @@ class PagePosts:
     def close(self):
         self.done.set()
         self.thread.join()
-        self.pub.deliver_pending(self.pending, final=True)
+        while self.pending:
+            self.deliver(final=True)
         self.send_prints()
 
 
@@ -224,7 +241,9 @@ def run(args, parser, finish=None, _page=None) -> int:
             pub.http = _page["http"]
         if (_page or {}).get("git", True):
             from paper_platform.journal_publication import GitJournal
-            writer = GitJournal(session, pub)
+            # At the tape's pace the writer gives the newest state only, as last time's runner did with --keep-tape-pace
+            # (run.py): at most one push every 10 s, the last at once; each boundary holds every row of the ones left out.
+            writer = GitJournal(session, pub, newest_only=args.pace == "tape")
         if page_url:
             page = PagePosts(pub, session)
         mark = driver.on_event

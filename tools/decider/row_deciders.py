@@ -357,6 +357,20 @@ class Driver:
                                dipole=stored.get("dipole_60s"), exhaustion=stored.get("exhaustion_20s"),
                                dipole_width_s=60, exhaustion_width_s=20,
                                source="calc-research_columns of the trade day's sheet, as the known-at table hands them at the tick")
+            # F4: a row for each trade that holds a contract at this tick (the venue's own position), its open profit against the
+            # price its exit reads (a long the best bid, a short the best offer: paper_execution.py exit_on_give_back), gross, and
+            # its highest open profit so far; the tick's own stored quote, nothing known afterwards.
+            for rule, venue in self.session.execution.venues.items():
+                for key in sorted(venue.holding):
+                    held = venue.inventory[key]
+                    quote = tick.row["best_bid"] if held > 0 else tick.row["best_ask"]
+                    if not held or quote is None:
+                        continue
+                    profit = venue.cash[key] + held * quote
+                    self.session.write("open trade", rule=rule, trade_id=key, received=tick.received_ns, position=tick.position,
+                                       held=held, quote_side="bid" if held > 0 else "ask", quote=quote, open_profit=profit,
+                                       highest_open_profit=max(venue.peak.get(key, profit), profit),
+                                       source="the venue's own position and the tick's stored best bid and best offer, gross")
         self.covered = len(self.rows)
         return result
 
