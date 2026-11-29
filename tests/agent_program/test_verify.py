@@ -339,3 +339,43 @@ def test_a_quoted_line_is_not_searched_for_verdict_words_and_the_reviewers_own_w
     run_check(w, cid, _quoting(w, cid, "w4.json"))                     # the same words in `quote`: written
     ev = [e for e in verify.checks_of(fresh(w), cid) if e["attrs"]["falsifier_index"] == 0][0]
     assert "SUPPORTED_WITHIN_SCOPE" in ev["attrs"]["observations"][0]["observed_at"]["quote"]
+
+
+# ---- ticket 06 [13]: a seen observation of a deterministic check is a counter Claim and a CONTRADICTS link ----------
+def test_a_seen_observation_of_a_deterministic_check_writes_a_counter_claim_and_a_contradicts_link_both_standing(w):
+    cid = reg(w)
+    ready(w, cid)
+    before = fresh(w)
+    claim_before = before.node(cid)
+    res = run_check(w, cid, _quoting(w, cid, "seen.json"))
+    s = fresh(w)
+    ev = [e for e in verify.checks_of(s, cid) if e["attrs"]["falsifier_index"] == 0][0]
+    links = [e for e in s.edges("CONTRADICTS") if e["dst"] == cid]
+    assert len(links) == 1                                  # one link for the one seen observation; the two unseen write none
+    l = links[0]
+    assert (l["attrs"]["claim_revision"], l["attrs"]["check"], l["attrs"]["falsifier"]) == (1, ev["id"], ev["attrs"]["falsifier"])
+    counter = s.node(l["src"])
+    obs = ev["attrs"]["observations"][0]["observed_at"]
+    assert counter["type"] == "Claim" and counter["attrs"]["statement_kind"] == "measurement" and counter["attrs"]["inference"] is False
+    assert counter["attrs"]["text"] == obs["quote"] and counter["attrs"]["quote"] == obs["quote"]
+    assert (counter["attrs"]["line_start"], counter["attrs"]["line_end"]) == (obs["line_start"], obs["line_end"])
+    src = s.node(counter["attrs"]["source"])
+    assert src and src["type"] == "Source" and src["attrs"]["path"] == PLAN
+    assert any(e["src"] == src["id"] and e["dst"] == counter["id"] for e in s.edges("SUPPORTS"))     # write rule 1's link
+    assert s.node(cid) == claim_before and s.node(cid)["rev"] == 1                                    # the claim is untouched: both stand
+    assert not any(e["attrs"].get("withdrawn") for e in s.edges("CONTRADICTS", withdrawn=True))
+    assert res["contradicts"] == [l["id"]]
+    again = run_check(w, cid, _quoting(w, cid, "seen.json"))           # the same file again: the same nodes, one link
+    assert len([e for e in fresh(w).edges("CONTRADICTS") if e["dst"] == cid]) == 1
+
+
+def test_a_model_assisted_check_writes_no_link_and_its_seen_observations_wait_for_a_human_reading(w):
+    cid = reg(w)
+    ready(w, cid)
+    mut = lambda d: d["checks"][0].update(check_type="model-assisted")
+    run_check(w, cid, _quoting(w, cid, "ma.json", mut))
+    s = fresh(w)
+    assert not [e for e in s.edges("CONTRADICTS") if e["dst"] == cid]
+    waiting = verify.waiting(s)
+    assert len(waiting) == 1 and waiting[0]["claim"] == cid and waiting[0]["observation"]["seen"] is True
+    assert "SUPPORTED_WITHIN_SCOPE" in waiting[0]["observation"]["observed_at"]["quote"]

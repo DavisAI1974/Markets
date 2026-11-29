@@ -205,9 +205,45 @@ def _check(store: GraphStore, claim_id: str, check_file, run: str, dirs: dict | 
         nodes.append({"id": eid, "type": "Evaluation", "attrs": attrs})
         edges += [link("EVALUATES", eid, claim_id), link("PRODUCED", run, eid)]
         ids.append(eid)
+    res_links = []
+    for eid, p in zip(ids, parsed):
+        if p["check_type"] != "deterministic":      # a model-assisted check writes no link: its seen observations wait for a human reading
+            continue
+        for o in p["observations"]:
+            if not o["seen"]:
+                continue
+            at = o["observed_at"]
+            cid_ = "claim:counter-" + sha([claim_id, rev, eid, o["event"]])
+            raw_ = defend._blob(dirs[at["repo"]], at["commit"], at["path"])
+            sid, snode = defend._source_at(store, dirs, at["repo"], at["path"], at["commit"], raw_)
+            if snode is not None and not any(n_["id"] == snode["id"] for n_ in nodes):
+                nodes.append(snode)
+            nodes.append({"id": cid_, "type": "Claim", "attrs": {
+                "text": at.get("statement") or at["quote"], "statement_kind": "measurement", "inference": False,
+                "source": sid, "line_start": at["line_start"], "line_end": at["line_end"], "quote": at["quote"],
+                "source_commit": at["commit"], "source_sha256": at["sha256"], "counter_to": claim_id,
+                "counter_to_revision": rev, "found_by": run, "found_in_event": o["event"], "check": eid}})
+            lk = link("CONTRADICTS", cid_, claim_id, claim_revision=rev, check=eid, falsifier=p["falsifier"])
+            edges += [link("SUPPORTS", sid, cid_, commit=at["commit"], sha256=at["sha256"]), link("PRODUCED", run, cid_), lk]
+            res_links.append(lk["id"])
     res = store.write(nodes, edges, written_by=run)
-    res["claim"], res["evaluations"] = claim_id, ids
+    res["claim"], res["evaluations"], res["contradicts"] = claim_id, ids, res_links
     return res
+
+
+def waiting(store: GraphStore) -> list[dict]:
+    """The seen observations of MODEL-ASSISTED checks: each its own row, waiting for a human reading (no link is written)."""
+    out = []
+    for e in sorted((x for x in store.nodes("Evaluation") if x["attrs"].get("rubric") == FALSIFIER_RUBRIC), key=lambda n: n["id"]):
+        a = e["attrs"]
+        if a["check_type"] != "model-assisted":
+            continue
+        for o in a["observations"]:
+            if o["seen"]:
+                claim = next((x["dst"] for x in store.edges("EVALUATES") if x["src"] == e["id"]), None)
+                out.append({"check": e["id"], "claim": claim, "claim_revision": a["claim_revision"],
+                            "falsifier": a["falsifier"], "observation": o})
+    return out
 
 
 def unchecked(store: GraphStore) -> list[str]:
