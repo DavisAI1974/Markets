@@ -56,7 +56,7 @@ def world(tmp_path_factory):
     if platform is None:
         pytest.skip("no paper-trading-platform checkout")
     d = tmp_path_factory.mktemp("ingdec")
-    graph0 = graph_at_commit(root, d)
+    graph0 = graph_at_commit(root, d, GRAPH_COMMIT)
     journal = d / "events.jsonl"
     journal.write_bytes(r.stdout)
     program = "tools/decider/programs/decider_v1.py"
@@ -142,3 +142,70 @@ def test_a_second_line_for_the_same_sequence_is_its_own_revision_and_the_first_i
     hist = store.history(nid)
     assert [h["attrs"]["line"] for h in hist] == [first, second] and [h["attrs"]["line_number"] for h in hist] == [1, 2]
     assert store.node(nid)["rev"] == 2 and res["decisions"] == 2
+
+
+# ---- [3]: the tie to the claim: the program that answered and the reason tag, and nothing else -----------------------
+PROGRAM = "tools/decider/programs/decider_v1.py"
+
+
+def _registered_on_program(store):
+    from tools.kgraph import defend
+    return [c for c in store.nodes("Claim") if c["attrs"].get("registration") == defend.REGISTRATION
+            and c["attrs"].get("artifact_path") == PROGRAM]
+
+
+def test_a_decision_is_tied_to_each_registered_claim_of_its_program_whose_text_names_its_reason_tag(world, store):
+    from tools.kgraph import ingest_decisions as ing
+    claims = _registered_on_program(store)
+    assert len(claims) == 10                                              # the ten claims of decider_v1 at GRAPH_COMMIT
+    ing.load(store, R0, world["decisions"])
+    skip = store.node(f"decision:{R0}:1671")
+    want = sorted(c["id"] for c in claims if "[same-run]" in c["attrs"]["text"])
+    assert len(want) >= 2                                                 # the real claim of the tag and the real inference naming it
+    ties = sorted(e["dst"] for e in store.edges("DERIVED_FROM") if e["src"] == skip["id"])
+    assert ties == want and skip["attrs"]["bears_on"] == want
+    assert skip["attrs"]["looked_for"] == {"program": "decider_v1.py", "tag": "[same-run]"}
+    e = [e for e in store.edges("DERIVED_FROM") if e["src"] == skip["id"]][0]
+    assert e["attrs"]["tag"] == "[same-run]" and e["attrs"]["program"] == "decider_v1.py"
+
+
+def test_a_decision_that_matches_no_registered_claim_is_loaded_and_says_so_with_what_was_looked_for(world, store):
+    from tools.kgraph import ingest_decisions as ing
+    ing.load(store, R0, world["decisions"])
+    take = store.node(f"decision:{R0}:{world['rows'][0]['sequence']}")
+    assert take["attrs"]["bears_on"] == "none registered"
+    assert take["attrs"]["looked_for"] == {"program": "decider_v1.py", "tag": "no ground in the packet to skip"}
+    assert not [e for e in store.edges("DERIVED_FROM") if e["src"] == take["id"]]
+    assert len(store.nodes("Decision")) == len(world["rows"])              # not one dropped
+
+
+def test_no_tie_is_guessed_a_line_of_another_program_or_with_no_tag_bears_on_none(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing
+    skip = world["rows"][-1]
+    # change: the real skip line of sequence 1671 is written twice more, once with `by` naming another program
+    # ("program:decider_v9.py@..."), once with `why` stripped of its tag; nothing else of either line is changed.
+    other = {**skip, "sequence": 7001, "by": "program:decider_v9.py@" + skip["by"].split("@")[1]}
+    bare = {**skip, "sequence": 7002, "why": "same-run: this rule already opened a trade on this run"}
+    f = tmp_path / "decisions.jsonl"
+    f.write_text("".join(json.dumps(x, sort_keys=True) + "\n" for x in (other, bare)), encoding="utf8")
+    ing.load(store, R0, f)
+    for seq in (7001, 7002):
+        n = store.node(f"decision:{R0}:{seq}")
+        assert n["attrs"]["bears_on"] == "none registered" and not [e for e in store.edges("DERIVED_FROM") if e["src"] == n["id"]]
+    assert store.node(f"decision:{R0}:7001")["attrs"]["looked_for"]["program"] == "decider_v9.py"
+
+
+def test_a_take_bears_on_the_programs_no_ground_claim_when_one_is_registered(world, store, tmp_path):
+    from tools.kgraph import ingest_decisions as ing
+    real = [c for c in _registered_on_program(store) if "[same-run]" in c["attrs"]["text"]][0]
+    # change: the real claim node of the [same-run] condition is written again under a new id with its `text` replaced by
+    # a sentence that holds the program's own no-ground words ("no ground in the packet to skip"); nothing else is changed.
+    # The ten real claims hold no claim about the no-ground take.
+    attrs = {**real["attrs"], "text": "decider_v1 takes, with no ground in the packet to skip, every opening signal no condition skips."}
+    from tools.kgraph.sources import link
+    store.write([{"id": "claim:reg-noground-case", "type": "Claim", "attrs": attrs}],
+                [link("SUPPORTS", real["attrs"]["source"], "claim:reg-noground-case")], written_by="run:0307")
+    ing.load(store, R0, world["decisions"])
+    take = store.node(f"decision:{R0}:{world['rows'][0]['sequence']}")
+    assert take["attrs"]["bears_on"] == ["claim:reg-noground-case"]
+    assert [e["dst"] for e in store.edges("DERIVED_FROM") if e["src"] == take["id"]] == ["claim:reg-noground-case"]
