@@ -341,6 +341,23 @@ def test_session_text_is_within_its_budget_with_the_block_counted(world):
         assert len(r["text"]) <= budget * context.CHARS_PER_TOKEN, budget
 
 
+def test_the_block_is_counted_in_the_room_the_claims_are_chosen_from(world, monkeypatch):
+    """The line that counts the block in `fixed` (context.py) decides which claims are chosen, where the claims
+    are chosen before the real text is cut and filled. Held here: with the block counted, the claims chosen at a
+    budget are those chosen with NO block at a budget smaller by exactly the block's characters (one character a
+    token, so the block's size is exact). Without the line, the first choice ignores the block and the two differ."""
+    block = ingest_artifacts.current_versions_lines(world["store"], 2500)
+    size = sum(len(l) + 1 for l in block)
+    monkeypatch.setattr(context, "CHARS_PER_TOKEN", 1)
+    for budget in (11000, 17000):                       # near the budgets (2,500 and 4,000 tokens) where the reviewer saw a difference
+        monkeypatch.setattr(context, "current_versions_lines", lambda store, b: list(block))
+        with_block = context.build(world["store"], None, budget, dirs=world["dirs"])
+        monkeypatch.setattr(context, "current_versions_lines", lambda store, b: [])
+        without = context.build(world["store"], None, budget - size, dirs=world["dirs"])
+        assert len(str(budget)) == len(str(budget - size))      # the head prints the budget: same width
+        assert with_block["included"] == without["included"], budget
+
+
 def test_at_a_small_budget_the_branch_lines_stay_and_the_file_lines_go(world):
     lines = ingest_artifacts.current_versions_lines(world["store"], 1000)
     assert len([l for l in lines if ": branch " in l and l.startswith("- ")]) == 4

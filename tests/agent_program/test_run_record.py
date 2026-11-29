@@ -805,7 +805,9 @@ def test_a_correcting_line_carries_the_fields_it_does_not_restate_and_names_them
     path = scratch / PAPER / "agent-runs.jsonl"
     earlier = _lines_of(path, 119)
     first = earlier[0]
-    assert "data_commits" in first and "data_commits" not in earlier[-1]
+    assert "data_commits" in first
+    line_261 = json.loads(path.read_text().splitlines()[260])   # the line of markets-data 090116cc; a later line puts it back
+    assert line_261["run"] == 119 and "data_commits" not in line_261
     assert main(_append_args(scratch, paper / "transcripts/run-0119.jsonl.gz", 119, "--corrects", "x")) == 0
     new = _newest(path, 119)
     assert new["data_commits"] == first["data_commits"]
@@ -815,3 +817,49 @@ def test_a_correcting_line_carries_the_fields_it_does_not_restate_and_names_them
     assert {k for l in earlier for k in l} <= set(new)
     for k in carried:
         assert new[k] == next(l[k] for l in reversed(earlier) if k in l)
+
+
+# ---- keep takes a run that went on (a builder stays on its ticket and hands back more than once) -------
+LIVE_244 = Path("/root/.claude/projects/-home-user/817e7d07-c01c-591f-88d1-fe3dfacc7632/subagents/agent-a482eda5e7a484c41.jsonl")
+
+
+def _kept_244(scratch, paper):
+    """A scratch copy of run 244's kept transcript, from the real record's folder (it was kept from a shorter file)."""
+    (scratch / PAPER / "transcripts").mkdir(parents=True, exist_ok=True)
+    for ext in (".jsonl.gz", ".json"):
+        shutil.copy(paper / f"transcripts/run-0244{ext}", scratch / PAPER / f"transcripts/run-0244{ext}")
+
+
+def test_keep_takes_a_run_that_went_on_and_retains_the_earlier_part(scratch, paper, capsys):
+    if not LIVE_244.exists():
+        pytest.skip(f"live transcript {LIVE_244} is not on this machine")
+    _kept_244(scratch, paper)
+    d = scratch / PAPER / "transcripts"
+    earlier = gzip.decompress((d / "run-0244.jsonl.gz").read_bytes())
+    whole = LIVE_244.read_bytes()
+    if not (len(whole) > len(earlier) and whole.startswith(earlier)):
+        pytest.skip("the live transcript of run 244 is no longer a continuation of the kept one")
+    assert _keep(scratch, 244, LIVE_244) == 0
+    assert gzip.decompress((d / "run-0244.jsonl.gz").read_bytes()) == whole
+    part = d / "run-0244.part1.jsonl.gz"
+    assert gzip.decompress(part.read_bytes()) == earlier
+    side = json.loads((d / "run-0244.json").read_text())
+    assert side["bytes"] == len(whole) and side["sha256"] == hashlib.sha256(whole).hexdigest()
+    assert side["earlier_parts"] == [{"file": "run-0244.part1.jsonl.gz", "bytes": len(earlier), "lines": len(earlier.splitlines()),
+                                      "sha256": hashlib.sha256(earlier).hexdigest(), "is_a_byte_prefix_of_the_whole": True}]
+    capsys.readouterr()
+    assert _keep(scratch, 244, LIVE_244) == 0 and "nothing new" in capsys.readouterr().out   # the whole is now kept
+
+
+def test_keep_still_refuses_a_transcript_that_is_not_a_continuation_of_the_kept_one(scratch, paper, tmp_path):
+    if not LIVE_244.exists():
+        pytest.skip(f"live transcript {LIVE_244} is not on this machine")
+    _kept_244(scratch, paper)
+    d = scratch / PAPER / "transcripts"
+    before = (d / "run-0244.jsonl.gz").read_bytes(), (d / "run-0244.json").read_text()
+    kept = gzip.decompress(before[0])
+    shorter = tmp_path / "shorter.jsonl"          # a real prefix of the kept file: the kept one is NOT a prefix of it
+    shorter.write_bytes(b"".join(kept.splitlines(keepends=True)[:-3]))
+    assert _keep(scratch, 244, shorter, aid="a482eda5e7a484c41") == 2
+    assert (d / "run-0244.jsonl.gz").read_bytes() == before[0] and (d / "run-0244.json").read_text() == before[1]
+    assert not list(d.glob("run-0244.part*"))

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import datetime as dt
 import json
 import sys
 from pathlib import Path
@@ -76,14 +77,27 @@ def read_series(path, what):
     return lines, times
 
 
-def _decisions(path):
+def _decisions_all(path):
+    """sequence -> every decision line of the file for that sequence, in file order."""
     out = {}
     if path:
         for text in Path(path).read_text(encoding="utf-8").splitlines():
             if text.strip():
                 row = json.loads(text)
-                out.setdefault(row["sequence"], row)   # one line a question; the first is kept, none dropped from the file
+                out.setdefault(row["sequence"], []).append(row)
     return out
+
+
+def _decisions(path):
+    """sequence -> the first decision line. The lines after the first are not lost here: build_lines puts each on the
+    signal's line under `decision_rows_left_out`."""
+    return {k: v[0] for k, v in _decisions_all(path).items()}
+
+
+def trade_day_end_ns(ns):
+    """17:00 Eastern on the trade day the instant belongs to (the trade day: 18:00 ET the evening before to 17:00 ET)."""
+    d = dt.date.fromisoformat(sp.trade_day_of(ns))
+    return int(dt.datetime(d.year, d.month, d.day, 17, tzinfo=sp.ET).timestamp()) * sp.NS
 
 
 def trade_entries(rows, base_id):
@@ -142,28 +156,33 @@ def _quote_at(quotes, times, t):
 
 def market_after(quotes, times, t0, close_t, fill_t):
     start = bisect.bisect_left(times, t0)
+    end_t = trade_day_end_ns(t0)                       # the signal's own trade day ends at 17:00 ET; the halt and later are not scanned
+    stop = bisect.bisect_right(times, end_t)
     best = {}
     for name, side, want in (("highest_bid", "bid", 1), ("lowest_bid", "bid", -1),
                              ("highest_ask", "ask", 1), ("lowest_ask", "ask", -1)):
         hit = None
-        for i in range(start, len(quotes)):
+        for i in range(start, stop):
             v = quotes[i].get(side)
             if isinstance(v, (int, float)) and (hit is None or (v - hit["price"]) * want > 0):
                 hit = {"price": v, "first_reached_ns": times[i], "index": i}
         best[name] = hit
-    last = len(quotes) - 1
-    return dict(first_quote_index_at_or_after_signal=start if start < len(quotes) else None, **best,
+    last = stop - 1                                    # the last line of the series inside the signal's trade day
+    return dict(first_quote_index_at_or_after_signal=start if start < stop else None, **best,
+                scan_to_ns=end_t, quote_lines_after_the_trade_day_not_scanned=len(quotes) - stop,
                 at_rule_close_signal=_quote_at(quotes, times, close_t),
                 at_own_last_closing_fill=_quote_at(quotes, times, fill_t),
                 at_last_line_of_series={"index": last, "time": times[last], "bid": quotes[last].get("bid"),
-                                        "ask": quotes[last].get("ask")} if quotes else None)
+                                        "ask": quotes[last].get("ask")} if last >= 0 else None)
 
 
 def build_lines(rows, decisions=None, quotes=None, prints=None):
-    decided = _decisions(decisions) if isinstance(decisions, (str, Path)) else (decisions or {})
-    answers = {}
+    every = _decisions_all(decisions) if isinstance(decisions, (str, Path)) else {k: [v] for k, v in (decisions or {}).items()}
+    decided = {k: v[0] for k, v in every.items()}
+    answers, answers_all = {}, {}
     for r in rows:
         if r["kind"] == "answer" and r.get("asked_at_sequence") is not None:
+            answers_all.setdefault(r["asked_at_sequence"], []).append(r)
             answers.setdefault(r["asked_at_sequence"], r)
     out = []
     for s in rows:
@@ -188,6 +207,8 @@ def build_lines(rows, decisions=None, quotes=None, prints=None):
         line = {"known_only_afterwards": True, "sequence": seq, "rule": s["rule"], "side": s.get("side"), "trade_id": tid,
                 "tape_received_ns": s["received"], "bid": s.get("bid"), "ask": s.get("ask"), "decision": decision,
                 "journal_answer": {k: a.get(k) for k in ("action", "by", "why", "applied")} if a else None,
+                "decision_rows_left_out": every.get(seq, [])[1:],        # the first line of the sequence is used; the others stand here whole
+                "journal_answer_rows_left_out": answers_all.get(seq, [])[1:],
                 "trade_opened": opened,
                 "rule_close_signal": fmt(rule_close) if rule_close else None,
                 "close_signals_as_journaled": [fmt(r) for r in closes],
