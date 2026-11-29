@@ -1,6 +1,6 @@
 # decider_v2: what it skips and what it takes
 
-PROPOSED, NOT YET READ BY THE REVIEWER. It takes every opening signal, except in six cases where it skips and says
+PROPOSED, NOT YET READ BY THE REVIEWER. It takes every opening signal, except in seven cases where it skips and says
 why. If the packet gives no ground, the answer is the one named constant `NO_GROUND_ACTION` (today `take`, which is how
 the platform runs today; whether the answer should be skip is Greg's, on his sheet, and changing it is one line). It
 never raises: a packet it cannot read gets the same plain answer with the reason said. It decides take or skip only; the
@@ -9,15 +9,14 @@ and nothing compares it with decider_v1.
 
 NO CRYPTO NUMBER IS A THRESHOLD. The research's figure for a strong divergence and its reversal share were measured on
 crypto markets, and Markets CLAUDE.md line 227 says "The crypto work gives the FORMULAS and nothing else". Conditions 4,
-5 and 6 read a sign or a direction of move, and every number in the program's code is 0 or 1 (a check holds that). No
+5, 6 and 7 read a sign or a direction of move, and every number in the program's code is 0 or 1 (a check holds that). No
 number is invented.
 
 It reads, from the packet at the signal's own tick, the lines `state:exhaustion` (the 20-second line), `state:before`
 (`exhaustion_before`) and `state:book:bid:1`, `state:book:ask:1` (when a level is cut from the text it reads the same
-level from `packet["state"]`). Each answer's `rests_on` names the ids it read. The line `state:dipole` is not read by a
-condition (see "left out").
+level from `packet["state"]`). Each answer's `rests_on` names the ids it read. It also reads `state:dipole` (the 60-second line), for condition 7.
 
-## The six skips
+## The seven skips
 
 Conditions 1 to 3 are decider_v1's three conditions that use no crypto figure, carried as v1 reads them (a program is
 run with no Markets code on its path, so v1 cannot be imported; its grounds are its own page and claims). They are
@@ -31,7 +30,7 @@ not new claims here.
    zero from the trade (a buy with a value below zero, a sell with a value above zero). Rests on CLAUDE.md line 391:
    "DIVERGENCE -- `aligned_flow = imb_level x sign(price_drift)`", line 389-390: "markets are follow-the-leader (a
    trend = a flow) until the leader exhausts -> new leader, usually opposite", and the rules' SIDE lines (the same
-   seven grounds as v1's condition 4, less CL10). It replaces v1's reading of the flow carried on an older dipole event.
+   grounds as v1's condition 4, less CL10). It replaces v1's reading of the flow carried on an older dipole event.
 5. **The leader weakening** (`[leader-weakening]`). For the same rules, skip when the 20-second line is on the trade's
    own side of zero, has moved toward zero since its earlier read (`state:before`, `exhaustion_before`: the line just
    before this tick's trade), and has not crossed zero. Rests on CLAUDE.md lines 392-394: "EXHAUSTION -- the dipole
@@ -42,6 +41,14 @@ not new claims here.
    than the offer's (strictly; equal or a missing level is no ground). Rests on CLAUDE.md line 241: "book imbalance +
    flow + exhaustion = direction + magnitude". This is the weakest-grounded condition: the sentence names no level, no
    netting and no entry rule (inferences 6a and 6b).
+7. **The 60-second dipole line stands against the trade** (`[dipole-against]`). For the same rules, skip a buy when
+   the 60-second line at the tick (`state:dipole`, width 60, value not empty) is below zero and a sell when it is
+   above zero (strictly; zero or empty is no ground). Rests on CL11's text (platform rules, `CL11.json`, BEHIND IT):
+   "runs with the dipole against them took a second step" (the rest of its sentence, "somewhat less often in twelve
+   of sixteen cells", is not carried), and on CX01 and CX02, whose entries need the dipole line on the trade's
+   own side: "Both stay positive, the print and the bid rise" (CX01, buy), "Both stay negative" (CX02, sell).
+   `dipole_before` is not read: no quoted sentence speaks of it for an entry of these rules (CL07 and CL08 speak of
+   it for the exhaustion hump's birth).
 
 ## Inferences (for Greg)
 
@@ -57,7 +64,13 @@ not new claims here.
   "with-trend+exhaust", in numbers that are crypto's and are not carried).
 - 6a: that the imbalance the sentence names is the first level's size of one side against the other.
 - 6b: that its direction is a ground to set aside a with-the-move trade the other way (the sentence says "direction").
-- 7: that when the packet gives no ground the answer is take (the platform today; Greg's to answer).
+- 7a: that the 60-second line at the tick (`state:dipole`) is the "dipole line" the rule texts name (CL10 reads it as
+  `dipole_60s`; CLAUDE.md line 201 says the DIPOLE line is the figure over the last 60 seconds).
+- 7b: that CL11's sentence, about a run at its first step, carries to the entry of the six rules, and CX01/CX02 to rules
+  that are not theirs (their entries are their own rules).
+- 7c: that a sign is enough (the sentence counts cells; no figure is carried), so the skip fires on any value against
+  the trade.
+- 8: that when the packet gives no ground the answer is take (the platform today; Greg's to answer).
 
 ## What it cannot know
 
@@ -67,8 +80,9 @@ the 20-second line is the research's `imb_level`. Natural gas has no measured th
 
 ## What I left out, and why
 
-- **The 60-second dipole line (`state:dipole`).** No quoted sentence says what it adds to the 20-second read at an
-  entry; CL10's own trigger uses it, and CL10 is excluded. It is not read by any condition.
+- **`dipole_before` and CL07/CL08's dipole-at-a-hump read.** Their texts are about an exhaustion hump's birth, not
+  about an entry made by a quote's run.
+- **CL10 itself and CL11 itself.** CL10 enters with the price while the dipole is on the other side by design.
 - **A skip on a strong divergence by a number** (the research's figure) and **its reversal share**: crypto numbers.
 - **`exhaustion_prior_read`** (the platform's `claude_rules.py` reads its sign): no quoted ground for it here.
 - **Deeper levels, or the sum of the book.** The sentence names none; any choice would be an invented cut.
