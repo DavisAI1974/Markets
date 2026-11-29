@@ -341,6 +341,29 @@ def test_a_quoted_line_is_not_searched_for_verdict_words_and_the_reviewers_own_w
     assert "SUPPORTED_WITHIN_SCOPE" in ev["attrs"]["observations"][0]["observed_at"]["quote"]
 
 
+def test_a_check_is_refused_when_a_release_names_a_revision_no_challenge_of_which_is_on_record(w):
+    cid = reg(w)
+    ready(w, cid)                               # revision 1: its own challenge, then the release of the journal to REVIEWER
+    raw = json.loads(_git(w["root"], "show", f"{COMMIT}:{CLAIMS}/condition-1.json").stdout)
+    raw["scope"] += " (reworded after the release)"
+    raw["outcome_visibility"] = {"outcome_seen": True, "what": "the released records were handed to a reviewer"}
+    f = w["tmp"] / "rev2.json"
+    f.write_text(json.dumps(raw))
+    defend.register(fresh(w), f, PROPOSER)      # revision 2 stands; the only challenge on record is of revision 1
+    s = fresh(w)
+    (rel,) = outcome.releases_of(s, cid)
+    # change: the release Task of revision 1 (the real record `ready` wrote) is written again with `claim_revision` 2 and
+    # nothing else changed: the real record holds no release of a revision that has no challenge (`outcome.release`
+    # refuses to write one), and this is the one case that reaches the refusal in `verify._check` for it.
+    s.write([{"id": rel["id"], "type": "Task", "attrs": {**rel["attrs"], "claim_revision": 2}}], [], written_by=REVIEWER)
+    s = fresh(w)
+    assert [r["attrs"]["claim_revision"] for r in outcome.releases_of(s, cid)] == [2]
+    assert {e["attrs"]["claim_revision"] for e in defend.challenges_of(s, cid)} == {1}
+    with pytest.raises(defend.schema.Refused, match="no independent challenge of .* revision 2"):
+        run_check(w, cid, check_file(w, cid))
+    assert not verify.checks_of(fresh(w), cid)
+
+
 # ---- ticket 06 [13]: a seen observation of a deterministic check is a counter Claim and a CONTRADICTS link ----------
 def test_a_seen_observation_of_a_deterministic_check_writes_a_counter_claim_and_a_contradicts_link_both_standing(w):
     cid = reg(w)
