@@ -425,6 +425,8 @@ def _commit() -> str:
         return 'not in a git checkout'
 
 
+ROW_COLUMNS_PER_WALK = 408       # the rows gate is walked ONCE with every column; a smaller count walks it again for the next columns,
+                               # holding less of one stored part at a time (the gate holds a whole part of the columns asked for)
 STEPS_IN_A_PART = 5000         # the table is written in parts of this many step lines; a whole trade day is never held as a table
 
 
@@ -502,13 +504,18 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
     row_after = list(row_kinds['afterwards'])
     # THE ONE WALK of the rows gate: every tick's place and received nanosecond, and the whole stored row of each step line's tick
     wanted = set(step_pos.tolist())
-    at_rec = row_names.index(RECEIVED)
-    pos_l, rec_l, held = [], [], {}
-    for p, vals in tape.rows_for_calculations(rows_folder, trade_day, row_names):
-        pos_l.append(p)
-        rec_l.append(vals[at_rec])
-        if p in wanted:
-            held[p] = vals
+    order = [RECEIVED] + [x for x in row_names if x != RECEIVED]
+    walks = [order[i:i + ROW_COLUMNS_PER_WALK] for i in range(0, len(order), ROW_COLUMNS_PER_WALK)]
+    where = {x: (w, j) for w, cols in enumerate(walks) for j, x in enumerate(cols)}
+    pos_l, rec_l, held = [], [], []
+    for w, cols in enumerate(walks):
+        held.append({})
+        for p, vals in tape.rows_for_calculations(rows_folder, trade_day, cols):
+            if w == 0:
+                pos_l.append(p)
+                rec_l.append(vals[0])
+            if p in wanted:
+                held[w][p] = vals
     tpos, trec = np.array(pos_l, np.int64), np.array(rec_l, np.int64)
     del pos_l, rec_l
     checks.need(len(tpos) and bool(np.all(np.diff(trec) >= 0)), 'the received time goes backwards')
@@ -520,7 +527,7 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
     checks.need(not later.any(), f'LEAKAGE: step_line: step line {int(np.argmax(later))} has a known key later than the row of its '
                 'tick; nothing is written')
     # and for the row's values: the row's own key (the place the gate gave, the received nanosecond the row holds) against the step's
-    row_rec = np.array([held[int(p)][at_rec] for p in step_pos], np.int64)
+    row_rec = np.array([held[0][int(p)][0] for p in step_pos], np.int64)
     later = (row_rec > step_rec) | ((row_rec == step_rec) & (tpos[at] > step_pos))
     checks.need(not later.any(), f'LEAKAGE: rows: the row of step line {int(np.argmax(later))} was received later than the step '
                 'line\'s known key; nothing is written')
@@ -578,9 +585,9 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
                 in_play[f'step_line.{name}'] = _arrow([c[name][k] for k, _, _ in part_chosen], lines['types'][name], False)
             for group, tgt in ((row_play, 'rows'), (row_after, 'after.rows')):
                 for x in group:
-                    j = row_names.index(x)
+                    w, j = where[x]
                     (in_play if tgt == 'rows' else after_cols)[f'{tgt}.{x}'] = _arrow(
-                        [held[int(p)][j] for p in step_pos[sl]], row_types[x], False)
+                        [held[w][int(p)][j] for p in step_pos[sl]], row_types[x], False)
             for name, paths, entry, rows_in in plan:
                 L = Layer(name, paths, wanted_ticks, tpos, trec)
                 for col, vals in L.values(L.in_play):
@@ -640,7 +647,7 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
         what='ROOT research steps: for every stored step line, the row of its tick as it stands, and the steps left only afterwards',
         trade_day=trade_day.isoformat(), code_commit=_commit(), known_at_source_commit=ka.SOURCE_COMMIT,
         step_lines_in_the_stored_table=left['stored'], step_lines_the_plan_says=expected, step_lines_written=n,
-        only_the_first=first, steps_in_a_part=STEPS_IN_A_PART, moves_with_a_closing_line=left['moves_ended'],
+        only_the_first=first, steps_in_a_part=STEPS_IN_A_PART, rows_gate_walks=len(walks), moves_with_a_closing_line=left['moves_ended'],
         step_lines_with_no_closing_line=sum(1 for _, x, _ in left['lines'] if x is None),
         columns_written=len(names), in_play_columns=len(names) - n_after, afterwards_columns=n_after,
         layers_laid=laid, standing_laid=standing_laid, standing_not_laid=standing_not_laid, layers_not_laid=not_laid,
@@ -663,10 +670,13 @@ def main():
     ap.add_argument('--rows', type=Path, required=True)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--first', type=int, help='a check only: the first N step lines; refused above %d without --whole' % CHECK_LIMIT)
+    ap.add_argument('--row-columns-per-walk', type=int, help='walk the rows gate again for each this-many columns (default: once, all 408)')
     ap.add_argument('--whole', action='store_true', help='allow --first above the check limit')
     a = ap.parse_args()
     if a.first is not None and a.first > CHECK_LIMIT and not a.whole:
         raise SystemExit(f'--first {a.first} is above the check limit {CHECK_LIMIT}: it needs --whole')
+    if a.row_columns_per_walk:
+        globals()['ROW_COLUMNS_PER_WALK'] = a.row_columns_per_walk
     receipt = run(parse_trade_day(a.trade_day), a.rows, a.out, a.first)
     print(json.dumps({k: receipt[k] for k in ('trade_day', 'step_lines_in_the_stored_table', 'step_lines_written',
                                               'columns_written', 'leakage', 'seconds')}, indent=1))

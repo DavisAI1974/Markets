@@ -560,3 +560,15 @@ def test_R6_a_stop_in_a_later_part_leaves_nothing_written(folder, tmp_path_facto
     with pytest.raises(checks.CheckFailed, match="LEAKAGE"):
         rs.run(DAY, folder, out, first=60)
     assert not out.exists() or list(out.glob("*")) == []
+
+
+def test_R6_a_smaller_count_of_columns_a_walk_gives_the_same_table_with_more_walks(ran, folder, tmp_path_factory, monkeypatch):
+    import pyarrow.parquet as pq
+    monkeypatch.setattr(rs, "ROW_COLUMNS_PER_WALK", 137)
+    out = Path(tmp_path_factory.getbasetemp()) / "out-walks"
+    receipt = rs.run(DAY, folder, out, first=FIRST)
+    assert receipt["rows_gate_walks"] == 3
+    got, whole = pq.read_table(out / "research-steps-20231002.parquet"), ran["table"]
+    assert got.column_names == whole.column_names
+    for name in whole.column_names:
+        assert got.column(name).to_pylist() == whole.column(name).to_pylist(), name
