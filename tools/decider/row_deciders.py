@@ -344,6 +344,13 @@ class Driver:
         json.dumps(record, default=str)
         record["wall_ns"] = time.perf_counter_ns() - started - ((pace.waited_ns - waited) if pace else 0)
         self._flush(record)
+        if tick.in_stretch:
+            # P6: the page draws these two lines from the journal: one row a tick of the stretch, the STORED values of the
+            # sheet as the known-at table hands them at the tick (nothing smoothed, averaged or put on a time grid).
+            self.session.write("flow line", received=tick.received_ns, position=tick.position,
+                               dipole=stored.get("dipole_60s"), exhaustion=stored.get("exhaustion_20s"),
+                               dipole_width_s=60, exhaustion_width_s=20,
+                               source="calc-research_columns of the trade day's sheet, as the known-at table hands them at the tick")
         self.covered = len(self.rows)
         return result
 
