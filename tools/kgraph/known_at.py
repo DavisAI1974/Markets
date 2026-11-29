@@ -148,10 +148,8 @@ ENTRIES = (
          shown_by='scout run 236, ../scout-20261124/SCOUT_RUN_236_TICKET_38_UNREAD_LAYERS.md, item 6: root/leg_renders.py:145-151, :313-314'),
     dict(layer='leg-renders-index', columns={'names': ('render', 'picture_first_ns', 'picture_last_ns')}, kind='afterwards', time=None, pos=None, strict=False, via_rows=False, note='',
          shown_by="scout run 236, ../scout-20261124/SCOUT_RUN_236_TICKET_38_UNREAD_LAYERS.md, item 6: root/leg_renders.py:165-169: the picture runs to the next leg's last trade or the end of the stored day"),
-    dict(layer='vendor-restatements', columns={'except_names': ('our_book_has_this_order_the_same',)}, kind='end', time='received_time_ns', pos=None, strict=True, via_rows=False, note='',
-         shown_by="scout run 236, ../scout-20261124/SCOUT_RUN_236_TICKET_38_UNREAD_LAYERS.md, item 7: root/store.py:149-154: received_time_ns is the restating record's own receive time"),
-    dict(layer='vendor-restatements', columns={'names': ('our_book_has_this_order_the_same',)}, kind='afterwards', time=None, pos=None, strict=False, via_rows=False, note='',
-         shown_by='scout run 236, ../scout-20261124/SCOUT_RUN_236_TICKET_38_UNREAD_LAYERS.md, item 7'),
+    dict(layer='vendor-restatements', columns='ALL', kind='end', time='received_time_ns', pos=None, strict=True, via_rows=False, note='',
+         shown_by="scout run 236, ../scout-20261124/SCOUT_RUN_236_TICKET_38_UNREAD_LAYERS.md, item 7: root/store.py:149-154: received_time_ns is the restating record's own receive time; reviewer run 286, F2: our_book_has_this_order_the_same is set at root/rows.py:225-228 and root/book.py:198-209 from the book carried to the previous file's last tick, before any tick of the new file, and written at root/store.py:149-154: it joins the strict entry"),
     dict(layer='book-pictures', columns='ALL', kind='tick', time=None, pos='picture_position', strict=False, via_rows=True, note='',
          shown_by="scout run 236, ../scout-20261124/SCOUT_RUN_236_TICKET_38_UNREAD_LAYERS.md, item 8: root/store.py:84-100, :129, :134: a picture is the book at the tick picture_position; took_place_received_time_ns is each order's own placement time, at or before it"),
     dict(layer='research-trace-first-steps', columns='ALL', kind='end', time='first_step_received_ns', pos='first_step_position', strict=True, via_rows=False, note='',
@@ -166,8 +164,10 @@ ENTRIES = (
          shown_by='the sheet, its last section'),
     dict(layer='trade-legs-6pm-to-8pm-stretches', columns='ALL', kind='afterwards', time=None, pos=None, strict=False, via_rows=False, note='',
          shown_by='the sheet, its last section'),
-    dict(layer='trade-legs-6pm-to-8pm-trades', columns='ALL', kind='afterwards', time=None, pos=None, strict=False, via_rows=False, note='',
-         shown_by='the sheet, its last section'),
+    dict(layer='trade-legs-6pm-to-8pm-trades', columns={'except_names': ('stretch_ordinal_from_6pm', 'overlapping_leg_ordinals_from_6pm')}, kind='known', time='available_ns', pos='event_end_position', strict=False, via_rows=False, note='',
+         shown_by='reviewer run 286, F2: root/trade_legs.py:101-103, :173-175: a trade is known at the end of its exchange event, at the receive time and position of the first tick that carries the end-of-event flag (available_ns, event_end_position)'),
+    dict(layer='trade-legs-6pm-to-8pm-trades', columns={'names': ('stretch_ordinal_from_6pm', 'overlapping_leg_ordinals_from_6pm')}, kind='afterwards', time=None, pos=None, strict=False, via_rows=False, note='',
+         shown_by='reviewer run 286, F2: root/trade_legs.py:119-120, :173-175: these two come from the rule functions price_stretches and print_legs run over the whole trade day'),
 )
 
 # The sections of the stored rows' 408 columns as the daily sheet names them (ROOT_short_stretch_20231002_0900.xlsx, sheet

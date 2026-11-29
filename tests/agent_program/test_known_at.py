@@ -115,11 +115,11 @@ SPLIT = {
     'rows': (408, 0, 0),
     'trade-legs-6pm-to-8pm-legs': (0, 25, 0),
     'trade-legs-6pm-to-8pm-stretches': (0, 9, 0),
-    'trade-legs-6pm-to-8pm-trades': (0, 12, 0),
+    'trade-legs-6pm-to-8pm-trades': (10, 2, 0),
     'trade-renders-index': (0, 0, 12),
-    'vendor-restatements': (11, 1, 0),
+    'vendor-restatements': (12, 0, 0),
 }
-TOTALS = (1172, 450, 37)         # the sums of the three columns above: 1,659 layer-columns of the 63 layers (one for each layer a name is in)
+TOTALS = (1183, 439, 37)         # the sums of the three columns above: 1,659 layer-columns of the 63 layers (one for each layer a name is in)
 
 
 def test_every_layer_of_the_branch_has_entries_and_no_other_layer_does(footers):
@@ -145,6 +145,22 @@ def test_the_split_of_each_layer_and_the_three_totals_are_the_figures(footers):
     assert tuple(sum(v[i] for v in got.values()) for i in range(3)) == TOTALS
     # the stored rows: all 408 columns in the packet, by the row's own tick
     assert got["rows"] == (408, 0, 0) and {e["kind"] for e in ka.entries_of("rows")} == {"tick"}
+
+
+def test_the_vendor_restatements_book_column_and_the_trade_legs_trades_are_placed_by_what_the_writers_say(footers):
+    """Reviewer run 286, F2: our_book_has_this_order_the_same is written at the restating record's own receive time (strict, with the
+    other columns of vendor-restatements); a trade of trade-legs-6pm-to-8pm-trades is known at the end of its exchange event
+    (root/trade_legs.py:101-103): by available_ns and event_end_position. Only its two whole-day columns, run over the whole trade
+    day (root/trade_legs.py:119-120), stay afterwards."""
+    v = ka.entries_of("vendor-restatements")
+    assert [(e["kind"], e["time"], e["strict"]) for e in v] == [("end", "received_time_ns", True)]
+    assert "our_book_has_this_order_the_same" in ka.split("vendor-restatements", footers["vendor-restatements"])["end"]
+    t = ka.entries_of("trade-legs-6pm-to-8pm-trades")
+    packet = [e for e in t if e["kind"] in ka.IN_PACKET]
+    assert [(e["kind"], e["time"], e["pos"]) for e in packet] == [("known", "available_ns", "event_end_position")]
+    by = ka.split("trade-legs-6pm-to-8pm-trades", footers["trade-legs-6pm-to-8pm-trades"])
+    assert by["afterwards"] == ["stretch_ordinal_from_6pm", "overlapping_leg_ordinals_from_6pm"]
+    assert {"available_ns", "event_end_position", "position", "receive_ns"} <= set(by["known"])
 
 
 def test_the_program_columns_out_are_the_program_trades_only(footers):
