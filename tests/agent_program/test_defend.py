@@ -119,7 +119,7 @@ def test_a_complete_claim_registers_and_reads_back(world):
     assert ("DERIVED_FROM", c["id"], CLAIM_ID) in edges
     assert ("SUPPORTS", cited["source"], c["id"]) in edges           # the SUPPORTS path of a cited line
     assert ("SUPPORTS", a["source"], c["id"]) in edges
-    text = defend.show(s, c["id"])
+    text = defend.show(s, c["id"], PROPOSER)
     for k in (MECH, ALT, FALS, "OUTCOME-TEXT", "EXACT-CLAIM-TEXT", c["written_at"]):
         assert k in text
 
@@ -218,7 +218,7 @@ def test_same_file_twice_writes_nothing_and_only_the_proposer_revises(world):
         _reg(world, "twice", run=REVIEWER, scope="SCOPE-TEXT changed by another run", name="b.json")
     nxt = _reg(world, "twice", scope="SCOPE-TEXT changed", name="c.json")
     assert nxt["revised"] == 1 and s.node(cid)["rev"] == 2 and len(s.history(cid)) == 2
-    shown = defend.show(s, cid)
+    shown = defend.show(s, cid, PROPOSER)
     assert shown.count("revision 1, written") == 1 and shown.count("revision 2, written") == 1
 
 
@@ -287,8 +287,8 @@ def test_who_said_a_cited_line_is_the_proposers_word_and_code_says_so(world):
     # ticket 04: the brief no longer carries what the proposer saw (only that an outcome was seen); `show` keeps the sentence
     assert line not in defend.brief(s, cid) and "SEEN-TEXT" not in defend.brief(s, cid)
     assert "an outcome had been seen before registration; the reviewer is not given what was seen" in defend.brief(s, cid)
-    assert line in defend.show(s, cid)
-    for text in (defend.brief(s, cid), defend.show(s, cid)):
+    assert line in defend.show(s, cid, PROPOSER)
+    for text in (defend.brief(s, cid), defend.show(s, cid, PROPOSER)):
         assert "Greg's words" not in text
         for k in ("CLAUDE.md", g["commit"], g["sha256"], "said by Greg as the proposer states; code does not check who said it"):
             assert k in text, k
@@ -310,7 +310,7 @@ def test_a_complete_challenge_is_an_evaluation_tied_to_the_claim(world):
     assert a["saw_proposer_reasoning"] is False and a["challenge_file"] == _chal() and a["reviewer"] == REVIEWER
     assert any(e["type"] == "EVALUATES" and e["src"] == ev["id"] and e["dst"] == cid for e in s.edges())
     assert not any(cid in l for l in defend.undefended(s))
-    assert ev["id"] in defend.show(s, cid) and "whether the next session used it" in defend.show(s, cid)
+    assert ev["id"] in defend.show(s, cid, PROPOSER) and "whether the next session used it" in defend.show(s, cid, PROPOSER)
     assert _challenge(world, cid)["new"] == 0                            # the same challenge twice writes nothing
     _reg(world, "challenged", scope="SCOPE-TEXT changed again", name="h.json")
     assert any(cid in l for l in defend.undefended(s))
@@ -436,7 +436,7 @@ def test_a_revision_that_changes_the_falsifiers_says_so_everywhere(world):
     c = s.node(cid)
     assert r["revised"] == 1 and c["rev"] == 2 and c["attrs"]["falsifiers_changed_from_revision"] == 1
     words = "the falsifiers were changed in this revision from those of revision 1"
-    assert words in defend.brief(s, cid) and words in defend.show(s, cid)
+    assert words in defend.brief(s, cid) and words in defend.show(s, cid, PROPOSER)
     assert "FALS2-TEXT" not in defend.brief(s, cid)                       # the text itself stays out of the brief
     assert any(cid in l and words in l for l in defend.undefended(s))
     again = _reg(world, "fchange", falsifiers=new_f, name="fc2.json")      # the same revised file, again: nothing new
@@ -449,12 +449,12 @@ def test_a_revision_that_changes_the_falsifiers_says_so_everywhere(world):
     # falsifiers differed from the revision before, and is said in plain words in the brief, show and undefended.
     assert s.node(cid)["attrs"]["falsifiers_changed_at_revisions"] == [2]
     kept = "the falsifiers differed from the revision before at revision 2"
-    assert kept in defend.brief(s, cid) and kept in defend.show(s, cid)
+    assert kept in defend.brief(s, cid) and kept in defend.show(s, cid, PROPOSER)
     assert any(cid in l and kept in l for l in defend.undefended(s))
     other_f = [{"observation": "FALS3-TEXT yet another observation", "record": "the decider's stored decisions"}]
     _reg(world, "fchange", falsifiers=other_f, scope="SCOPE-TEXT changed after", name="fc4.json")
     assert s.node(cid)["attrs"]["falsifiers_changed_at_revisions"] == [2, 4] and s.node(cid)["rev"] == 4
-    assert "at revisions 2, 4" in defend.show(s, cid)
+    assert "at revisions 2, 4" in defend.show(s, cid, PROPOSER)
     _reg(world, "fchange", falsifiers=other_f, scope="SCOPE-TEXT changed after the fourth", name="fc5.json")
     assert s.node(cid)["attrs"]["falsifiers_changed_at_revisions"] == [2, 4]       # carried to every later revision
 
@@ -584,7 +584,7 @@ def test_an_inference_that_names_nothing_it_rests_on_is_refused(world):
 def test_a_claim_carries_no_dead_unlinked_grounds_field(world):
     cid = _reg(world, "t1")["claim"]
     assert "unlinked_grounds" not in world["store"].node(cid)["attrs"]
-    assert "NO LINK" not in defend.show(world["store"], cid)
+    assert "NO LINK" not in defend.show(world["store"], cid, PROPOSER)
 
 
 def test_the_said_by_flag_needs_every_word_as_a_whole_word(world):
@@ -656,13 +656,13 @@ def test_the_graphs_source_hash_is_said_when_it_differs_from_the_bytes_read(worl
     assert a["source_commit"] == g["commit"] and a["source_sha256"] == g["sha256"]
     node_sha = s.node(sid)["attrs"]["sha256"]
     assert g["source_node_sha256"] == node_sha and node_sha != g["sha256"]
-    for text in (defend.brief(s, cid), defend.show(s, cid)):
+    for text in (defend.brief(s, cid), defend.show(s, cid, PROPOSER)):
         said = [l for l in text.splitlines() if node_sha in l and "differ" in l]
         assert said and all(g["sha256"] in l and sid in l for l in said)
     rule = _reg(world, "source-hash-rule", name="shr.json")["claim"]            # a Source made by this write holds the same bytes
     rg = [g for g in s.node(rule)["attrs"]["rests_on"] if g["kind"] == "rule"][0]
     if s.node(rg["source"])["attrs"]["sha256"] == rg["sha256"]:
-        assert not any(rg["source"] in l and "differ" in l for l in defend.show(s, rule).splitlines())
+        assert not any(rg["source"] in l and "differ" in l for l in defend.show(s, rule, PROPOSER).splitlines())
 
 
 def _artifacts(s, cid):
@@ -688,7 +688,7 @@ def test_a_first_registration_leaves_one_artifact_for_its_claim_file_and_no_revi
     live = {(e["type"], e["src"], e["dst"]) for e in s.edges()}
     assert ("PRODUCED", PROPOSER, a["id"]) in live and ("MENTIONS", a["id"], cid) in live
     assert _edges_of(s, "REVISES", {a["id"]}) == []
-    assert defend.show(s, cid).count(a["id"]) >= 1 and a["attrs"]["sha256"] in defend.show(s, cid)
+    assert defend.show(s, cid, PROPOSER).count(a["id"]) >= 1 and a["attrs"]["sha256"] in defend.show(s, cid, PROPOSER)
 
 
 def test_the_repository_of_a_claim_file_is_the_checkout_it_sits_under(world):
@@ -715,7 +715,7 @@ def test_a_revision_is_a_revises_link_between_claim_files_and_the_chain_reads_3_
     rev = {e["src"]: e["dst"] for e in _edges_of(s, "REVISES", {a["id"] for a in arts})}
     assert rev == {arts[2]["id"]: arts[1]["id"], arts[1]["id"]: arts[0]["id"]}
     assert len([n for n in s.nodes("Claim") if n["attrs"].get("claim_key") == "chain"]) == 1
-    shown = defend.show(s, cid)
+    shown = defend.show(s, cid, PROPOSER)
     assert f"{arts[2]['id']}" in shown and f"revises {arts[1]['id']}" in shown and f"revises {arts[0]['id']}" in shown
     assert "revises nothing" in shown and all(a["attrs"]["sha256"] in shown for a in arts)
     assert all(a["attrs"]["authoring_run"] in shown for a in arts)
@@ -768,9 +768,9 @@ def test_a_cited_line_without_a_commit_says_it_was_read_at_the_files_last_commit
     cid = _reg(world, "cited-said")["claim"]
     g = [x for x in world["store"].node(cid)["attrs"]["rests_on"] if x["kind"] == "cited"][0]
     note = f"read at the file's last commit when registered: {g['commit'][:7]}"
-    assert note in defend.show(world["store"], cid) and note in defend.brief(world["store"], cid)
+    assert note in defend.show(world["store"], cid, PROPOSER) and note in defend.brief(world["store"], cid)
     cid2 = _reg(world, "cited-said2", rests_on=_cited_at_commit(world, commit=MARKETS_COMMIT), name="cs2.json")["claim"]
-    assert "read at the file's last commit when registered" not in defend.show(world["store"], cid2)
+    assert "read at the file's last commit when registered" not in defend.show(world["store"], cid2, PROPOSER)
 
 
 def test_a_proposer_never_writes_over_another_runs_newest_line_of_a_link(world):
@@ -844,11 +844,11 @@ def test_show_says_when_the_earlier_claim_file_was_never_kept_by_the_older_code(
     cid = old.register(s, _w(world, _claim(world, "oldcode"), "old1.json"), PROPOSER)["claim"]
     assert _artifacts(s, cid) == []                                   # the older code kept no claim file
     _reg(world, "oldcode", scope="SCOPE-TEXT revised by the present code", name="old2.json")
-    shown = defend.show(s, cid)
+    shown = defend.show(s, cid, PROPOSER)
     assert "the claim file of revision 1 is not on record (it was registered before claim files were kept)" in shown
     assert "revises nothing (the first claim file)" not in shown
     _reg(world, "oldcode", scope="SCOPE-TEXT revised again", name="old3.json")
-    assert "revises artifact:claim-file" in defend.show(s, cid)
+    assert "revises artifact:claim-file" in defend.show(s, cid, PROPOSER)
 
 
 @pytest.mark.parametrize("text", ["see SUPPORTED-WITHIN-SCOPE here", "a SUPPORTED   WITHIN SCOPE reading", "it is NEEDS_MORE_EVIDENCE"])
