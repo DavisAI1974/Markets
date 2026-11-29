@@ -61,6 +61,50 @@ def test_same_run_number_without_corrects_or_across_sessions_is_still_refused(ro
         iar.agent_runs(store)
 
 
+FIRST_179 = "ec7af4b86fd31dde3a95ed7b7dc21404724cd415"   # markets-data: run 179's line as it was first written (model "")
+SECOND_179 = "b0c1f81cfd728bca1ea9b0f733bf041bc96dee04"  # markets-data: the line after the change in place
+
+
+def _run_179_line_at(root, commit, which=0):
+    raw = subprocess.run(["git", "-C", str(root), "show", f"{commit}:{iar.RUNS_FILE}"], capture_output=True, text=True)
+    if raw.returncode:
+        pytest.skip(f"markets-data has no commit {commit[:8]}")
+    return [l for l in raw.stdout.splitlines() if l.strip() and json.loads(l)["run"] == 179][which]
+
+
+def _scratch_checkout(root, tmp_path, name, lines):
+    src = tmp_path / name
+    f = src / iar.RUNS_FILE
+    f.parent.mkdir(parents=True)
+    shutil.copy(root / "MANIFEST.json", src / "MANIFEST.json")
+    f.write_text("\n".join(lines) + "\n")
+    for a in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"]):
+        subprocess.run(["git", "-C", str(src), *a], check=True, capture_output=True)
+    return src
+
+
+def test_run_179_first_line_as_written_then_the_correcting_line_loads_from_the_correcting_line(root, tmp_path):
+    first = _run_179_line_at(root, FIRST_179)
+    assert json.loads(first)["model"] == ""
+    # the recorder's correcting line of the same session, naming the plan's model (markets-data b0c1f81c, as written)
+    corrector = _run_179_line_at(root, SECOND_179, which=-1)
+    assert json.loads(corrector)["model"] == "claude-sonnet-5-5" and "corrects" in json.loads(corrector)
+    src = _scratch_checkout(root, tmp_path, "both", [first, corrector])
+    store = GraphStore(src, graph_dir=tmp_path / "g")
+    iar.agent_runs(store)
+    hist = GraphStore(src, graph_dir=tmp_path / "g").history("run:0179")
+    assert hist[-1]["attrs"]["model"] == "claude-sonnet-5-5" and "corrects" in hist[-1]["attrs"]
+    assert hist[-1]["attrs"]["earlier_lines_not_loaded"] == [{"line": 1, "missing": ["model"]}]   # named, not dropped
+    assert GraphStore(src, graph_dir=tmp_path / "g").node("run:0179")["attrs"]["model"] == "claude-sonnet-5-5"
+
+
+def test_a_first_line_with_an_empty_model_and_no_correcting_line_is_refused_naming_its_run(root, tmp_path):
+    first = _run_179_line_at(root, FIRST_179)
+    src = _scratch_checkout(root, tmp_path, "alone", [first])
+    with pytest.raises(ValueError, match="run:0179"):
+        iar.agent_runs(GraphStore(src, graph_dir=tmp_path / "g"))
+
+
 # ---- the proposer and the ready check, on the real plan of the platform -------------------------------
 import yaml
 

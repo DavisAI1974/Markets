@@ -27,6 +27,9 @@ protected:                        # the engine, the order path, the feed, the ch
   - ".gitignore"
   - "AGENTS.md"
   - "README.md"
+  - "docs/**"                     # platform documents: never touched
+  - "previews/**"                 # saved HTML previews: never touched
+  - "*.md"                        # top-level documents, notes, plans
 metric:
   name: checks_passed
   direction: null                 # Greg has not chosen the figure this loop goes by, and nothing from the

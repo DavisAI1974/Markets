@@ -36,36 +36,53 @@ def agent_runs(store: GraphStore) -> dict:
     root = store.data_root
     src = source_node("markets-data", root, RUNS_FILE)
     nodes, edges, seen = [src], [], {}
+    required = ("role", "model", "task", "outcome")
     with (root / RUNS_FILE).open(encoding="utf-8") as f:
-        for line_no, raw in enumerate(f, 1):
-            if not raw.strip():
-                continue
-            d = json.loads(raw)
-            attrs = {
-                "run": d["run"], "role": d["role"], "model": d["model"], "task": d["task"],
-                "outcome": d["outcome"], "stage": d.get("stage"), "session": d.get("session"),
-                "tokens_reported": d.get("tokens_reported"), "tokens_note": d.get("tokens_note"),
-                "input_tokens": d.get("input_tokens"), "output_tokens": d.get("output_tokens"),
-                "tool_calls": d.get("tool_calls"), "wall_clock_ms": d.get("wall_clock_ms"),
-                "budget_tokens": d.get("budget_tokens"),
-                "source": src["id"], "line_start": line_no, "line_end": line_no,
-            }
-            # anything else the line carries is kept as it is
-            for k, v in d.items():
-                attrs.setdefault(k, v)
-            nid = run_id(d["run"])
-            if nid in seen:
-                first_line, first_session = seen[nid]
-                # a line that says what it corrects, from the same session, is the run's NEXT REVISION:
-                # the earlier line stays on record (a changed line is its next revision). Anything else
-                # means one id would stand for two runs.
-                same_session = d.get("session") is not None and d.get("session") == first_session
-                if not ("corrects" in d and same_session):
-                    raise ValueError(f"{RUNS_FILE}: lines {first_line} and {line_no} both say run {d['run']}; "
-                                     "renumber the later one before it is loaded")
-            seen[nid] = (line_no, d.get("session"))
-            nodes.append({"id": nid, "type": "AgentRun", "attrs": attrs})
-            edges.append(link("DERIVED_FROM", nid, src["id"], line=line_no))
+        rows = [(line_no, json.loads(raw)) for line_no, raw in enumerate(f, 1) if raw.strip()]
+    # a run's NEWEST line is the one the graph takes. An earlier line that a later correcting line of the same run
+    # follows, and that lacks a field the graph requires (the case: run 179's line as first written, model ""), is
+    # not loaded as a node; the newest line names it (earlier_lines_not_loaded), and the line stays in the file.
+    newest = {}
+    for line_no, d in rows:
+        newest[d["run"]] = line_no
+    not_loaded = {}
+    for line_no, d in rows:
+        missing = [k for k in required if d.get(k) in (None, "")]
+        if missing and line_no != newest[d["run"]]:
+            nxt = next(x for n, x in rows if n > line_no and x["run"] == d["run"])
+            if "corrects" in nxt and nxt.get("session") is not None and nxt.get("session") == d.get("session"):
+                not_loaded.setdefault(d["run"], []).append({"line": line_no, "missing": missing})
+    skipped = {x["line"] for v in not_loaded.values() for x in v}
+    for line_no, d in rows:
+        if line_no in skipped:
+            continue
+        attrs = {
+            "run": d["run"], "role": d["role"], "model": d["model"], "task": d["task"],
+            "outcome": d["outcome"], "stage": d.get("stage"), "session": d.get("session"),
+            "tokens_reported": d.get("tokens_reported"), "tokens_note": d.get("tokens_note"),
+            "input_tokens": d.get("input_tokens"), "output_tokens": d.get("output_tokens"),
+            "tool_calls": d.get("tool_calls"), "wall_clock_ms": d.get("wall_clock_ms"),
+            "budget_tokens": d.get("budget_tokens"),
+            "source": src["id"], "line_start": line_no, "line_end": line_no,
+        }
+        # anything else the line carries is kept as it is
+        for k, v in d.items():
+            attrs.setdefault(k, v)
+        if d["run"] in not_loaded and line_no == newest[d["run"]]:
+            attrs["earlier_lines_not_loaded"] = not_loaded[d["run"]]
+        nid = run_id(d["run"])
+        if nid in seen:
+            first_line, first_session = seen[nid]
+            # a line that says what it corrects, from the same session, is the run's NEXT REVISION:
+            # the earlier line stays on record (a changed line is its next revision). Anything else
+            # means one id would stand for two runs.
+            same_session = d.get("session") is not None and d.get("session") == first_session
+            if not ("corrects" in d and same_session):
+                raise ValueError(f"{RUNS_FILE}: lines {first_line} and {line_no} both say run {d['run']}; "
+                                 "renumber the later one before it is loaded")
+        seen[nid] = (line_no, d.get("session"))
+        nodes.append({"id": nid, "type": "AgentRun", "attrs": attrs})
+        edges.append(link("DERIVED_FROM", nid, src["id"], line=line_no))
     return store.write(nodes, edges, written_by=code_stamp("tools.kgraph.ingest_agent_runs"))
 
 

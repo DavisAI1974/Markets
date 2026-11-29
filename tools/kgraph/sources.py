@@ -93,6 +93,30 @@ def source_node(repo: str, repo_dir, rel_path: str, *, extra: dict | None = None
     return {"id": source_id(repo, rel_path), "type": "Source", "attrs": attrs}
 
 
+def source_node_at(repo: str, repo_dir, rel_path: str, commit: str, *, extra: dict | None = None) -> dict:
+    """The Source node of one file AS IT STOOD AT a named commit: bytes, sha256 and line count from
+    `git show <commit>:<path>`, the node carrying that commit, wherever the checkout's head sits.
+    Refuses, in a sentence naming the repository, the path and the commit, when the clone lacks either."""
+    where = f"{repo} (clone {repo_dir})"
+    r = subprocess.run(["git", "-C", str(repo_dir), "rev-parse", "--verify", "-q", commit + "^{commit}"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"commit {commit} is not in the clone of {where}: {rel_path} cannot be read at it")
+    full = r.stdout.strip()
+    s = subprocess.run(["git", "-C", str(repo_dir), "show", f"{full}:{rel_path}"], capture_output=True)
+    if s.returncode != 0:
+        raise RuntimeError(f"{rel_path} is not in {where} at commit {full}: "
+                           f"{s.stderr.decode(errors='replace').strip()}")
+    raw = s.stdout
+    kind = kind_of(rel_path)
+    attrs = {"kind": kind, "repo": REPOS.get(repo, repo), "path": rel_path, "commit": full,
+             "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+    if kind == "file" and not rel_path.endswith((".xlsx", ".parquet", ".gz", ".zst", ".npz", ".sqlite")):
+        attrs["lines"] = raw.count(b"\n")
+    attrs.update(extra or {})
+    return {"id": source_id(repo, rel_path), "type": "Source", "attrs": attrs}
+
+
 def source_id(repo: str, rel_path: str, branch: str | None = None) -> str:
     """`src:<repo>:<path>`, or `src:<repo>@<branch>:<path>` for a file that lives on another branch."""
     return f"src:{repo}@{branch}:{rel_path}" if branch else f"src:{repo}:{rel_path}"
