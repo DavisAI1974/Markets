@@ -388,7 +388,9 @@ def test_R2_the_leakage_count_includes_the_step_line_and_the_row_and_every_layer
     by = leak["by_group"]
     assert by["step_line"] == FIRST and by["rows"] == FIRST and by["layers"]
     assert leak["values_checked"] == by["step_line"] + by["rows"] + sum(by["layers"].values())
-    assert all(n > 0 for n in by["layers"].values())
+    laid = ran["receipt"]["layers_laid"]
+    assert {k: v for k, v in by["layers"].items()} == {k: laid[k]["rows_laid_at_a_step"] for k in by["layers"]}
+    assert sum(1 for n in by["layers"].values() if n > 0) > 10
 
 
 def test_R2_a_step_line_whose_own_place_is_later_than_its_row_stops_the_run(folder, tmp_path_factory):

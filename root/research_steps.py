@@ -326,7 +326,10 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
     at = np.searchsorted(tpos, step_pos)
     checks.need(bool(np.all(at < len(tpos))) and bool(np.all(tpos[np.minimum(at, len(tpos) - 1)] == step_pos)),
                 'a step line\'s known_position is not a tick the rows gate passes')
-    checks.need(bool(np.all(trec[at] == step_rec)), 'a step line\'s known_received_time_ns is not the received time of its tick')
+    # THE LEAKAGE RULE for the step line's own values: its own key (known place, known received nanosecond) against its row's
+    later = (step_rec > trec[at]) | ((step_rec == trec[at]) & (step_pos > tpos[at]))
+    checks.need(not later.any(), f'LEAKAGE: step_line: step line {int(np.argmax(later))} has a known key later than the row of its '
+                'tick; nothing is written')
     ticks_of_steps = at.tolist()
     wanted_ticks = np.unique(at)
 
@@ -359,9 +362,15 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
                 key = f'{target}.{x}'
                 (in_play if target == 'rows' else after_cols)[key] = _arrow(col, row_types[x], False)
                 types[key], listed[key] = row_types[x], False
+    # THE LEAKAGE RULE for the row's values: the row's own key (the place the gate gave, the received nanosecond the row holds)
+    # against the step's
+    row_rec = np.array(in_play['rows.received_time_ns'].to_pylist(), np.int64)
+    later = (row_rec > step_rec) | ((row_rec == step_rec) & (tpos[at] > step_pos))
+    checks.need(not later.any(), f'LEAKAGE: rows: the row of step line {int(np.argmax(later))} was received later than the step '
+                'line\'s known key; nothing is written')
     # every other layer
     laid, not_laid, kept_after, out_cols = {}, {}, {}, {}
-    leakage = dict(values=0, steps=n)
+    leakage = dict(values=0, steps=n, layers={})
     for name, (kind, paths) in sorted(files.items()):
         if name == 'rows':
             continue
@@ -392,6 +401,7 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
             after_cols[key] = _arrow(L.per_step(vals, ticks_of_steps), L.types[col], L.listed)
             types[key], listed[key] = L.types[col], L.listed
         leakage['values'] += L.checked
+        leakage['layers'][name] = L.checked
         laid[name] = dict(kind=entry['kind'], time=entry['time'], position=entry['pos'], strict=entry['strict'], rows_in_layer=rows_in,
                           rows_laid_at_a_step=L.checked, rows_with_no_time=L.empty_time,
                           **({'rows_at_a_place_the_gate_leaves_out': L.left_out} if entry['kind'] == 'tick'
@@ -430,7 +440,8 @@ def run(trade_day, rows_folder: Path, out: Path, first=None) -> dict:
         layers_laid=laid, layers_not_laid=not_laid, afterwards_kept=kept_after, out_not_written=out_cols,
         leakage=dict(rule='every value laid in play: its own placing key (place and received nanosecond) compared with the step\'s; '
                           'the run stops, writing nothing, if one is later',
-                     lines_checked=n, values_checked=leakage['values'], result='no value later than its step'),
+                     lines_checked=n, values_checked=2 * n + leakage['values'], result='no value later than its step',
+                     by_group=dict(step_line=n, rows=n, layers=leakage['layers'])),
         counts=counts, files=[dict(path=target.name, bytes=target.stat().st_size, sha256=_sha256(target),
                                    source='root.research_steps over the stored files of the trade day')],
         seconds=round(time.monotonic() - started, 1))
