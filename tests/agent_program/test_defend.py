@@ -360,7 +360,7 @@ def test_verdict_labels_are_refused_and_ordinary_words_are_not(world):
         with pytest.raises(schema.Refused, match=r"what_remains_open.*carries the word"):
             _challenge(world, cid, what_remains_open=[text])
     for i, text in enumerate(("it is inconclusive whether it held", "supported within scope, said the note",
-                              "so it Needs More Evidence before trial", "a refuted-with-evidence reading is not made here")):
+                              "so it Needs More Evidence before trial")):   # (the joined small form "refuted-with-evidence" moved to refused, ticket 02 point 2: it is the label written small)
         assert _challenge(world, cid, what_remains_open=[text], name=f"lowsent{i}.json")["new"] >= 1
     # a field whose WHOLE value is one plain form
     for text in ("verdict", "passed", "FAILED", "pass", "fail", "pass/fail", "proven", "Disproven", "approved", "rejected"):
@@ -856,3 +856,18 @@ def test_an_upper_case_label_inside_a_sentence_is_refused_with_any_gap(world, te
     cid = _reg(world, "labels-up")["claim"]
     with pytest.raises(schema.Refused, match=r"what_remains_open.*carries the word"):
         _challenge(world, cid, what_remains_open=[text])
+
+
+@pytest.mark.parametrize("text", ["we saw supported_within_scope here", "it reads needs-more-evidence in the file",
+                                  "a Refuted_With_Evidence line", "x blocked-input_scope y", "the superseded-retained one",
+                                  "so it needs more-evidence here"])
+def test_a_label_written_small_with_an_underscore_or_hyphen_inside_a_sentence_is_refused(world, text):
+    cid = _reg(world, "labels-small")["claim"]
+    with pytest.raises(schema.Refused, match=r"what_remains_open.*carries the word"):
+        _challenge(world, cid, what_remains_open=[text])
+
+
+def test_the_same_words_in_lower_case_with_spaces_inside_a_sentence_are_still_accepted(world):
+    cid = _reg(world, "labels-prose")["claim"]
+    _challenge(world, cid, what_remains_open=["the evidence is supported within the scope, and more evidence is needed; the old one was superseded and retained"])
+

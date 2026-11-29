@@ -111,6 +111,8 @@ PLAIN_FORMS = ("verdict", "passed", "failed", "pass", "fail", "pass/fail", "prov
 _label_re = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(x).replace("_", r"[_\s\-]+") for x in LABELS)
                        + r")(?![A-Za-z0-9_])")          # UPPER CASE only: the labels' own form; a sentence in lower case is prose
 _GAP = re.compile(r"[_\s\-]+")
+_small_re = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(x).replace("_", r"[_\s\-]+") for x in LABELS)
+                       + r")(?![A-Za-z0-9_])", re.I)     # the label written small: only a form joined by _ or - is the label, plain words are a sentence
 CLAIM_KEYS = {
     "claim_key", "hypothesis", "exact_claim", "scope", "mechanism", "alternatives", "falsifiers", "artifact_repo",
     "artifact_path", "code_commit", "artifact_sha256", "data_manifest_hashes", "outcome_visibility", "inference",
@@ -173,6 +175,8 @@ def _labels(obj, where: str, path: str = "") -> None:
     if isinstance(obj, str):
         m = _label_re.search(obj)
         whole = _GAP.sub("_", obj.strip()).upper() in LABELS       # a field's whole value, in any letter case
+        if not m:                                  # lower or mixed case, joined by an underscore or a hyphen in at least one gap
+            m = next((x for x in _small_re.finditer(obj) if re.search(r"[_\-]", x.group(1))), None)
         word = m.group(1) if m else (obj.strip() if whole or obj.strip().lower() in PLAIN_FORMS else None)
         if word:
             raise schema.Refused(f"{where}: {path or 'text'} carries the word {word!r}; say what was checked, "
