@@ -181,7 +181,7 @@ def _decide(packet):
     now, now_id, now_field = _exhaustion_now(packet, by_id)
     if now_id:
         read.append(now_id)
-    before, before_id = _exhaustion_before(packet, by_id)
+    before, before_id = _exhaustion_before(packet, by_id, tick)
     if before_id:
         read.append(before_id)
 
@@ -269,11 +269,32 @@ def _dipole_now(packet, by_id):
     return None, None, None
 
 
-def _exhaustion_before(packet, by_id):
+def _exhaustion_before(packet, by_id, tick):
+    """The value of `exhaustion_before` and the line it came from; (None, None), as when there is no earlier read at all, unless the
+    read is of the 20-second line (every width the packet gives for the exhaustion flow says 20 seconds, and it gives at least one)
+    and its time (the `state:before` line's own `known_at_ns`) is a time and not later than the signal's tick."""
     ln = by_id.get("state:before")
-    if ln is not None:
-        return _num(_fields(ln["text"]).get("exhaustion_before")), "state:before"
-    return None, None
+    if ln is None:
+        return None, None
+    t = ln.get("known_at_ns")
+    if type(t) is not int or type(tick) is not int or t > tick:
+        return None, None
+    widths = []
+    el = by_id.get("state:exhaustion")
+    if el is not None:
+        widths.append(_fields(el["text"]).get("width_s") == EXHAUSTION_WIDTH_S)
+    fl = packet.get("flow_lines")
+    fl = fl.get("exhaustion") if isinstance(fl, dict) else None
+    if isinstance(fl, dict):
+        widths.append(str(fl.get("width_s")) == EXHAUSTION_WIDTH_S)
+    st = packet.get("state")
+    si = ((st.get("inputs") or {}).get("strategy_inputs") or {}).get("exhaustion") if isinstance(st, dict) and isinstance(st.get("inputs"), dict) else None
+    if isinstance(si, dict) and "width" in si:
+        w = si["width"]
+        widths.append(type(w) is int and w == int(EXHAUSTION_WIDTH_S) * int("1000000000"))
+    if not widths or not all(widths):
+        return None, None
+    return _num(_fields(ln["text"]).get("exhaustion_before")), "state:before"
 
 
 def _book_size(packet, by_id, side):

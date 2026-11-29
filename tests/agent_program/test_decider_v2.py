@@ -248,6 +248,36 @@ def test_a_take_names_every_line_it_read(world):
                                                       "state:book:ask:1"} <= set(a["rests_on"])
 
 
+def test_an_earlier_read_counts_only_if_it_is_of_the_20_second_line_and_not_later_than_the_signals_tick(world):
+    base = case(world, "CL03", "buy", now=0.2, before=0.6)
+    assert decide(base)["why"].startswith("[leader-weakening]")
+    # change: the real packet's `state.inputs.strategy_inputs.exhaustion.width` (the width of the flow `exhaustion_before` was read
+    # from) is set to 60 seconds in nanoseconds; the 20-second `state:exhaustion` line and every other field stay as they were.
+    pk = copy.deepcopy(base)
+    pk["state"]["inputs"]["strategy_inputs"]["exhaustion"]["width"] = 60 * 10**9
+    a = decide(pk)
+    assert a["action"] == "take" and "state:before" not in a["rests_on"]          # as an absent earlier read: no leader-weakening
+    # change: the packet's `flow_lines.exhaustion.width_s` is set to 60 (the line stays at 20); nothing else is changed.
+    pk = copy.deepcopy(base)
+    pk["flow_lines"]["exhaustion"]["width_s"] = 60
+    assert decide(pk)["action"] == "take"
+    # change: the `state:exhaustion` line's `width_s` text is set to 60 (the `flow_lines` stay); with no 20-second line
+    # at the tick there is no earlier read of it either (the divergence, which also needs the line, is not read).
+    pk = copy.deepcopy(base)
+    next(l for l in pk["lines"] if l["source"] == "state:exhaustion")["text"] = "state:exhaustion | exhaustion; value=0.2; width_s=60"
+    assert decide(pk)["action"] == "take"
+    # the time: `_exhaustion_before` on a `state:before` line that is known after the signal's tick is an absent read; at or before it, read.
+    by_id = {l["source"]: l for l in base["lines"]}
+    t = _tick(base)
+    # change: the `state:before` line's `known_at_ns` is set to the tick plus one, then the tick minus one (a direct call; `decide`
+    # would stop earlier on the state's time, so this is the reader's own check).
+    for when, counted in ((t + 1, False), (t, True), (t - 1, True), (None, False)):
+        by = {k: dict(v) for k, v in by_id.items()}
+        by["state:before"]["known_at_ns"] = when
+        got = decider_v2._exhaustion_before(base, by, t)
+        assert got == ((0.6, "state:before") if counted else (None, None)), (when, got)
+
+
 def _tick(pk):
     return next(l for l in pk["lines"] if l.get("section") == "signal")["known_at_ns"]
 
