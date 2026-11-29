@@ -111,8 +111,9 @@ def test_every_line_is_loaded_a_refused_or_an_unreadable_one_too_with_its_reason
     from tools.kgraph import ingest_decisions as ing
     refused = [r for r in world["rows"] if r["action"] == "skip"][-1]
     # change: the real skip line of sequence 1671 gets `skip_reason` set to a refusal's words ("the packet failed its own leak
-    # check") and `answered_by` "this code", as `Server.refuse` writes them; a second real line is cut in half so that it is
-    # not JSON; a third real line has `action` taken out. Nothing else of any line is changed.
+    # check"), `answered_by` set to "this code" (as `Server.refuse` writes them) and `sequence` set to 5001; a second real line
+    # (the first) is cut to its first 60 characters so that it is not JSON; a third real line (the second) has `action` taken
+    # out and keeps its own sequence. Nothing else of any line is changed.
     r2 = {**refused, "sequence": 5001, "skip_reason": "the packet failed its own leak check: x", "answered_by": "this code"}
     cut = json.dumps(world["rows"][0], sort_keys=True)[:60]
     r3 = {k: v for k, v in world["rows"][1].items() if k != "action"}
@@ -182,8 +183,9 @@ def test_a_decision_that_matches_no_registered_claim_is_loaded_and_says_so_with_
 def test_no_tie_is_guessed_a_line_of_another_program_or_with_no_tag_bears_on_none(world, store, tmp_path):
     from tools.kgraph import ingest_decisions as ing
     skip = world["rows"][-1]
-    # change: the real skip line of sequence 1671 is written twice more, once with `by` naming another program
-    # ("program:decider_v9.py@..."), once with `why` stripped of its tag; nothing else of either line is changed.
+    # change: the real skip line of sequence 1671 is written twice more, each with `sequence` changed (7001, 7002): the first
+    # with `by` naming another program ("program:decider_v9.py@", the real commit kept), the second with `why` replaced by the
+    # same sentence stripped of its tag; nothing else of either line is changed.
     other = {**skip, "sequence": 7001, "by": "program:decider_v9.py@" + skip["by"].split("@")[1]}
     bare = {**skip, "sequence": 7002, "why": "same-run: this rule already opened a trade on this run"}
     f = tmp_path / "decisions.jsonl"
