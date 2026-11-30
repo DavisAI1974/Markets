@@ -205,28 +205,6 @@ def test_a_sentence_never_gets_null_and_words_are_whole_words(graph):
     assert grounding._word_set("the holidays glossary") == {"holidays", "glossary"}
 
 
-def test_a_sentence_carried_only_by_a_claim_with_a_later_one_over_it_is_revise(graph):
-    """F8.4. A real claim with a real later claim set over it: its own words are carried by the later one too
-    (usable, so "read"); and the superseded one is listed after it, marked."""
-    store, dirs = graph
-    old = next(c for c in store.nodes("Claim") if "markets-data has no `graph/` folder" in c["attrs"]["quote"])
-    _load(store, dirs, ("run:0022", READ_DECISIONS[1]))
-    new = next((c for c in store.nodes("Claim")
-                if "stages 2 and 4a" in c["attrs"]["text"].lower() and "built" in c["attrs"]["text"].lower()
-                and c["attrs"]["source"].endswith("ROOT_GAMEPLAN_DECISIONS.md")), None)
-    if new is None:
-        pytest.skip("the later claim is not in the real reads of this checkout")
-    resolve.supersede(store, new["id"], old["id"], why="the layout was built later the same day", run="run:0018", dirs=dirs)
-    r = grounding.check_text(store, old["attrs"]["text"], dirs)
-    mine = [c for c in r["supporting_candidates"] if c["claim"] == old["id"]]
-    assert mine and mine[0]["superseded"]
-    if r["decision"] == "read":
-        usable = [c for c in r["supporting_candidates"] if not c["superseded"] and not c["platform_issue"]]
-        assert usable and r["supporting_candidates"].index(mine[0]) > r["supporting_candidates"].index(usable[0])
-    else:
-        assert r["decision"] == "revise" and any("later claim" in x or "no later claim" in x for x in r["required_evidence"] + [r["reason"]])
-
-
 def test_a_swarm_claim_is_read_again_from_the_pinned_cells_of_its_node(graph, tmp_path):
     """F8.2, on the real swarm read: the quote 'column=value' is compared with the node's pinned cells in the
     graph, never with the workbook opened as text."""

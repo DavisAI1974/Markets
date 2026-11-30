@@ -57,10 +57,12 @@ def test_the_exceptions_a_second_piece_moves_equal_a_plain_read_of_the_trades_th
                 assert plain == r["moved"], (m, d, name)
 
 
-def _plain_counts(p, measure, direction, base_value, reading=None, reading_value=None):
+def _plain_counts(p, measure, direction, base_value, reading=None, reading_value=None, laid_on=None):
     key = dict(rc.MEASURES)[measure]
     c = [0, 0, 0]
     for t in range(len(p["trade"])):
+        if laid_on is not None and p[laid_on][t] in (pc.CANNOT, pc.NOT_LAID):
+            continue                                        # the base alone for the SAME trades the reading is laid on
         if p["direction"][t] == direction and p[pc.BASE][t] == base_value and (reading is None or p[reading][t] == reading_value):
             c[rc.THIRDS.index(p[key][t])] += 1
     return c
@@ -86,7 +88,8 @@ def test_found_on_one_trade_day_and_counted_on_each_other_the_found_here_and_bas
             f, h = (json.loads(x.strip()) for x in c.replace("found ", "").split(" here "))
             bf, bh = (json.loads(x.strip()) for x in ba.replace("found ", "").split(" here "))
             m, d, base, rd, rv = r["length_measure"], r["direction"], r["base_value"], r["reading"], r["reading_value"]
-            assert bf == _plain_counts(pieces[a], m, d, base) and bh == _plain_counts(pieces[b], m, d, base), (rd, a, b)
+            assert rv not in (pc.CANNOT, pc.NOT_LAID)
+            assert bf == _plain_counts(pieces[a], m, d, base, laid_on=rd) and (rd not in pieces[b] or bh == _plain_counts(pieces[b], m, d, base, laid_on=rd)), (rd, a, b)
             assert f == _plain_counts(pieces[a], m, d, base, rd, rv), (rd, a, b, "found")
             if rd in pieces[b]:
                 assert h == _plain_counts(pieces[b], m, d, base, rd, rv), (rd, a, b, "here")

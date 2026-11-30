@@ -272,6 +272,84 @@ def test_e5_all_unread_writes_the_docs_file_from_the_coverage_rule_and_prints_th
                              "--pieces-per-reader", "3", "--first-run", "700"]) == 0
     said = capsys.readouterr().out
     assert (tmp_path / "deal" / "docs-unread.txt").read_text(encoding="utf-8").split() == un["specs"]
-    assert f"{len(un['documents'])} documents" in said and " pieces," in said and " readers; the deal" in said
+    assert f"{len(un['documents'])} documents" in said and " pieces," in said and " readers; lines offered " in said
     assert read_driver.main(["--data", str(two_docs), "--graph-dir", str(gdir), "plan-read", "--all-unread", "--max-bytes", str(N), "--out", str(tmp_path / "deal"),
                              "--pieces-per-reader", "3", "--first-run", "700"]) == 2                    # nothing is overwritten
+
+
+def test_e3_load_all_writes_every_claim_it_refuses_beside_its_read_whole_and_a_second_load_writes_nothing_new(world, tmp_path):
+    out, _ = planned(world, tmp_path)
+    reassign(out, HAND)
+    reads = tmp_path / "reads"
+    read_driver.take_all(out, [str(world["tr"])], reads)
+    store = GraphStore(world["at"], graph_dir=tmp_path / "scratch-graph")
+    ingest_agent_runs.agent_runs(store)
+    dirs = extract.repo_dirs(world["at"], None, None)
+    lines = read_driver.load_all(store, dirs, out, reads)
+    loaded = [x for x in lines if x["state"] == "loaded"]
+    files = sorted(reads.glob("*.thrown-out.json"))
+    got = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+    assert sum(x["thrown_out"] for x in loaded) == sum(len(g["thrown_out"]) for g in got)         # the count and the kept claims agree: none only counted
+    assert len(files) == len([x for x in loaded if x["thrown_out"]])
+    for g in got:
+        assert g["run"] in RUNS and g["piece"].startswith("src:markets-data:") and all(x["reason"] and "quote" in x["claim"] or x["reason"] for x in g["thrown_out"])
+        returned = json.loads((reads / g["read_file"]).read_text(encoding="utf-8"))["pieces"][0]["claims"]
+        assert all(returned[x["index"]] == x["claim"] for x in g["thrown_out"])                    # the whole JSON, as the reader returned it
+    before = {f.name: f.read_bytes() for f in reads.glob("*.thrown-out*.json")}
+    read_driver.load_all(store, dirs, out, reads)
+    assert {f.name: f.read_bytes() for f in reads.glob("*.thrown-out*.json")} == before
+
+
+# ==== E6: no line of a document is offered to a reader twice ====
+CLEAN = "9a224bdb"          # markets-data: the decisions file as it stands, its claims read at earlier commits (a changed document), the graph beside it
+STRETCH = (2000, 6000)      # a small real stretch of it: its unread ranges there overlap when widened (e.g. L2213-L2289 and L2252-L2415 on the old code)
+
+
+@pytest.fixture(scope="module")
+def clean_world(tmp_path_factory):
+    base = tmp_path_factory.mktemp("e6")
+    root = scratch_markets_data(base, CLEAN, (DOC,))
+    tar = subprocess.run(["git", "-C", str(data_root()), "archive", CLEAN, "graph"], capture_output=True)
+    if tar.returncode:
+        pytest.skip(f"commit {CLEAN} is not in the markets-data checkout")
+    subprocess.run(["tar", "-x", "-C", str(base)], input=tar.stdout, check=True)
+    return root, base / "graph"
+
+
+def _docs_file(tmp_path, ranges):
+    f = tmp_path / "docs.txt"
+    f.write_text("\n".join(ranges) + "\n", encoding="utf-8")
+    return f
+
+
+def test_e6_the_pieces_of_a_document_share_no_unshown_line_and_cover_every_unread_range_and_the_sums_are_printed(clean_world, tmp_path, capsys):
+    root, g = clean_world
+    store = GraphStore(root, graph_dir=g)
+    dirs = extract.repo_dirs(root, None, None)
+    un = read_driver.unread_documents(store, dirs)
+    ranges = []
+    for r in un["specs"]:
+        if DOC in r:
+            a, b = (int(x) for x in re.search(r"#L(\d+)-L(\d+)", r).groups())
+            if STRETCH[0] <= a and b <= STRETCH[1]:
+                ranges.append(r)
+    assert len(ranges) >= 2                                                                  # a stretch with many unread ranges
+    out = tmp_path / "deal"
+    res = read_driver.plan_read(store, dirs, ranges, N, out, None, 900, only_unread=False, pieces_per_reader=3)
+    seen, total_shown = {}, 0
+    for p in res["pieces"]:
+        brief = Path(p["brief"]).read_text(encoding="utf-8")
+        for n in range(p["first"], p["last"] + 1):
+            shown = re.search(rf"^{n}\| \[shown\] ", brief, re.M) is not None
+            total_shown += shown
+            if not shown:
+                assert n not in seen, f"line {n} is offered in two pieces ({seen[n]} and {(p['first'], p['last'])})"      # no line twice
+                seen[n] = (p["first"], p["last"])
+    want = {n for r in ranges for n in range(*(lambda a, b: (a, b + 1))(*(int(x) for x in re.search(r"#L(\d+)-L(\d+)", r).groups())))}
+    assert want <= set(seen)                                                                  # every unread range is covered, nothing left out
+    assert res["lines_offered"] == len(seen) and res["lines_unread"] == len(want)
+    assert set(seen) == want                                                                  # and nothing but the unread lines is offered
+    capsys.readouterr()
+    assert read_driver.main(["--data", str(root), "--graph-dir", str(g), "plan-read", "--docs-file", str(_docs_file(tmp_path, ranges)), "--max-bytes", str(N),
+                             "--out", str(tmp_path / "deal2"), "--pieces-per-reader", "3", "--first-run", "900"]) == 0
+    assert f"lines offered {res['lines_offered']} beside lines unread {res['lines_unread']}" in capsys.readouterr().out

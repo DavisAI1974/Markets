@@ -13,17 +13,34 @@ from .realrecords import WORK, data_root
 
 READ = "graph/reads/run-0018-NEXT_SESSION_HANDOFF_20261124X.json"
 RUN = "run:0018"
+READ_AT = "e987663f"        # markets-data: the real read of handoff X, read from git at this commit and not from the working copy
+MARKETS_COMMITS = ("cfea06b665", "65f71a9")     # Markets commits the read's pieces and the handoff's own text name (on a branch of Markets)
+
+
+def _read_at_commit(root):
+    r = subprocess.run(["git", "-C", str(root), "show", f"{READ_AT}:{READ}"], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"{READ} is not at markets-data commit {READ_AT} in {root}")
+    return json.loads(r.stdout.decode("utf-8"))
+
+
+def _need_markets_commits(dirs):
+    """The real read names commits of the Markets repository (a branch of it); a checkout of Markets that has not fetched that branch cannot
+    check the read against them: that is a skip that says so, never a failure and never a pass."""
+    for c in MARKETS_COMMITS:
+        if subprocess.run(["git", "-C", str(dirs["Markets"]), "cat-file", "-e", c + "^{commit}"], capture_output=True).returncode:
+            pytest.skip(f"Markets commit {c}, which the real read of handoff X names, is not in the Markets checkout {dirs['Markets']} (fetch its branch)")
 
 
 @pytest.fixture()
 def graph(tmp_path):
     root = data_root()
-    if not (root / READ).exists():
-        pytest.skip(f"{READ} is not in this markets-data checkout")
+    result = _read_at_commit(root)
     store = GraphStore(root, graph_dir=tmp_path / "graph")
     ingest_agent_runs.agent_runs(store)
     dirs = extract.repo_dirs(root, None, None)
-    extract.load_result(store, dirs, json.loads((root / READ).read_text(encoding="utf-8")), RUN)
+    _need_markets_commits(dirs)
+    extract.load_result(store, dirs, result, RUN)
     return store, dirs
 
 
@@ -133,3 +150,11 @@ def test_a_surface_form_with_two_standing_merges_is_listed_and_canonical_says_wh
             assert "standing merges, to" in line
     else:
         pytest.skip("no surface form of the real graph has two standing merges; the case is not made up")
+
+
+def test_a_markets_checkout_without_the_commits_the_real_read_names_is_a_skip_that_says_so(tmp_path):
+    empty = tmp_path / "Markets"                       # a Markets checkout that never fetched that branch: a repository with no such commit
+    subprocess.run(["git", "init", "-q", str(empty)], check=True)
+    with pytest.raises(pytest.skip.Exception) as e:
+        _need_markets_commits({"Markets": empty})
+    assert "cfea06b665" in str(e.value) and "fetch its branch" in str(e.value)
