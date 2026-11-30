@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import csv
 import glob
+import json
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,8 @@ import pyarrow.parquet as pq
 
 from root import checks
 
+OPEN_NOTE = ("a historic trade is open at a tick whose moment (received time) is from its start moment to its end moment, both counted; a tick where one "
+             "trade ends and the next starts belongs to the next; a fire is 'at a trade's own start tick' where its tick position is the trade's start position")
 RULE_FIELDS = ["trade_day", "rule", "fires", "fires_while_a_historic_trade_is_open", "on_the_trades_side", "on_the_other_side",
                "at_a_trades_own_start_tick", "fires_with_none_open"]
 TRADE_FIELDS = ["trade_day", "trade", "side", "fires_in_its_run", "band"]
@@ -82,7 +85,10 @@ def coverage(day_folder):
                 c["on_the_other_side"] += 1
         rules.append(c)
     lines = [dict(trade_day=day, trade=t["trade"], side=t["side"], fires_in_its_run=int(n), band=band(int(n))) for t, n in zip(trades, in_run)]
-    return rules, lines
+    receipt = dict(trade_day=day, ticks=int(len(pos)), trades=len(trades), how_a_trade_is_open=OPEN_NOTE,
+                   trades_that_end_at_the_moment_the_next_starts=int(sum(1 for k in range(len(trades) - 1) if ended[k] >= onset[k + 1])),
+                   fires_with_none_open=int(sum(r["fires_with_none_open"] for r in rules)))
+    return rules, lines, receipt
 
 
 def _write(path, fields, rows):
@@ -98,7 +104,8 @@ def run(day_folder, out):
     checks.need(out != day_folder and day_folder not in out.parents, f"--out {out} is inside {day_folder}: nothing is written")
     out.mkdir(parents=True, exist_ok=True)
     day = day_of(day_folder)
-    rules, lines = coverage(day_folder)
+    rules, lines, receipt = coverage(day_folder)
+    (out / f"research-rules-coverage-RECEIPT-{day}.json").write_text(json.dumps(receipt, indent=1))
     return {f"research-rules-coverage-{day}.csv": _write(out / f"research-rules-coverage-{day}.csv", RULE_FIELDS, rules),
             f"research-rules-coverage-trades-{day}.csv": _write(out / f"research-rules-coverage-trades-{day}.csv", TRADE_FIELDS, lines)}
 
