@@ -58,3 +58,16 @@ def test_the_manual_names_the_three_driver_commands_and_their_flags(capsys):
                         ("take-all", ("--dir", "--transcripts", "--out")), ("load-all", ("--dir", "--reads"))):
         helped = help_of("read_driver", verb, capsys)
         assert all(f in flat and f in helped for f in flags), verb
+
+
+def test_the_manual_names_the_three_consolidation_driver_commands_their_flags_and_the_reader_brief(capsys):
+    text = TEXT.split("## The consolidation of many reads in three commands", 1)[1].split("\n## ", 1)[0]
+    flat = re.sub(r"\s+", " ", text)
+    for verb, flags in (("plan", ("--reads", "--max-bytes", "--parts-per-reader", "--out", "--first-run")),
+                        ("take-all", ("--dir", "--transcripts", "--out")), ("apply-all", ("--dir", "--reads"))):
+        assert f"consolidate_driver {verb}" in flat
+        helped = help_of("consolidate_driver", verb, capsys)
+        assert all(f in flat and f in helped for f in flags), verb
+    assert "CONSOLIDATION_READER_BRIEF.md" in flat and '"part": K' in flat
+    brief = (Path(__file__).resolve().parents[2] / "tools/kgraph/CONSOLIDATION_READER_BRIEF.md").read_text(encoding="utf-8")
+    assert '"part"' in brief and "80 words" in brief and "reader-run-" in brief and "SAME reply" in brief

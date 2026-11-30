@@ -92,6 +92,21 @@ and the second): `python3 -m tools.kgraph.read_driver plan-read --doc markets-da
 reason, never stopping at a refusal (a refused piece is read again); `python3 -m tools.kgraph.read_driver load-all --dir <dir> --reads graph/reads` loads every taken piece in the
 document's order and says which pieces of the deal are still not loaded.
 
+## The consolidation of many reads in three commands (`tools/kgraph/consolidate_driver.py`)
+
+The consolidation step (below) for many reads, as three kept commands. `python3 -m tools.kgraph.consolidate_driver plan --reads run:0478,run:0479
+--max-bytes 40000 --parts-per-reader 5 --out <dir> --first-run NNNN` writes each read's parts and stored cut with consolidate's own brief code
+(`<read>.part-KKK-of-NNN.txt`, `<read>.cut.json`) and deals the parts in order to readers (a reader's parts are all of ONE read, at most N a reader):
+one `reader-run-NNNN.json` each; it overwrites nothing and prints the deal and the count of readers. The main session hands each reader
+`tools/kgraph/CONSOLIDATION_READER_BRIEF.md` with its list: every part answered as its own whole visible message `{"part": K, "pairs": [...]}` (an
+empty list is a real answer). `python3 -m tools.kgraph.consolidate_driver take-all --dir <dir> --transcripts <folder of run-NNNN.jsonl[.gz] | NNNN=<file> ...>
+--out graph/reads` ties each message to its part by the `part` key (by order only when the reader's pairs messages are as many as the parts dealt it),
+refuses a part whose pairs are not all pairs of that part of the stored cut (wrong part) and a part whose message was cut off at the output limit, takes
+the others, and prints one line a part; it writes `run-NNNN-consolidation-<read>-part-KKK.json` and never writes over a file. `python3 -m
+tools.kgraph.consolidate_driver apply-all --dir <dir> --reads graph/reads` applies each taken part against the stored cut under the reader's run
+(`--run run:NNNN`, which must be an AgentRun of the graph), goes on past any error with its words, prints the parts still unanswered, then each read's line
+from `status`; a second apply-all adds nothing.
+
 ## A new reader's run, step by step (stage 4b)
 
 1. Cut the document into pieces a reader can answer, one brief and one pieces file for each piece: `python3 -m tools.kgraph.extract
