@@ -31,7 +31,7 @@ from pathlib import Path
 
 PREFIX = "decider-mailbox/"
 BRANCH_RE = re.compile(r"decider-mailbox/[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*")
-QUESTION, ANSWER = "question.json", "answer.json"
+QUESTION, ANSWER, CLOSED = "question.json", "answer.json", "closed.json"
 LOCAL = "mailbox"
 TRIES = 5
 IDENTITY = ["-c", "user.name=decider-mailbox", "-c", "user.email=decider-mailbox@invalid", "-c", "commit.gpgsign=false"]
@@ -156,8 +156,11 @@ def runner_pass(mailbox, work, remote, branch):
     # `work` now holds what the branch held when the pass ended (the push, or the fetch when there was nothing to push)
     placed = _place_all(mailbox, work, ANSWER, only=set(questions), refused=refused)
     unanswered = sorted(n for n in folder_files(mailbox, QUESTION) if n not in folder_files(mailbox, ANSWER))
+    # a question the run gave up waiting for has `closed.json` (MailboxDecider): an answer placed into it is kept and listed apart
+    late = [n for n in placed if (Path(mailbox) / f"q-{n}" / CLOSED).is_file()]
     return dict(side="runner", branch=branch, questions_pushed=sorted(int(r.split("/")[0][2:]) for r in pushed),
-                answers_placed=placed, waiting_for_an_answer=unanswered, refused=refused)
+                answers_placed=[n for n in placed if n not in late], placed_after_the_question_was_closed=late,
+                waiting_for_an_answer=unanswered, refused=refused)
 
 
 def session_pass(mailbox, work, remote, branch):
