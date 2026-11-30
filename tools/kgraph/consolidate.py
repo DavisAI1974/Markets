@@ -89,7 +89,7 @@ Use the claim ids exactly as printed (they start with claim:). Work through ever
 
 Each claim line is: claim id | date | file:line | kind | said by | the claim.
 A pair marked "order not settled by date: the reader says which is later, from the words" has two claims of this same read; it is listed ONCE. Say which of the two is later and return that one direction only: never both.
-{n_pairs} pairs ({n_earlier} where the earlier claim has an earlier date, {n_same} where both have the same date, {n_undated} where a claim has no date, {n_order} listed once with the order not settled by date), {n_with} of the {n_claims} claims have at least one.
+{n_pairs} pairs ({n_earlier} where the earlier claim has an earlier date, {n_same} where both have the same date, {n_lower} of one file and one date where the read's claim stands at the LOWER line (in one file the higher line is the later: such a pair is listed under its own heading, never as "later"/"earlier" by the read's side), {n_undated} where a claim has no date, {n_order} listed once with the order not settled by date), {n_with} of the {n_claims} claims have at least one.
 """
 
 
@@ -146,6 +146,7 @@ def candidates(store: GraphStore, read: str, wide: bool = False, ignore_edges=fr
         if e["id"] not in ignore_edges:
             linked |= {(e["src"], e["dst"]), (e["dst"], e["src"])}
     day = {n["id"]: resolve._when(store, n, None)[0] for n in store.nodes("Claim")}
+    place = {n["id"]: (n["attrs"].get("source"), n["attrs"].get("line_start")) for n in store.nodes("Claim")}
     by_entity: dict[str, list[str]] = {}
     for cid, ents in ment.items():
         for en in ents:
@@ -174,6 +175,9 @@ def candidates(store: GraphStore, read: str, wide: bool = False, ignore_edges=fr
                 if day[other] > day[cid]:
                     continue                                  # a claim dated later is not an earlier claim
                 kind = "earlier" if day[other] < day[cid] else "same"
+                if kind == "same" and place[cid][0] and place[cid][0] == place[other][0] and isinstance(place[cid][1], int) \
+                        and isinstance(place[other][1], int) and place[other][1] > place[cid][1]:
+                    kind = "lower"                            # one file, one date: the higher line is the later, and it is not this read's claim
             else:
                 kind = "undated"                              # no date says which is later: listed, not cut
             ws = shared_words.get(other, set())
@@ -215,6 +219,7 @@ def _line(store: GraphStore, cid: str) -> str:
 
 SECTIONS = (("earlier", "PAIRS WHERE THE EARLIER CLAIM HAS AN EARLIER DATE"),
             ("same", "PAIRS WHERE BOTH CLAIMS HAVE THE SAME DATE (the later handoff letter, or the higher line of the decisions file, is the later)"),
+            ("lower", "PAIRS OF ONE FILE AND ONE DATE WHERE THE READ'S CLAIM STANDS AT THE LOWER LINE (the higher line is the later one: the read's claim is not later by line; the reader says from the words)"),
             ("undated", "PAIRS WHERE A CLAIM HAS NO DATE"),
             ("order", "PAIRS OF TWO CLAIMS OF THIS READ, ORDER NOT SETTLED BY DATE (listed once: the reader says which is later, from the words)"))
 
@@ -231,6 +236,9 @@ def _blocks(store: GraphStore, pairs: list) -> list[tuple[str, tuple, str]]:
             if kind == "order":
                 t = (f"### pair {i + 1}\norder not settled by date: the reader says which is later, from the words\n"
                      f"one: {_line(store, new)}\nother: {_line(store, old)}\nshared: {names}\n")
+            elif kind == "lower":
+                t = (f"### pair {i + 1}\none file, one date: the other claim stands at the HIGHER line (the later by line); the reader says from the words; \"one\" is this read's claim\n"
+                     f"one: {_line(store, new)}\nother: {_line(store, old)}\nshared: {names}\n")
             else:
                 t = f"### pair {i + 1}\nlater: {_line(store, new)}\nearlier: {_line(store, old)}\nshared: {names}\n"
             out.append((kind, p, t))
@@ -238,10 +246,10 @@ def _blocks(store: GraphStore, pairs: list) -> list[tuple[str, tuple, str]]:
 
 
 def _head(read: str, run_hint: str, added: list, pairs: list) -> tuple[str, dict]:
-    n = {k: sum(1 for p in pairs if p[3] == k) for k in ("earlier", "same", "undated", "order")}
+    n = {k: sum(1 for p in pairs if p[3] == k) for k in ("earlier", "same", "lower", "undated", "order")}
     stats = {"claims_added": len(added), "claims_with_a_candidate": len({p[0] for p in pairs}), "pairs": len(pairs), **n}
     text = BRIEF.format(run=run_hint or "run:????", read=read, n_claims=len(added), n_pairs=len(pairs), n_earlier=n["earlier"],
-                        n_same=n["same"], n_undated=n["undated"], n_order=n["order"], n_with=stats["claims_with_a_candidate"])
+                        n_same=n["same"], n_lower=n["lower"], n_undated=n["undated"], n_order=n["order"], n_with=stats["claims_with_a_candidate"])
     return text, stats
 
 
@@ -535,14 +543,14 @@ def main(argv=None) -> int:
             f.write_text(t, encoding="utf-8")
             print(f"{f}: {len(t.encode())} bytes, {len(g)} pairs")
         print(f"{a.read}: claims_added={st['claims_added']} claims_with_a_candidate={st['claims_with_a_candidate']} "
-              f"pairs={st['pairs']} (earlier_date={st['earlier']} same_date={st['same']} undated={st['undated']} order_not_settled={st['order']}) "
+              f"pairs={st['pairs']} (earlier_date={st['earlier']} same_date={st['same']} same_file_lower_line={st['lower']} undated={st['undated']} order_not_settled={st['order']}) "
               f"parts={len(texts)}")
     elif a.verb == "brief":
         text, st = brief(store, a.read, wide=a.wide)
         Path(a.out).write_text(text, encoding="utf-8")
         print(f"{a.out}: {len(text.splitlines())} lines")
         print(f"{a.read}: claims_added={st['claims_added']} claims_with_a_candidate={st['claims_with_a_candidate']} "
-              f"pairs={st['pairs']} (earlier_date={st['earlier']} same_date={st['same']} undated={st['undated']} order_not_settled={st['order']})")
+              f"pairs={st['pairs']} (earlier_date={st['earlier']} same_date={st['same']} same_file_lower_line={st['lower']} undated={st['undated']} order_not_settled={st['order']})")
         if "left_out" in st:
             lo = st["left_out"]
             print(f"{a.read}: present_rule_pairs={lo['wide']} kept={lo['kept']} left_out={lo['left_out']} only_the_word_rule={lo['only_the_word_rule']}")
