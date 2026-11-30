@@ -1,8 +1,7 @@
 """THE FIRES WITH NO HISTORIC TRADE OPEN (ticket 48, run 470 P11; Greg: "see what types of trades our initial list covers ... and start building for a new group").
 
 Over each trade day's rules-say table: every fire of a rule of the 32 (its `fires` column; each line says the kind of the rule's opening piece: entry, hold, exit or not said in its file,
-so the entry pieces and the others are told apart and none is left out) at a tick where no historic trade is open (research_rules_pieces' own reading of open). ONE LINE A FIRE (rule, tick, side; a `buy+sell` word is one fire on both sides and gets one line for each side,
-marked by `fire_word`): the stretch it falls in (ticks, tape trades and seconds since the historic trade before ended and until the next one starts, and whether the next one is
+so the entry pieces and the others are told apart and none is left out) at a tick where no historic trade is open (research_rules_pieces' own reading of open). ONE LINE A FIRE (rule, tick, side; a `buy+sell` word is one fire on both sides and gets ONE line, side `buy+sell`, counted in its own column and in no with / against cell or base): the stretch it falls in (ticks, tape trades and seconds since the historic trade before ended and until the next one starts, and whether the next one is
 on its side), the 60-second dipole's and the 20-second exhaustion line's side relative to the fire's side at that tick (with, against or zero: the stored `research_columns`
 values), and what the quote did next from that tick (the stored `after.` columns, known only afterwards; the best bid for a buy fire, the best ask for a sell fire, with the
 fire or against it). Then, each trade day its own and side by side, counts only: by rule, the quote's next change with or against the fire; the same inside dipole with
@@ -29,11 +28,12 @@ from tools.decider import research_tick_reads as tr
 DAYS = ("20231002", "20231003", "20231017")
 HEAD = ("READ FIRST\n"
         "A fire is a tick where a rule's `fires` column speaks; `kind_of_its_opening_piece` is what the rule's own file says (entry, hold, exit, or not said in its file). A fire counts here only where no historic trade is open "
-        "(a trade is open from its start tick to its stored end tick, both counted). A `buy+sell` word is one fire on both sides: it has one line for each side (`fire_word` says so) and the "
-        "per-side counts count it on each. The quote's next change is read from the stored `after.` columns (known only afterwards): the best bid for a buy fire, the best ask for a sell "
+        "(a trade is open from its start tick to its stored end tick, both counted). A `buy+sell` word is one fire on both sides: it has ONE line (side `buy+sell`) and is counted in its own column, in no with / against cell and no base. "
+        " The quote's next change is read from the stored `after.` columns (known only afterwards): the best bid for a buy fire, the best ask for a sell "
         "fire. `none` is no next change stored. The dipole and the line are the stored values at the fire's own tick, relative to the fire's side. `followed by a historic trade on its side` "
         "is the next historic trade after the fire: it starts where the stretch ends, so `within the stretch` is by construction. Counts only; PROVISIONAL AND GROSS; nothing is coded as a rule or option.\n")
 RESULTS = ("with", "against", "none")
+BOTH, BOTH_WORD = "buy+sell", "not said (both sides)"
 BASE_A = "a: every tick with no historic trade open"
 BASE_B = "b: the ticks with no historic trade open at which any rule fired on this side"
 BASE_C = "c: the rule's own fires with a historic trade open"
@@ -44,7 +44,7 @@ BASE_HEAD = ("THE BASE (P13). `most rules lean with` is NOT a finding until it i
              "that side; (c) is each rule's own fires with a historic trade open (the fires this program leaves out of its lines), with and against. Nothing is averaged: each is its own count. "
              "`research-uncovered-fires-lean-against-base.csv` writes, for each rule, side and trade day, the four counts (the rule's with / against, the base's with / against) and says above the base, "
              "below it, or the same share, by cross-multiplying those counts (the rule's with times the base's total against the base's with times the rule's total); no band is chosen, so `the same share` "
-             "means exactly equal. `too few to say` stands where the rule's cell or the base's cell holds fewer than five trades for each of its two values (ten; the floor of five is a choice of ours, not a figure of Greg's). `the same side of the base on all three trade days` is `yes` only "
+             "means exactly equal. A fire whose word is `buy+sell` is one fire on both sides: it has ONE line (side `buy+sell`), is counted in its own column (`fires_on_both_sides_<day>`) and is in no with / against cell and in no base. `too few to say` stands where the rule's cell or the base's cell holds fewer than five trades for each of its two values (ten; the floor of five is a choice of ours, not a figure of Greg's). `the same side of the base on all three trade days` is `yes` only "
              "where all three trade days stand on the same side of their own trade day's base (a).\n")
 
 
@@ -63,7 +63,7 @@ def fire_lines(d, entry_cols, kind_of=None):
             nx = int(np.searchsorted(first, i, "right"))              # the next trade to start
             e = int(lastmax[j - 1]) if j > 0 else None
             word = "buy+sell" if buy[i] and sell[i] else "buy" if buy[i] else "sell"
-            for side in (("buy", "sell") if word == "buy+sell" else (word,)):
+            for side in ((BOTH,) if word == "buy+sell" else (word,)):          # a buy+sell fire is ONE line with its own side word, counted in its own column
                 l = dict(trade_day=d["day"], rule=rule, kind_of_its_opening_piece=(kind_of or {}).get(rule, ""), position_on_tape=int(pos[i]), side=side, fire_word=word)
                 if e is None:
                     l.update(stretch_ticks_since_the_trade_before_ended="", stretch_tape_trades_since="", stretch_seconds_since="")
@@ -78,11 +78,11 @@ def fire_lines(d, entry_cols, kind_of=None):
                     l.update(stretch_ticks_until_the_next_trade_starts=s - i,
                              stretch_tape_trades_until=int(np.searchsorted(tapes, pos[s], "left")) - int(np.searchsorted(tapes, pos[i], "right")),
                              stretch_seconds_until=(int(rec[s]) - int(rec[i])) / 1e9,
-                             next_trade_is="on its side" if trades[nx]["side"] == side else "on the other side")
-                l["dipole_60s_relative_to_the_fire"] = tr.rel(d["dipole"][i], side)
-                l["exhaustion_20s_relative_to_the_fire"] = tr.rel(d["exhaustion"][i], side)
-                l["quote_next_change"] = tr.quote_word(d, i, side)
-                l["followed_by_a_historic_trade_on_its_side"] = "yes" if l["next_trade_is"] == "on its side" else "no"
+                             next_trade_is=BOTH_WORD if side == BOTH else "on its side" if trades[nx]["side"] == side else "on the other side")
+                l["dipole_60s_relative_to_the_fire"] = BOTH_WORD if side == BOTH else tr.rel(d["dipole"][i], side)
+                l["exhaustion_20s_relative_to_the_fire"] = BOTH_WORD if side == BOTH else tr.rel(d["exhaustion"][i], side)
+                l["quote_next_change"] = BOTH_WORD if side == BOTH else tr.quote_word(d, i, side)
+                l["followed_by_a_historic_trade_on_its_side"] = BOTH_WORD if side == BOTH else "yes" if l["next_trade_is"] == "on its side" else "no"
                 out.append(l)
     return out
 
@@ -147,7 +147,7 @@ def base_rows(d, lines, entry_cols):
         out.append(_base_row(day, BASE_B, "", side, *_dirs(d, fired, side)))
     for nm in entry_cols:
         speaks, buy, sell = rp._flags(d["table"], nm)
-        for side, m in (("buy", buy), ("sell", sell)):
+        for side, m in (("buy", buy & ~sell), ("sell", sell & ~buy)):          # a buy+sell fire is in neither side's base
             out.append(_base_row(day, BASE_C, nm.split("__")[0], side, *_dirs(d, np.nonzero(speaks & m & ~none_open)[0], side)))
     return out
 
@@ -156,6 +156,9 @@ def rule_side_counts(day, lines):
     """(rule, side) -> [with, against, none] over the P11 fires of a trade day."""
     c = collections.defaultdict(lambda: [0, 0, 0])
     for l in lines:
+        if l["side"] == BOTH:
+            c[(l["rule"], BOTH)][0] += 1                    # its own column: the fires on both sides
+            continue
         c[(l["rule"], l["side"])][RESULTS.index(l["quote_next_change"])] += 1
     return c
 
@@ -182,6 +185,7 @@ def lean_against_base(rule_counts, bases, kinds, days=DAYS):
                     w = _stand(rw, ra, b["with"], b["against"])
                     row[f"against_base_{key}_{day}"] = w
                     words[key].append(w)
+                row[f"fires_on_both_sides_{day}"] = rule_counts[day].get((rule, BOTH), [0])[0]
                 c = bases[day][(BASE_C, rule, side)]
                 row[f"inside_a_trade_with_against_{day}"] = f"{c['with']} / {c['against']}"
             for key in ("a", "b"):

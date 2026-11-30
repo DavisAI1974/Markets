@@ -129,3 +129,19 @@ def test_the_lean_against_the_base_writes_the_four_counts_and_the_word_follows_f
         elif len(set(words)) == 1 and words[0] != "the same share as the base":
             assert r["the_same_side_of_the_base_on_all_three_days"] == "yes"
     assert "most rules lean with" in (made["out"] / "research-uncovered-fires-READ-FIRST.txt").read_text()
+
+
+def test_a_buy_sell_fire_has_one_line_its_own_column_and_is_in_no_with_against_cell_or_base(made):
+    d = "20231003"
+    lines = made["rd"](f"research-uncovered-fires-{d}.csv")
+    both = [l for l in lines if l["fire_word"] == "buy+sell"]
+    assert both and all(l["side"] == "buy+sell" and l["quote_next_change"] == uf.BOTH_WORD for l in both)
+    assert not any(l["side"] != "buy+sell" and l["fire_word"] == "buy+sell" for l in lines)
+    counts = [r for r in made["rd"]("research-uncovered-fires-counts.csv") if r["trade_day"] == d and r["split"] == "all fires" and r["what"] == "quote_next_change"]
+    assert sum(int(r["fires"]) for r in counts if r["word"] in ("with", "against", "none")) == len(lines) - len(both)
+    lean = made["rd"]("research-uncovered-fires-lean-against-base.csv")
+    assert sum(int(r[f"fires_on_both_sides_{d}"]) for r in lean if r["side"] == "buy") == len(both)
+    for r in lean:
+        w, a, *_ = (int(x) for x in r[f"four_counts_{d}"].split(" / "))
+        mine = sum(1 for l in lines if l["rule"] == r["rule"] and l["side"] == r["side"] and l["quote_next_change"] in ("with", "against"))
+        assert w + a == mine
