@@ -529,11 +529,11 @@ def test_07_6_the_asks_follow_the_document_as_it_stands_one_changed_word_makes_a
 
 # ---- the page beside the document (Greg, 2026-11-29, D1): where the page a rule version points at names no rule in a ---
 # ---- heading, the VERSIONS.md beside it at the same commit is used ----------------------------------------------------
-# These read the main session's SCRATCH copy of markets-data, commit 29629bb4, which is NOT in the real record (it was
-# never pushed): the three reads of Codex are loaded there. Where the folder is not there the checks SKIP, saying so.
+# These read the REAL record: the graph of markets-data commit 7a076b93 (the real write of ticket 07, which adds the three
+# reads of Codex and the 591 ties). Where the commit is not in the markets-data checkout the checks SKIP, saying so.
 
-SCRATCH_AT = "29629bb4"
-SCRATCH_ROOT = Path(os.environ.get("RULE_TIES_SCRATCH") or "/home/user/scr/markets-data")
+SCRATCH_AT = "7a076b93"
+SCRATCH_ROOT = Path(os.environ.get("MARKETS_DATA") or "/home/user/markets-data")
 PLATFORM = Path(os.environ.get("RULE_TIES_PLATFORM") or "/home/user/paper-trading-platform")
 VERSIONS_CX = "tasks/family-research-20261022/research-union-current/strategy-20261123-codex/VERSIONS.md"
 CX_COMMIT = "ad10921479e49678dd228b0f6b144dca3e610a0d"
@@ -543,8 +543,7 @@ CX_COMMIT = "ad10921479e49678dd228b0f6b144dca3e610a0d"
 def scratch(tmp_path_factory):
     if subprocess.run(["git", "-C", str(SCRATCH_ROOT), "cat-file", "-e", SCRATCH_AT + "^{commit}"],
                       capture_output=True).returncode != 0:
-        pytest.skip(f"SKIPPED, NOT PASSED: {SCRATCH_AT} is the main session's scratch commit, not in the real record; "
-                    f"it is not in {SCRATCH_ROOT}")
+        pytest.skip(f"SKIPPED, NOT PASSED: markets-data commit {SCRATCH_AT} (the real write of ticket 07) is not in {SCRATCH_ROOT}")
     if not PLATFORM.exists():
         pytest.skip(f"SKIPPED, NOT PASSED: no paper-trading-platform checkout at {PLATFORM}")
     work = tmp_path_factory.mktemp("scratchgraph")
@@ -650,23 +649,24 @@ def test_session_run_stays_for_an_agent_run_and_exactly_one_of_the_two_is_requir
     assert len(ties) == 503 and all(e["attrs"]["run"] == "run:0430" and "made_by" not in e["attrs"] for e in ties)
 
 
-# ---- what the scratch graph (29629bb4, NOT in the real record) gives with the new rule ------------------------------------
-# Counts read by the builder from `python3 -m tools.kgraph.rule_ties tie --run run:0368 --graph-dir <copy of 29629bb4's graph>`.
-# The scratch graph already holds the 503 ties of the seventeen CL versions (run:0368), so they come out unchanged.
+# ---- what the real graph at 7a076b93 gives with the rule ------------------------------------------------------------------
+# The graph of that commit already holds all 591 ties (503 of the seventeen CL versions and 88 of the thirteen CX ones), so
+# a tie run on a copy of it finds every one unchanged and writes nothing new. (The split 503 unchanged / 88 new was the state of
+# a scratch copy that was never pushed; the real write made both sets at once.)
 
 CX_TIES_ON_SCRATCH = {"CX01": 7, "CX02": 6, "CX03": 7, "CX04": 6, "CX05": 8, "CX06": 7, "CX07": 8, "CX08": 7,
                       "CX10": 6, "CX11": 7, "CX12": 7, "CX13": 6, "CX14": 6}
 
 
-def test_scratch_29629bb4_all_thirty_tie_591_ties_503_unchanged_88_new_and_a_second_run_writes_nothing(scratch, tmp_path):
+def test_real_7a076b93_a_tie_run_on_the_graph_finds_all_thirty_with_591_ties_each_unchanged_and_a_second_run_writes_nothing(scratch, tmp_path):
     _, d, graph = scratch
     dst = tmp_path / "graph"
     shutil.copytree(graph, dst)
-    first = rule_ties.tie(GraphStore(d["markets-data"], graph_dir=dst), d, "run:0368", "code:tools.kgraph.rule_ties@test")
-    second = rule_ties.tie(GraphStore(d["markets-data"], graph_dir=dst), d, "run:0368", "code:tools.kgraph.rule_ties@test")
+    first = rule_ties.tie(GraphStore(d["markets-data"], graph_dir=dst), d, None, "code:tools.kgraph.rule_ties@test", session="session_017eY1WQLVjVycxk3Y7SBxSZ")
+    second = rule_ties.tie(GraphStore(d["markets-data"], graph_dir=dst), d, None, "code:tools.kgraph.rule_ties@test", session="session_017eY1WQLVjVycxk3Y7SBxSZ")
     s = rule_ties.summary(first)
     assert (s["rule_versions"], s["with_ties"], s["without_ties"], s["ties"]) == (30, 30, 0, 591)
-    assert s["written"] == {"new": 88, "revised": 0, "unchanged": 503}
+    assert s["written"] == {"new": 0, "revised": 0, "unchanged": 591}
     assert rule_ties.summary(second)["written"] == {"new": 0, "revised": 0, "unchanged": 591}
     assert s["not_found"] == 0 and s["set_aside_closed_scope"] == 10
     got = {p["rule"]: len(p["tied"]) for p in first["plans"] if p["rule"].startswith("CX")}
