@@ -100,7 +100,7 @@ The consolidation step (below) for many reads, as three kept commands. `python3 
 one `reader-run-NNNN.json` each; it overwrites nothing and prints the deal and the count of readers. The main session hands each reader
 `tools/kgraph/CONSOLIDATION_READER_BRIEF.md` with its list: every part answered as its own whole visible message `{"part": K, "pairs": [...]}` (an
 empty list is a real answer). `python3 -m tools.kgraph.consolidate_driver take-all --dir <dir> --transcripts <folder of run-NNNN.jsonl[.gz] | NNNN=<file> ...>
---out graph/reads` ties each message to its part by the `part` key (by order only when the reader's pairs messages are as many as the parts dealt it),
+--out graph/reads` reads each message object by object with a JSON decoder (a reader may write several whole objects one after another in one message) and ties each object to its part by the `part` key (by order only when the reader's pairs objects are as many as the parts dealt it and none is one of several in a message; an object with no key in a message of several, text between objects that is not white space or a code fence, and one part answered twice with different pairs are refused), takes a message cut off at the limit up to the object it was cut in,
 refuses a part whose pairs are not all pairs of that part of the stored cut (wrong part) and a part whose message was cut off at the output limit, takes
 the others, and prints one line a part; it writes `run-NNNN-consolidation-<read>-part-KKK.json` and never writes over a file. `python3 -m
 tools.kgraph.consolidate_driver apply-all --dir <dir> --reads graph/reads` applies each taken part against the stored cut under the reader's run
