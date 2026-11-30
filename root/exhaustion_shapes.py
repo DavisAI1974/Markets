@@ -44,7 +44,9 @@ PLACE_DIGITS = 4
 PLACE = "afterwards/exhaustion-shapes/"
 WHY_PLACE = "a trade's length is known only at its end, so this is known only afterwards"
 SOURCE = "root.exhaustion_shapes over the stored crypto-ng-tick tables of the trade day"
-LINE_COLUMNS = ["moment_received_ns", "flow", "bought", "sold"]
+LINE_COLUMNS = ["moment_received_ns", "flow", "bought", "sold", "nothing_traded"]
+HUMP_COLUMNS = ["hump", "side", "began_received_ns", "ended_received_ns"]
+HUMP_COLOURS = dict(buy="#1f618d", sell="#b03a2e")                 # drawing only: a faint band for each hump, by its side
 WEEKDAY_TITLE = "Trade day %a %b %d, %Y"
 
 
@@ -65,6 +67,33 @@ def frame_starts(rows_folder, day: str) -> list:
     return [TR.edges(trades, k, s, last_tick, opens, closes)[0] for k in range(len(trades))]
 
 
+def hump_frame(humps: list, onset: int, end: int, last_tick: int) -> dict:
+    """THE FRAME SET BY THE LINE'S OWN HUMPS (a hump: a stretch the line stays on one side of zero). It starts at the beginning
+    of the hump BEFORE the hump under way at the trade's start, and ends at the trade's end or at the end of the hump under way
+    at the trade's end, whichever is later. No number of seconds is written. Where there is no hump before, it starts at the
+    first hump there is (and never later than the trade's own start)."""
+    began = [h["began_received_ns"] for h in humps]
+    ended = [h["ended_received_ns"] for h in humps]
+
+    def under(t):
+        i = int(np.searchsorted(began, t, "right")) - 1       # the last hump begun at or before t
+        return i if i >= 0 and (ended[i] is None or t < ended[i]) else None
+    at_start, at_end = under(onset), under(end)
+    if at_start is None:                                        # the line stood at zero or empty: the hump before is the last one over
+        over = [k for k in range(len(humps)) if ended[k] is not None and ended[k] <= onset]
+        before = over[-1] if over else None
+    else:
+        before = at_start - 1 if at_start > 0 else None
+    no_hump_before = before is None
+    first_hump = before if before is not None else at_start
+    first = onset if first_hump is None else min(began[first_hump], onset)
+    last = end if at_end is None else max(end, last_tick if ended[at_end] is None else ended[at_end])
+    inside = [humps[k]["hump"] for k in range(len(humps)) if began[k] <= last and (ended[k] is None or ended[k] > first)]
+    num = lambda k: None if k is None else humps[k]["hump"]
+    return dict(first=int(first), last=int(last), humps=inside, no_hump_before=no_hump_before, hump_before=num(before),
+                hump_at_start=num(at_start), hump_at_end=num(at_end))
+
+
 def _group_of(rows: list, extremes: int) -> None:
     """Each direction's N shortest and N longest ended trades by length; ties at the edge all taken."""
     for direction in ("up", "down"):
@@ -82,6 +111,42 @@ def _group_of(rows: list, extremes: int) -> None:
                 r["group"] = direction + "-long"
 
 
+KINDS = {"the next turn was filled: that fill ended this trade and started the next": "lead-in",
+         "the next turn was not filled; a trade on the other side came within the 30-second wait": "other-side",
+         "the next turn was not filled and the wait ran out: 30 seconds after the turn, at no tick": "wait-out"}
+KIND_ORDER = ("lead-in", "other-side", "wait-out")
+GROUPS12 = tuple(f"{k}-{d}-{e}" for k in KIND_ORDER for d in ("up", "down") for e in ("short", "long"))
+THE_30_SECONDS = ("the 30 seconds of the wait is a setting of the stored program, carried from the crypto work: the other-side and "
+                  "wait-out kinds and every wait-out length rest on it")
+
+
+def _group_by_ending(rows: list, extremes: int) -> list:
+    """The twelve groups: inside each kind of ending and each direction, the N shortest and the N longest by length (ties at the edge
+    all taken). Where a kind and direction hold fewer than 2N trades, half go to each (returned, so the receipt says so)."""
+    halves = []
+    for r in rows:
+        checks.need(r["ended"] in KINDS, f"trade {r['trade']}: an unknown way of ending: {r['ended']}")
+        r["kind_of_ending"] = KINDS[r["ended"]]
+    for kind in KIND_ORDER:
+        for direction in ("up", "down"):
+            mine = sorted((r for r in rows if r["kind_of_ending"] == kind and r["direction"] == direction and r["length_seconds"] is not None),
+                          key=lambda r: (r["length_seconds"], r["trade"]))
+            for place, r in enumerate(mine, 1):
+                r["place_by_length_in_kind_direction"] = place
+            if len(mine) >= 2 * extremes:
+                low, high = mine[extremes - 1]["length_seconds"], mine[-extremes]["length_seconds"]
+                for r in mine:
+                    if r["length_seconds"] <= low:
+                        r["group_by_ending"] = f"{kind}-{direction}-short"
+                    elif r["length_seconds"] >= high:
+                        r["group_by_ending"] = f"{kind}-{direction}-long"
+            else:
+                halves.append(dict(kind=kind, direction=direction, trades=len(mine), short=len(mine) // 2, long=len(mine) - len(mine) // 2))
+                for i, r in enumerate(mine):
+                    r["group_by_ending"] = f"{kind}-{direction}-" + ("short" if i < len(mine) // 2 else "long")
+    return halves
+
+
 def build(rows_folder: Path, day: str, extremes: int) -> list:
     s, trades, line, last_tick = _stored(rows_folder, day)
     opens, closes = trade_day_bounds(parse_trade_day(day))
@@ -89,6 +154,9 @@ def build(rows_folder: Path, day: str, extremes: int) -> list:
     flow = [None if v is None or v != v else v for v in line["flow"]]
     bought, sold = line["bought"], line["sold"]
     place = {int(p): k for k, p in enumerate(s["position"].tolist())}
+    humps = LR.table(rows_folder / "crypto-ng-tick" / f"crypto-ng-tick-humps-{day}.parquet", HUMP_COLUMNS)
+    humps = [dict(zip(HUMP_COLUMNS, v)) for v in zip(*(humps[c] for c in HUMP_COLUMNS))]
+    nothing = line["nothing_traded"]
     rows = []
     for k, t in enumerate(trades):
         start = t["onset_received_ns"]
@@ -108,6 +176,13 @@ def build(rows_folder: Path, day: str, extremes: int) -> list:
             end_price = float(s["price"][place[t["end_position_on_tape"]]])
         went = ("no end price: it ended at no tick, or is still open" if end_price is None or start_price is None else
                 "up" if end_price > start_price else "down" if end_price < start_price else "the same")
+        hf = hump_frame(humps, start, end, last_tick)
+        ha, hb = int(np.searchsorted(at, hf["first"], "left")), int(np.searchsorted(at, hf["last"], "right"))
+        hidx = range(ha, hb)
+        hvalues = [flow[i] for i in hidx]
+        hfar = [(abs(v), -j) for j, v in enumerate(hvalues) if v is not None]
+        hstand = int(np.searchsorted(at[ha:hb], start, "right")) - 1
+        hend = int(np.searchsorted(at[ha:hb], end, "right")) - 1
         rows.append(dict(
             trade=t["trade"], side=t["side"], direction=DIRECTION[t["side"]], onset_received_ns=start,
             end_received_ns=t["end_received_ns"], ended=t["ended"], open_at_the_last_tick=open_,
@@ -117,36 +192,63 @@ def build(rows_folder: Path, day: str, extremes: int) -> list:
             arc_received_ns=[int(at[i]) for i in idx], arc_seconds_from_start=[(int(at[i]) - start) / NS_PER_SECOND for i in idx],
             arc_flow=values, arc_bought=[bought[i] for i in idx], arc_sold=[sold[i] for i in idx],
             arc_start_read_index=stand if stand >= 0 else None,
-            arc_furthest_index=-max(far)[1] if far else None, arc_furthest_in_the_run_index=-max(far_run)[1] if far_run else None))
+            arc_furthest_index=-max(far)[1] if far else None, arc_furthest_in_the_run_index=-max(far_run)[1] if far_run else None,
+            hump_frame_first_ns=hf["first"], hump_frame_last_ns=hf["last"],
+            hump_frame_received_ns=[int(at[i]) for i in hidx], hump_frame_seconds_from_start=[(int(at[i]) - start) / NS_PER_SECOND for i in hidx],
+            hump_frame_flow=hvalues, hump_frame_bought=[bought[i] for i in hidx], hump_frame_sold=[sold[i] for i in hidx],
+            hump_frame_nothing_traded=[nothing[i] for i in hidx],
+            hump_frame_start_read_index=hstand if hstand >= 0 else None, hump_frame_end_read_index=hend if hend >= 0 else None,
+            hump_frame_furthest_index=-max(hfar)[1] if hfar else None, hump_frame_humps=hf["humps"],
+            hump_frame_hump_before=hf["hump_before"], hump_frame_hump_at_start=hf["hump_at_start"],
+            hump_frame_hump_at_end=hf["hump_at_end"], hump_frame_no_hump_before=hf["no_hump_before"]))
     _group_of(rows, extremes)
+    for r in rows:
+        r.setdefault("group_by_ending", None)
+        r.setdefault("place_by_length_in_kind_direction", None)
+    build.halves = _group_by_ending(rows, extremes)
     return rows
 
 
-def draw(path: Path, row: dict, title: str) -> dict:
+def draw(path: Path, row: dict, title: str, humps: list) -> dict:
+    """One trade, one graph: its hump frame's reads as points joined in order, a zero line, a faint band for each hump, a mark at the
+    trade's start, one at its end (always inside the frame) and a star at the read furthest from zero inside the frame."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    x = np.array(row["arc_seconds_from_start"], float)
-    y = np.array([np.nan if v is None else v for v in row["arc_flow"]], float)
+    onset = row["onset_received_ns"]
+    sec = lambda ns: (ns - onset) / NS_PER_SECOND
+    x = np.array(row["hump_frame_seconds_from_start"], float)
+    y = np.array([np.nan if v is None else v for v in row["hump_frame_flow"]], float)
+    left, right = sec(row["hump_frame_first_ns"]), sec(row["hump_frame_last_ns"])
+    end_ns = row["end_received_ns"] if row["end_received_ns"] is not None else row["arc_last_ns"]
     figure, axis = plt.subplots(figsize=(7.2, 4.2))
-    axis.plot(x, y, "-o", color="#1f618d", lw=1, ms=2.5)                 # every read a point, joined in order, nothing smoothed
+    for h in humps:                                                      # a faint band for each hump: its beginning and its end
+        a = h["began_received_ns"]
+        b = h["ended_received_ns"] if h["ended_received_ns"] is not None else row["hump_frame_last_ns"]
+        if h["hump"] in row["hump_frame_humps"]:
+            axis.axvspan(max(sec(a), left), min(sec(b), right), color=HUMP_COLOURS[h["side"]], alpha=0.10, lw=0)
+    axis.plot(x, y, "-o", color="#17202a", lw=1, ms=2.5)                 # every read a point, joined in order, nothing smoothed
     axis.axhline(0, color="#aab7b8", lw=LR.THIN)                         # the zero line
     axis.axvline(0, color="#1e8449", lw=LR.THIN, ls="--")                # the trade's start
-    end = (row["arc_last_ns"] - row["onset_received_ns"]) / NS_PER_SECOND
+    end = sec(end_ns)
     axis.axvline(end, color="#922b21", lw=LR.THIN, ls="--")              # the trade's end
-    far = row["arc_furthest_index"]
+    far = row["hump_frame_furthest_index"]
+    star = None
     if far is not None:
-        axis.scatter([x[far]], [y[far]], marker="*", s=120, color="#b7950b", zorder=LR.ON_TOP)   # furthest from zero
-    axis.set_xlim(float(x.min()) if len(x) else 0, end)
+        star = float(x[far])
+        axis.scatter([star], [y[far]], marker="*", s=120, color="#b7950b", zorder=LR.ON_TOP)   # furthest from zero in the frame
+    axis.set_xlim(left, right)
     axis.set_ylim(*LR.scale(y))
     axis.set_xlabel("seconds from the trade's start (each read at its own nanosecond)")
     axis.set_ylabel("the line as stored (above zero: buying)")
     axis.grid(alpha=LR.FAINT)
     axis.set_title(title, fontsize=LR.BIG)
+    limits = tuple(float(v) for v in axis.get_xlim())
     figure.savefig(path, dpi=LR.DPI, bbox_inches="tight")
     plt.close(figure)
     raw = Path(path).read_bytes()
-    return dict(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    return dict(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(), frame_first_ns=row["hump_frame_first_ns"],
+                frame_last_ns=row["hump_frame_last_ns"], x_limits_seconds=list(limits), end_mark_seconds=end, star_seconds=star)
 
 
 def _sha256(path: Path) -> str:
@@ -163,28 +265,37 @@ def run(day, rows_folder, out, extremes: int = 25) -> dict:
                 f"--out {out} is inside --rows {rows_folder}: nothing is written")
     checks.need(extremes >= 1, "--extremes is a count of one or more")
     rows = build(rows_folder, day, extremes)
+    humps = LR.table(rows_folder / "crypto-ng-tick" / f"crypto-ng-tick-humps-{day}.parquet", HUMP_COLUMNS)
+    humps = [dict(zip(HUMP_COLUMNS, v)) for v in zip(*(humps[c] for c in HUMP_COLUMNS))]
     out.mkdir(parents=True, exist_ok=True)
     made, files = [], []
     try:
         name = f"research-exhaustion-arcs-{day}.parquet"
         types = dict(arc_received_ns=pa.list_(pa.int64()), arc_seconds_from_start=pa.list_(pa.float64()),
                      arc_flow=pa.list_(pa.float64()), arc_bought=pa.list_(pa.int64()), arc_sold=pa.list_(pa.int64()),
-                     place_by_length_in_direction=pa.int64(), group=pa.string(), end_received_ns=pa.int64(),
+                     place_by_length_in_direction=pa.int64(), group=pa.string(), group_by_ending=pa.string(),
+                     place_by_length_in_kind_direction=pa.int64(), end_received_ns=pa.int64(),
                      length_seconds=pa.float64(), tape_price_at_start=pa.float64(), tape_price_at_end=pa.float64(),
-                     arc_start_read_index=pa.int64(), arc_furthest_index=pa.int64(), arc_furthest_in_the_run_index=pa.int64())
+                     arc_start_read_index=pa.int64(), arc_furthest_index=pa.int64(), arc_furthest_in_the_run_index=pa.int64(),
+                     hump_frame_received_ns=pa.list_(pa.int64()), hump_frame_seconds_from_start=pa.list_(pa.float64()),
+                     hump_frame_flow=pa.list_(pa.float64()), hump_frame_bought=pa.list_(pa.int64()), hump_frame_sold=pa.list_(pa.int64()),
+                     hump_frame_nothing_traded=pa.list_(pa.bool_()), hump_frame_humps=pa.list_(pa.int64()),
+                     hump_frame_start_read_index=pa.int64(), hump_frame_end_read_index=pa.int64(), hump_frame_furthest_index=pa.int64(),
+                     hump_frame_hump_before=pa.int64(), hump_frame_hump_at_start=pa.int64(), hump_frame_hump_at_end=pa.int64())
         table = pa.table({k: pa.array([r[k] for r in rows], types.get(k)) for k in rows[0]})
         made.append(out / name)
         pq.write_table(table, out / name, compression="zstd")
         files.append(dict(path=name, rows=len(rows), bytes=(out / name).stat().st_size, sha256=_sha256(out / name), source=SOURCE,
                           to_be_placed=PLACE, why=WHY_PLACE))
-        grouped = [r for r in rows if r["group"]]
+        grouped = [r for r in rows if r["group_by_ending"]]
         names = {}
-        for r in sorted(grouped, key=lambda r: (GROUPS.index(r["group"]), r["place_by_length_in_direction"])):
-            pic = "exhaustion-shape-%s-%s-%0*d-trade%05d.png" % (day, r["group"], PLACE_DIGITS, r["place_by_length_in_direction"], r["trade"])
+        for r in sorted(grouped, key=lambda r: (GROUPS12.index(r["group_by_ending"]), r["place_by_length_in_kind_direction"])):
+            pic = "exhaustion-shape-%s-%s-%0*d-trade%05d.png" % (day, r["group_by_ending"], PLACE_DIGITS,
+                                                                  r["place_by_length_in_kind_direction"], r["trade"])
             title = "%s. Trade %d, group %s, %.3f seconds long, side %s." % (
-                parse_trade_day(day).strftime(WEEKDAY_TITLE), r["trade"], r["group"], r["length_seconds"], r["side"])
+                parse_trade_day(day).strftime(WEEKDAY_TITLE), r["trade"], r["group_by_ending"], r["length_seconds"], r["side"])
             made.append(out / pic)
-            got = draw(out / pic, r, title)
+            got = draw(out / pic, r, title, humps)
             files.append(dict(path=pic, rows=None, source=SOURCE, to_be_placed=PLACE, why=WHY_PLACE, **got))
             names[pic] = r["trade"]
     except BaseException:
@@ -192,16 +303,25 @@ def run(day, rows_folder, out, extremes: int = 25) -> dict:
             p.unlink(missing_ok=True)
         raise
     by_group = {}
-    for g in GROUPS:
-        mine = [r for r in rows if r["group"] == g]
-        by_group[g] = dict(trades=len(mine), shortest_seconds=min(r["length_seconds"] for r in mine),
-                           longest_seconds=max(r["length_seconds"] for r in mine), pictures=len(mine))
+    for g in GROUPS12:
+        mine = [r for r in rows if r["group_by_ending"] == g]
+        by_group[g] = dict(trades=len(mine), shortest_seconds=min((r["length_seconds"] for r in mine), default=None),
+                           longest_seconds=max((r["length_seconds"] for r in mine), default=None), pictures=len(mine))
+    by_kind = {k: sum(r["kind_of_ending"] == k for r in rows) for k in KIND_ORDER}
     receipt = dict(
         what="the exhaustion line's own arc over the run of each historic trade, in four groups by the extremes; counts only; "
              "no winner or loser, no money or price result of the program is read or written",
         trade_day=day, trades=len(rows), trades_up=sum(r["direction"] == "up" for r in rows),
         trades_down=sum(r["direction"] == "down" for r in rows), trades_open_at_the_last_tick=sum(r["open_at_the_last_tick"] for r in rows),
         trades_that_ended_at_no_tick_with_no_end_price=sum(r["tape_price_at_end"] is None and not r["open_at_the_last_tick"] for r in rows),
+        trades_with_no_hump_before=sum(r["hump_frame_no_hump_before"] for r in rows),
+        trades_with_no_hump_before_numbers=[r["trade"] for r in rows if r["hump_frame_no_hump_before"]],
+        frame="the hump frame: from the beginning of the hump before the hump under way at the trade's start, to the trade's end or the end of "
+              "the hump under way at its end, whichever is later (crypto-ng-tick-humps); no number of seconds is written; the old frame "
+              "(arc_*) is kept beside it",
+        trades_by_kind_of_ending=by_kind, groups_made_by_halves=build.halves, the_30_seconds=THE_30_SECONDS,
+        groups_by_ending_are="inside each kind of ending and each direction the N shortest and N longest by length; where fewer than 2N, half go to each",
+        old_groups="the four groups of the first version (column `group`) stay in the table; its pictures are replaced by these",
         extremes_asked=extremes, extremes_is="a count of trades for each direction at each end, Greg's to change; ties at the edge are all taken",
         groups=by_group, pictures_asked=len(grouped), pictures_drawn=len(names),
         marks_in_a_picture="a dashed line at the trade's start (green), one at its end (red), a star where the line stood furthest from zero within the arc, a zero line",
