@@ -207,3 +207,119 @@ def test_apply_all_applies_each_taken_part_against_the_stored_cut_goes_on_past_a
     said = capsys.readouterr().out
     assert "STILL UNANSWERED: none" in said and f"{READ} | " in said and "through the step" in said
     assert GraphStore(world["root"], graph_dir=scratch).node(consolidate.task_id(READ)) is not None
+
+
+# ==== C2: a reader that wrote several whole objects, one after another, in ONE visible message (runs 506 and 509 at ae3f75e8) ====
+C3 = "ae3f75e8"
+DEAL = "tasks/family-research-20261022/research-union-current/paper-trading-20261123/run-plans/briefs-s37-20261130/cons3-deal"
+TR = "tasks/family-research-20261022/research-union-current/paper-trading-20261123/transcripts"
+
+
+def _git(commit, rel):
+    r = subprocess.run(["git", "-C", str(data_root()), "show", f"{commit}:{rel}"], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"{rel} is not at markets-data commit {commit}")
+    return r.stdout
+
+
+@pytest.fixture(scope="module")
+def real3(tmp_path_factory):
+    d = tmp_path_factory.mktemp("c3")
+    deal = d / "deal"
+    deal.mkdir()
+    tr = d / "tr"
+    tr.mkdir()
+    for run, read in ((506, "run:0479"), (509, "run:0480")):
+        r = json.loads(_git(C3, f"{DEAL}/reader-run-{run:04d}.json"))
+        cutf = deal / f"{read.replace(':', '-')}.cut.json"
+        cutf.write_bytes(_git(C3, f"{DEAL}/{read.replace(':', '-')}.cut.json"))
+        r["cut"] = str(cutf)                                           # the kept cut, at its place in the scratch copy of the deal
+        (deal / f"reader-run-{run:04d}.json").write_text(json.dumps(r), encoding="utf-8")
+        (tr / f"run-{run:04d}.jsonl.gz").write_bytes(_git(C3, f"{TR}/run-{run:04d}.jsonl.gz"))
+    return {"deal": deal, "tr": tr, "d": d}
+
+
+def objects_of(text):
+    """The whole objects of a message, walked with a JSON decoder (the check's own walk, to know what the reader wrote)."""
+    out, i, dec = [], 0, json.JSONDecoder()
+    while True:
+        i = text.find("{", i)
+        if i < 0:
+            return out
+        obj, i = dec.raw_decode(text, i)
+        out.append(obj)
+
+
+def texts_of(path):
+    out = []
+    for ln in gzip.open(path, "rt", encoding="utf-8"):
+        r = json.loads(ln)
+        c = (r.get("message") or {}).get("content")
+        if r.get("type") == "assistant" and isinstance(c, list):
+            out += [x["text"] for x in c if x.get("type") == "text"]
+    return out
+
+
+def test_c2_runs_506_and_509_wrote_their_answers_as_several_objects_in_one_message_and_each_part_is_taken_with_its_own_pairs(real3, tmp_path):
+    lines = consolidate_driver.take_all(real3["deal"], [str(real3["tr"])], tmp_path / "reads")
+    for run in (506, 509):
+        wrote = [o for t in texts_of(real3["tr"] / f"run-{run:04d}.jsonl.gz") for o in objects_of(t) if "pairs" in o]
+        assert [o["part"] for o in wrote] == [1, 2, 3, 4, 5]                          # the real answers: five whole objects each
+        mine = sorted((x for x in lines if x["run"] == run), key=lambda x: x["part"])
+        assert [x["state"] for x in mine] == ["taken"] * 5, [x.get("reason") for x in mine]
+        for x, o in zip(mine, wrote):
+            got = json.loads(Path(x["file"]).read_text(encoding="utf-8"))
+            assert got == {"pairs": o["pairs"]} and x["pairs"] == len(o["pairs"])
+        assert any(x["objects_in_message"] > 1 for x in mine)                       # at least one was taken as one of several in one message
+
+
+def _modified(real3, tmp_path, edit, run=506):
+    """change: run `run`'s real transcript with the text of its LAST plain message rewritten by `edit(text)` (and, if edit returns a pair,
+    its stop_reason set); everything else as the real record has it. The deal is the real reader file."""
+    rows = [json.loads(ln) for ln in gzip.open(real3["tr"] / f"run-{run:04d}.jsonl.gz", "rt", encoding="utf-8")]
+    last = max(i for i, r in enumerate(rows) if r.get("type") == "assistant" and any(x.get("type") == "text" for x in r["message"]["content"]))
+    for x in rows[last]["message"]["content"]:
+        if x.get("type") == "text":
+            res = edit(x["text"])
+            x["text"], stop = res if isinstance(res, tuple) else (res, None)
+            if stop:
+                rows[last]["message"]["stop_reason"] = stop
+    d = tmp_path / "tr"
+    d.mkdir()
+    (d / f"run-{run:04d}.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    deal = tmp_path / "deal"
+    deal.mkdir()
+    shutil.copy(real3["deal"] / f"reader-run-{run:04d}.json", deal)
+    return {x["part"]: x for x in consolidate_driver.take_all(deal, [str(d)], tmp_path / "reads") if x["part"] is not None}, \
+        consolidate_driver.take_all(deal, [str(d)], tmp_path / "reads2")
+
+
+def test_c2_an_object_with_no_part_key_in_a_message_of_several_is_refused_and_the_keyed_ones_are_taken(real3, tmp_path):
+    st, all_lines = _modified(real3, tmp_path, lambda t: t.replace('{"part": 5,', '{'))
+    assert [st[i]["state"] for i in (1, 2, 3, 4)] == ["taken"] * 4 and st[5]["state"] == "refused"
+    assert any(x["part"] is None and "no part key" in x["reason"] for x in all_lines)
+
+
+def test_c2_the_same_part_twice_with_different_pairs_is_refused_naming_both_and_with_the_same_pairs_it_is_taken_once(real3, tmp_path):
+    st, _ = _modified(real3, tmp_path, lambda t: t.replace('{"part": 5,', '{"part": 4,'))
+    assert st[4]["state"] == "refused" and "twice" in st[4]["reason"] and "object 1" in st[4]["reason"] and "object 2" in st[4]["reason"]
+    assert st[5]["state"] == "refused" and [st[i]["state"] for i in (1, 2, 3)] == ["taken"] * 3
+    st, _ = _modified(real3, tmp_path / "same", lambda t: t + "\n\n" + t.split("\n\n")[0]) if (tmp_path / "same").mkdir() is None else (None, None)
+    assert st[4]["state"] == "taken"
+
+
+def test_c2_text_between_objects_is_refused_unless_it_is_white_space_or_a_code_fence(real3, tmp_path):
+    st, _ = _modified(real3, tmp_path, lambda t: t.replace("\n\n{", "\n\nand now the next part:\n{"))
+    assert st[4]["state"] == "refused" and st[5]["state"] == "refused" and "between" in st[4]["reason"]
+    assert [st[i]["state"] for i in (1, 2, 3)] == ["taken"] * 3
+    st, _ = _modified(real3, tmp_path / "fence", lambda t: "```json\n" + t.replace("\n\n{", "\n```\n\n```json\n{") + "\n```") if (tmp_path / "fence").mkdir() is None else (None, None)
+    assert [st[i]["state"] for i in (1, 2, 3, 4, 5)] == ["taken"] * 5
+
+
+def test_c2_a_message_cut_off_at_the_limit_loses_only_the_object_it_was_cut_in(real3, tmp_path):
+    def cut(t):
+        i = t.index('{"part": 5,')
+        return t[:i + len('{"part": 5, "pairs": [')], "max_tokens"
+    st, _ = _modified(real3, tmp_path, cut)
+    assert st[4]["state"] == "taken" and [st[i]["state"] for i in (1, 2, 3)] == ["taken"] * 3
+    assert st[5]["state"] == "refused" and "cut off at the output limit" in st[5]["reason"]

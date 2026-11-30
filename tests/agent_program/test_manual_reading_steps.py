@@ -70,4 +70,12 @@ def test_the_manual_names_the_three_consolidation_driver_commands_their_flags_an
         assert all(f in flat and f in helped for f in flags), verb
     assert "CONSOLIDATION_READER_BRIEF.md" in flat and '"part": K' in flat
     brief = (Path(__file__).resolve().parents[2] / "tools/kgraph/CONSOLIDATION_READER_BRIEF.md").read_text(encoding="utf-8")
-    assert '"part"' in brief and "80 words" in brief and "reader-run-" in brief and "SAME reply" in brief
+    assert '"part"' in brief and "80 words" in brief and "reader-run-" in brief and "ONE reply" in brief
+
+
+def test_the_reader_brief_says_one_object_a_part_each_with_its_key_and_never_a_part_split_over_two_messages():
+    brief = re.sub(r"\s+", " ", (Path(__file__).resolve().parents[2] / "tools/kgraph/CONSOLIDATION_READER_BRIEF.md").read_text(encoding="utf-8"))
+    assert "One object a part, every object with its \"part\" key" in brief and "NEVER split a part over two messages" in brief
+    assert "several objects one after another in ONE reply" in brief and "loses only the object it was cut in" in brief
+    flat = re.sub(r"\s+", " ", TEXT)
+    assert "object by object with a JSON decoder" in flat

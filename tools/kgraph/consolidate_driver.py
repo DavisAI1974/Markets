@@ -85,21 +85,39 @@ def _dealt(d: Path) -> list[dict]:
     return [json.loads(f.read_text(encoding="utf-8")) for f in sorted(Path(d).glob("reader-run-*.json"))]
 
 
-def _pairs_json_of(text: str) -> dict | None:
-    t = text.strip()
-    for i, ch in enumerate(t):
-        if ch == "{":
-            try:
-                d = json.JSONDecoder().raw_decode(t[i:])[0]
-            except ValueError:
-                continue
-            if isinstance(d, dict) and isinstance(d.get("pairs"), list):
-                return d
-    return None
+_FENCE = re.compile(r"```[A-Za-z]*")
+
+
+def _objects_of(text: str, cut_off: bool) -> tuple[list[dict], str | None]:
+    """The pairs objects ({"pairs": [...]}, with or without a "part" key) of one message, read object by object with a JSON decoder walking
+    the text (never a split on blank lines), in order: [{"part", "pairs", "cut"}]. A message that was cut off at the limit loses only the
+    object it was cut in: the whole objects before it are returned, and the cut one as {"cut": True, "part": <the key it got to write>}.
+    The second value is the first stretch of text between two objects that is not white space or a code fence (None when there is none)."""
+    dec, i, out, end, bad = json.JSONDecoder(), 0, [], None, None
+    while True:
+        i = text.find("{", i)
+        if i < 0:
+            return out, bad
+        try:
+            d, j = dec.raw_decode(text, i)
+        except ValueError:
+            if cut_off and '"pairs"' in text[i:]:
+                m = re.search(r'"part"\s*:\s*(\d+)', text[i:])
+                out.append({"cut": True, "part": int(m.group(1)) if m else None, "pairs": None})
+                return out, bad
+            i += 1
+            continue
+        if isinstance(d, dict) and isinstance(d.get("pairs"), list):
+            k = d.get("part")
+            if out and bad is None and (_FENCE.sub("", text[end:i]).strip()):
+                bad = text[end:i].strip()[:60]
+            out.append({"cut": False, "part": k if isinstance(k, int) and not isinstance(k, bool) else None, "pairs": d["pairs"]})
+            end = j
+        i = j
 
 
 def _messages(transcript) -> list[dict]:
-    """The reader's visible pairs-JSON messages in order: {"pos", "cut", "part" (the key it carries, or None), "pairs"}."""
+    """The reader's visible pairs messages in order: {"pos", "objects": [...], "bad_between"}."""
     import gzip
     opener = gzip.open if str(transcript).endswith(".gz") else open
     out, pos = [], 0
@@ -117,13 +135,9 @@ def _messages(transcript) -> list[dict]:
                 if it.get("type") != "text" or not isinstance(it.get("text"), str):
                     continue
                 pos += 1
-                d = _pairs_json_of(it["text"])
-                if d is not None:
-                    k = d.get("part")
-                    out.append({"pos": pos, "cut": False, "part": k if isinstance(k, int) and not isinstance(k, bool) else None, "pairs": d["pairs"]})
-                elif msg.get("stop_reason") == "max_tokens" and '"pairs"' in it["text"]:
-                    m = re.search(r'"part"\s*:\s*(\d+)', it["text"])
-                    out.append({"pos": pos, "cut": True, "part": int(m.group(1)) if m else None, "pairs": None})
+                objs, bad = _objects_of(it["text"], msg.get("stop_reason") == "max_tokens")
+                if objs:
+                    out.append({"pos": pos, "objects": objs, "bad_between": bad})
     return out
 
 
@@ -161,29 +175,54 @@ def take_all(d: Path, transcripts: list[str], reads: Path) -> list[dict]:
             continue
         cut = json.loads(Path(r["cut"]).read_text(encoding="utf-8"))
         msgs = _messages(tr[run])
-        by_order = len(msgs) == len(nums)
+        objs = [dict(o, pos=m["pos"], j=j, of=len(m["objects"]), bad=m["bad_between"]) for m in msgs for j, o in enumerate(m["objects"], 1)]
+        by_order = len(objs) == len(nums)
         bound: dict[int, list] = {k: [] for k in nums}
-        for i, m in enumerate(msgs):
-            k = m["part"] if m["part"] is not None else (nums[i] if by_order else None)
+        for i, o in enumerate(objs):
+            where = f"message {o['pos']}" + (f" object {o['j']} of {o['of']}" if o["of"] > 1 else "")
+            if o["of"] > 1 and o["bad"]:
+                why = f"text between the objects of the message is not white space or a code fence ({o['bad']!r}): the message is refused ({where})"
+                k = o["part"]
+                if k in bound:
+                    lines.append({**base, "part": k, "state": "refused", "reason": why})
+                    bound[k] = None
+                else:
+                    lines.append({**base, "part": None, "state": "refused", "reason": why})
+                continue
+            if o["part"] is not None:
+                k = o["part"]
+            elif o["of"] > 1:
+                lines.append({**base, "part": None, "state": "refused", "reason": f"an object with no part key in a message of several ({where}): it cannot be tied to a part"})
+                continue
+            else:
+                k = nums[i] if by_order else None
             if k is None:
                 continue
-            if k in bound:
-                bound[k].append(m)
-            else:
-                lines.append({**base, "part": k, "state": "refused", "reason": f"a message names part {k}, which is not dealt to the reader run {run:04d} (its parts: {nums})"})
+            if k not in bound:
+                lines.append({**base, "part": k, "state": "refused", "reason": f"an object names part {k}, which is not dealt to the reader run {run:04d} (its parts: {nums}; {where})"})
+            elif bound[k] is not None:
+                bound[k].append(dict(o, where=where))
         for k in nums:
             out = _reads_file(reads, run, read, k)
             ms = bound[k]
+            if ms is None:
+                continue                                                                   # refused above (text between objects)
             if not ms:
-                why = (f"cannot tell which part: the reader wrote {len(msgs)} pairs messages for the {len(nums)} parts dealt it and the messages carry no part key"
-                       if msgs and not by_order and any(m["part"] is None for m in msgs) else
+                why = (f"cannot tell which part: the reader wrote {len(objs)} pairs objects for the {len(nums)} parts dealt it and some carry no part key"
+                       if objs and not by_order and any(o["part"] is None for o in objs) else
                        f"no answer: no message of the transcript is the pairs JSON for part {k}")
                 lines.append({**base, "part": k, "state": "refused", "reason": why})
                 continue
-            m = ms[-1]                                                                    # the newest message for the part
+            m = ms[-1]                                                                     # the newest object for the part
             if m["cut"]:
                 lines.append({**base, "part": k, "state": "refused",
-                              "reason": f"the reader's answer for part {k} (message {m['pos']} of its plain messages) was cut off at the output limit: read the part again as a smaller part"})
+                              "reason": f"the reader's answer for part {k} ({m['where']}) was cut off at the output limit: read the part again as a smaller part"})
+                continue
+            whole = [o for o in ms if not o["cut"]]
+            differing = [o for o in whole[1:] if o["pairs"] != whole[0]["pairs"]]
+            if differing:
+                lines.append({**base, "part": k, "state": "refused",
+                              "reason": f"part {k} is answered twice with different pairs: {whole[0]['where']} and {differing[0]['where']}"})
                 continue
             why = _check_pairs(m["pairs"], cut, k)
             if why:
@@ -193,7 +232,8 @@ def take_all(d: Path, transcripts: list[str], reads: Path) -> list[dict]:
                 lines.append({**base, "part": k, "state": "refused", "reason": f"not overwriting {out}"})
                 continue
             out.write_text(json.dumps({"pairs": m["pairs"]}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-            lines.append({**base, "part": k, "state": "taken", "pairs": len(m["pairs"]), "file": str(out), "older_messages": len(ms) - 1})
+            lines.append({**base, "part": k, "state": "taken", "pairs": len(m["pairs"]), "file": str(out), "older_messages": len(ms) - 1,
+                          "objects_in_message": m["of"]})
     return lines
 
 
@@ -264,9 +304,11 @@ def main(argv=None) -> int:
             res = take_all(Path(a.dir), a.transcripts, Path(a.out))
             for x in res:
                 head = f"run {x['run']:04d} {x['read']} part {x['part']}"
-                print(f"TAKEN    {head}  pairs {x['pairs']}" + (f"  (passed over {x['older_messages']} older message(s) for it)" if x["older_messages"] else "")
+                head = head.replace("part None", "part ?")
+                print(f"TAKEN    {head}  pairs {x['pairs']}" + (f"  (one of {x['objects_in_message']} objects in one message)" if x["objects_in_message"] > 1 else "")
+                      + (f"  ({x['older_messages']} repeat(s) of the same answer)" if x["older_messages"] else "")
                       if x["state"] == "taken" else f"REFUSED  {head}  {x['reason']}")
-            again = [f"{x['read']} part {x['part']}" for x in res if x["state"] != "taken"]
+            again = [f"{x['read']} part {x['part'] if x['part'] is not None else '?'}" for x in res if x["state"] != "taken"]
             print(f"{len(res) - len(again)} taken, {len(again)} refused" + (": to be read again: " + ", ".join(again) if again else ""))
         else:
             dirs = repo_dirs(store.data_root, a.markets, a.platform)
