@@ -2,7 +2,7 @@
 
 Real things only. The claims are the real claim files of PAPER/claims-20261124/decider_v1 (registered by run:0002, a
 real builder run); the reviewers are the real runs run:0003 and run:0005; the outcome-bearing record handed over is
-the real journal (events.jsonl) of the feed-only live run 20261124T011440Z, tracked in markets-data. The one case the
+the real journal (events.jsonl) of the own platform's kept run 89be2dcca36f406aa4490669cadbcdaf on trade day 2023-10-02, tracked in markets-data. The one case the
 real record does not hold (a second revision of a claim) is in ONE separated section at the foot of this file, as a COPY
 of a real claim file with exactly one thing changed, said in a `# change:` comment there.
 The challenge files are this test's own text about the real claim. Every write goes to a scratch copy of the graph made
@@ -26,8 +26,9 @@ from .realrecords import GRAPH_COMMIT, PAPER, data_root, graph_at_commit
 
 PROPOSER, REVIEWER, REVIEWER2 = "run:0002", "run:0003", "run:0005"
 R0 = "0f33fec49f8c4905b6c212912077d439"
-# a real record tracked in markets-data (the journal of a feed-only live run); the commit is the one that last changed it
-JOURNAL = f"{PAPER}/live-runs/feed-only-20261124T011440Z/events.jsonl"
+# a real record tracked in markets-data: the journal of a kept run of our own platform on the stored tape of trade day 2023-10-02 (the
+# 30-minute test with the second decider, run 89be2dcca36f406aa4490669cadbcdaf); the commit is the one that last changed it
+JOURNAL = f"{PAPER}/trials-20261129/30-minute-test-decider-v2-89be2dcca36f406aa4490669cadbcdaf/events.jsonl"
 CLAIMS = f"{PAPER}/claims-20261124/decider_v1"
 PLATFORM = Path("/home/user/paper-trading-platform")
 MARKETS = Path(__file__).resolve().parents[2]
@@ -389,7 +390,7 @@ def test_a_refused_proposal_keeps_its_rests_on_on_its_row(w, tmp_path, clone):
 def test_afterwards_brief_goes_through_the_rule(w, tmp_path, capsys):
     cid = reg(w, "inference-3")
     journal = tmp_path / "events.jsonl"
-    journal.write_bytes(w["raw"])             # the real feed-only journal; it may hold few or no decision lines
+    journal.write_bytes(w["raw"])             # the real journal of the own platform's kept run
     after = tmp_path / "afterwards.jsonl"
     assert aw.main(["--journal", str(journal), "--out", str(after)]) == 0
     base = ["brief", "--afterwards", str(after), "--budget", "100000", "--data", str(w["root"]), "--graph-dir", str(w["graph"])]
@@ -408,7 +409,7 @@ def test_afterwards_brief_goes_through_the_rule(w, tmp_path, capsys):
     assert "--run" in capsys.readouterr().err and len(kept()) == n0 + 2
     assert aw.main(base + ["--out", str(out), "--claim", cid, "--run", REVIEWER]) == 0 and out.exists()
     assert cid in out.read_text().splitlines()[0]
-    why = "the journal bears on no registered claim, it was made with no decider plugged in"
+    why = "the journal bears on no registered claim"
     out2 = tmp_path / "b2.md"
     assert aw.main(base + ["--out", str(out2), "--rests-on-none", why, "--run", PROPOSER]) == 0
     assert why in out2.read_text().splitlines()[0]
@@ -427,7 +428,7 @@ def _afterwards(w, tmp_path):
 
 def test_the_rests_on_none_reason_is_one_task_in_the_graph(w, tmp_path):
     base = _afterwards(w, tmp_path)
-    why = "the journal bears on no registered claim, it was made with no decider plugged in"
+    why = "the journal bears on no registered claim"
     out = tmp_path / "b.md"
     before = {t["id"] for t in fresh(w).nodes("Task")}
     assert aw.main(base + ["--out", str(out), "--rests-on-none", why, "--run", PROPOSER]) == 0

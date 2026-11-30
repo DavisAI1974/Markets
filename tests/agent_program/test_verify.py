@@ -25,8 +25,10 @@ COMMIT = "e7aa593e"          # markets-data: the commit the scratch graph and th
 PROPOSER, REVIEWER, REVIEWER2 = "run:0002", "run:0003", "run:0005"
 CLAIMS = f"{PAPER}/claims-20261124/decider_v1"
 ART = "tools/decider/programs/decider_v1.py"
-# a real record tracked in markets-data (the journal of a feed-only live run): the outcome record of these checks
-JOURNAL = f"{PAPER}/live-runs/feed-only-20261124T011440Z/events.jsonl"
+# a real record tracked in markets-data (the journal of the own platform's kept run 89be2dcca36f406aa4490669cadbcdaf on trade day 2023-10-02):
+# the outcome record of these checks; it was added at JOURNAL_AT, later than COMMIT
+JOURNAL = f"{PAPER}/trials-20261129/30-minute-test-decider-v2-89be2dcca36f406aa4490669cadbcdaf/events.jsonl"
+JOURNAL_AT = "83ba287f"
 
 
 def _git(root, *a):
@@ -92,10 +94,10 @@ def program_input(w, cid):
 
 
 def journal_input(w):
-    c = _git(w["root"], "log", "-1", "--format=%H", COMMIT, "--", JOURNAL).stdout.decode().strip()
+    c = _git(w["root"], "log", "-1", "--format=%H", JOURNAL_AT, "--", JOURNAL).stdout.decode().strip()
     if not c:
-        pytest.skip(f"{JOURNAL} is not tracked at {COMMIT}")
-    return {"what": "the journal of the feed-only run", "repo": "markets-data", "path": JOURNAL, "commit": c, "outcome_record": True}
+        pytest.skip(f"{JOURNAL} is not tracked at {JOURNAL_AT}")
+    return {"what": "the journal of the own platform's kept run", "repo": "markets-data", "path": JOURNAL, "commit": c, "outcome_record": True}
 
 
 def release(w, cid, run=REVIEWER):

@@ -287,11 +287,11 @@ def test_usage_reaches_the_report_and_stops_the_loop_at_max_tokens(tmp_path, roo
 
 
 def test_replay_still_works_and_states_no_proposal(tmp_path, root, clone):
-    base, docs_only = "048acb0", "bc301ca"
+    base, docs_only = "0bd93fe", "c0d4172"          # the platform's first-parent line: a commit that changes the platform README only
     if subprocess.run(["git", "-C", str(clone), "cat-file", "-e", docs_only]).returncode:
         pytest.skip("the real commits of the replay check are not in this checkout")
     sh(clone, "git", "checkout", "-q", base)
-    p = write_program(tmp_path, clone, mutable=["tasty/**"],
+    p = write_program(tmp_path, clone, mutable=["paper_platform/**"],
                       run={"command": "python3 -c \"import json;print(json.dumps({'figures':{'rules_in_plan':1}}))\""})
     rep = run_loop(p, ReplayCommits(clone, [docs_only]), scratch=tmp_path / "scratch", data_root=root,
                    exp_dir=tmp_path / "experiments")
