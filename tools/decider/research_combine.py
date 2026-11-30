@@ -252,7 +252,7 @@ def sided_list(res) -> list:
     return rows
 
 
-def readings_at(res, idx, side, rows_folder, day):
+def readings_at(res, idx, side, rows_folder, day, rules_say=None):
     """Every reading research_sheet lays at the ticks `idx` of `res`, each with its relative-to-the-trade form where it has a side, the
     32 list's whole conditions (the platform's own function on the tick and the tick before it), and the dispositions."""
     disp = rs.dispositions(res)
@@ -296,17 +296,36 @@ def readings_at(res, idx, side, rows_folder, day):
                                  read_as="the name of the first field the rule reads that is missing, or '%s'" % r32.NONE_MISSING,
                                  distinct_readings=len(set(pieces[nm])), why="the platform's rulebook.confirmation on the tick and the tick before it",
                                  relative_to_the_trade=""))
+    if rules_say is not None:                           # each rule's own saying at the start tick, from the platform's own table (all 32 rules)
+        for name, words in r32.says_at(rules_say, day, res["gp"][idx]).items():
+            pieces[name] = words
+            col = name.split(" in the platform's own table")[0].rsplit(" ", 1)[1]
+            forms = [(name, words, "buy, sell, buy+sell or none" if col != "closes" else "closes or does not close")]
+            if col != "closes":
+                rel = [("own" if sd in w.split("+") else "other" if w != "none" else "none") for w, sd in zip(words, side)]
+                pieces[name + REL] = rel
+                forms.append((name + REL, rel, "other, own or none"))
+            for nm, ws, how in forms:
+                dispositions.append(dict(reading=nm, table="rules-say (the platform's own table)", kind="the 32 list, the platform's own table", disposition="laid",
+                                         read_as=how, distinct_readings=len(set(ws)), why="the stored rules-say table at the trade's start tick (its own pair of prints)",
+                                         relative_to_the_trade=""))
     return pieces, dispositions
 
 
-def pieces_at_the_starts(rows_folder, day, arcs_folder, early_reads=10):
+def default_rules_say(rows_folder):
+    """The stored rules-say table of the trade day beside its daily files, or None."""
+    f = Path(rows_folder) / "afterwards" / "rules-say"
+    return f if f.exists() and any(f.glob("calc-rules_say-*-part*.parquet")) else None
+
+
+def pieces_at_the_starts(rows_folder, day, arcs_folder, early_reads=10, rules_say=None):
     """P13a. Returns (pieces: name -> list of words, one per trade; dispositions; the ticks read)."""
     trades = _trades(rows_folder, day, arcs_folder)
     res = rs.read_columns(rows_folder, day, positions=[t["onset_position_on_tape"] for t in trades])
     idx = np.searchsorted(res["gp"], np.array([t["onset_position_on_tape"] for t in trades], np.int64))
     side = [t["side"] for t in trades]
     pieces = {k: [t[k] for t in trades] for k in TRADE_FIELDS}
-    read, dispositions = readings_at(res, idx, side, rows_folder, day)
+    read, dispositions = readings_at(res, idx, side, rows_folder, day, rules_say)
     pieces.update(read)
     for name, values in after_the_start(rows_folder, day, trades, early_reads).items():
         pieces[name] = values
@@ -500,18 +519,20 @@ def _csv(path, fields, rows, gz=False):
     return len(rows)
 
 
-def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay_order=None, early_reads=10):
+def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay_order=None, early_reads=10, rules_say=None):
     started = time.monotonic()
     day = str(day).replace("-", "")
     rows_folder, arcs_folder, out = Path(rows_folder).resolve(), Path(arcs_folder).resolve(), Path(out).resolve()
     for folder, what in ((rows_folder, "--rows"), (arcs_folder, "--arcs")):
         checks.need(out != folder and folder not in out.parents, f"--out {out} is inside {what} {folder}: nothing is written")
     lay_folders = list(lay_order_folders) + list(lay_order or [])
-    pieces, dispositions, ticks, res = pieces_at_the_starts(rows_folder, day, arcs_folder, early_reads)
+    rules_say = Path(rules_say).resolve() if rules_say else default_rules_say(rows_folder)
+    pieces, dispositions, ticks, res = pieces_at_the_starts(rows_folder, day, arcs_folder, early_reads, rules_say)
     parts = parse_base(base, set(pieces), early_reads)
     tag = tag_of(parts)
     value = [" & ".join(pieces[p][t] for p in parts) for t in range(len(pieces["trade"]))]
-    list32 = (r32.readings_named() | {r32.RULE_READING.format(id=i) + x for i in r32.rule_ids() if i.startswith("CX") for x in ("", REL)}) & set(pieces)
+    list32 = (r32.readings_named() | {r32.RULE_READING.format(id=i) + x for i in r32.rule_ids() if i.startswith("CX") for x in ("", REL)}
+              | set(r32.table_reading_names())) & set(pieces)
     found, second, order, counts, lean, exceptions, thirds, contra = {}, {}, {}, {}, {}, {}, {}, {}
     single_rule = False
     for measure, key in MEASURES:                       # every count by both lengths: in seconds, and in tape trades
@@ -598,6 +619,9 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
     receipt = dict(
         what="the pieces at each historic trade's start, a base finding, its exceptions and the second pieces, by all three lengths; counts only; PROVISIONAL AND GROSS",
         trade_day=day, trades=len(pieces["trade"]), ticks_read=ticks,
+        rules_say_table=str(rules_say) if rules_say else r32.NO_TABLE,
+        the_tick_pair_reading_is="each CX rule worked over the trade's start tick and the tick before it by the platform's function: not the platform's own pair of prints; "
+                                 "the platform's own saying at the start tick is in the readings named 'in the platform's own table at the start tick'",
         readings=len([k for k in pieces if k not in TRADE_FIELDS and not k.endswith(FIGURE)]), base_parts=parts, base_tag=tag,
         early_reads=early_reads, early_reads_is="a count of the line's reads after the start, Greg's to change (--early-reads)",
         why_the_tape_speed=WHY_TAPE_SPEED,

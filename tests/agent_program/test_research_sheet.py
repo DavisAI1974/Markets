@@ -354,3 +354,26 @@ def test_the_outside_columns_are_set_aside_by_name_in_the_taking_and_named_in_th
     taken = {r["column"] for r in made["rows"] if r["line_kind"] == "turn"}
     assert not taken & set(outside)
     assert any(c.name == "change since the tick before: rows.x10_gw_temp_f" and c.laid for c in made["res"]["columns"])
+
+
+def test_a_groups_file_made_before_the_outside_columns_were_set_aside_is_not_laid_with_one_as_a_standing_value(made, tmp_path):
+    """A real groups file of this trade day with ONE line changed: # change: the first group line's joint_json names rows.x10_gw_temp_f (a real outside column
+    of the daily files) in place of its first column, the word and every count as they were; the other lines are as made."""
+    src = made["out"] / ("research-daily-together-%s.csv.gz" % DAY)
+    with gzip.open(src, "rt", newline="") as f:
+        rows = list(csv.DictReader(f))
+        fields = list(rows[0].keys())
+    g = next(r for r in rows if r["line_kind"] == "group")
+    pairs = json.loads(g["joint_json"])
+    pairs[0][0] = "rows.x10_gw_temp_f"                   # change
+    g["joint_json"] = json.dumps(pairs)
+    old = tmp_path / ("research-daily-together-%s.csv.gz" % DAY)
+    with gzip.open(old, "wt", newline="") as f:
+        w = csv.DictWriter(f, fields, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    with pytest.raises(checks.CheckFailed, match="set aside by name"):
+        rs.takings_from_file(old)
+    lines = rs.lay_groups(made["res"], made["families"], old)
+    one = [x for x in lines if x["joint_json"] == g["joint_json"]][0]
+    assert one["note"].startswith("an outside column set aside by name") and one["this_ticks_a"] == one["this_ticks_b"] == 0

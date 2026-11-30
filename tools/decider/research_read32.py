@@ -35,7 +35,7 @@ MEASURES = ("ticks", "trades", "seconds")
 DIRECTIONS = ("up", "down")
 THE_32_BLOCK = "the 32 list"
 SAME, OTHER = "the same way", "the other way"
-RULE_PREFIX, RULE_AT = "rule CX", "its condition holds at this tick"
+RULE_PREFIX, RULE_AT = "rule CX", ("its condition holds at this tick", "its condition worked over this tick")
 
 
 def _folder(rows_root, day):
@@ -47,6 +47,12 @@ def bases_of(rows_root, days=DAYS):
     found = [{os.path.basename(f).split("order-")[1].rsplit("-", 1)[0]
               for f in glob.glob(str(_folder(rows_root, d) / "research-combine-order-*.csv"))} for d in days]
     return sorted(set.intersection(*found))
+
+
+def bases_missing(rows_root, days=DAYS):
+    """base -> the trade days whose order file for it is not stored, for every base stored on at least one of the days (such a base is not read)."""
+    have = {d: {os.path.basename(f).split("order-")[1].rsplit("-", 1)[0] for f in glob.glob(str(_folder(rows_root, d) / "research-combine-order-*.csv"))} for d in days}
+    return {b: [d for d in days if b not in have[d]] for b in sorted(set().union(*have.values())) if any(b not in have[d] for d in days)}
 
 
 def load_order(rows_root, day, base):
@@ -124,7 +130,7 @@ def rules_that_never_hold(rows_root, days=DAYS):
     out = {}
     for d in days:
         path = _folder(rows_root, d) / f"research-combine-pieces-{d}.parquet"
-        names = [n for n in pq.read_schema(path).names if n.startswith(RULE_PREFIX) and RULE_AT in n and not n.endswith("| relative to the trade")]
+        names = [n for n in pq.read_schema(path).names if n.startswith(RULE_PREFIX) and any(a in n for a in RULE_AT) and not n.endswith("| relative to the trade")]
         t = pq.read_table(path, columns=names)
         out[d] = {}
         for n in names:
@@ -178,6 +184,8 @@ def run(rows_root, out, days=DAYS, p2=False):
     made = {}
     p = out / "research-read32-across-days.csv"
     made[p.name] = _write(p, fields(days), read(rows_root, days))
+    p = out / "research-read32-bases-not-read.csv"                # a base not stored on all three trade days is named, with the days it is missing on
+    made[p.name] = _write(p, ["base", "missing_on_trade_days"], [dict(base=b, missing_on_trade_days=" ".join(d)) for b, d in bases_missing(rows_root, days).items()])
     if p2:
         p = out / "research-read32-p2-moves.csv"
         made[p.name] = _write(p, P2_FIELDS, p2_moves(rows_root, days))
