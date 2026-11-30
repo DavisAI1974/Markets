@@ -105,3 +105,28 @@ def test_two_columns_said_to_part_the_two_results_together_do_part_them(split):
             for line, pair in where.items():
                 together.setdefault(tuple(pair), set()).add(line)
             assert all(not (lines & on and lines & ended) for lines in together.values())
+
+
+def test_the_slides_are_the_real_outcomes_moved_and_a_slide_equal_to_the_real_ones_is_marked(split):
+    """Breaks when the slid results are the real ones: every slide would then be marked as equal, and none would differ."""
+    import numpy as np
+    differing = 0
+    for g in split["groups"]:
+        lines = sorted(g["went_on"] + g["ended"])
+        labels = np.array([1 if x in set(g["went_on"]) else 0 for x in lines])
+        want = [bool((np.roll(labels, s) == labels).all()) for s in range(1, len(lines))]
+        assert [x["same_as_the_real_outcomes"] for x in g["slides"]] == want, g["group"]
+        differing += sum(not w for w in want)
+    assert differing > 0
+
+
+def test_each_column_left_out_of_the_pairs_is_named_with_its_reason(split):
+    named = 0
+    for g in split["groups"]:
+        left = g["columns_not_paired"]
+        assert all(x["why"] for x in left)
+        if "columns_paired" in g:
+            assert g["columns_paired"] + len(left) == len(set(x["column"] for x in left)) + g["columns_paired"]
+            assert len({x["column"] for x in left}) == len(left)
+        named += len(left)
+    assert named > 0

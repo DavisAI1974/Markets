@@ -128,8 +128,10 @@ def changes(table_path, from_ns, to_ns):
             wrong = _wrong_side(codes, labels)
             slides = []
             for s in range(1, len(members)):
-                w = _wrong_side(codes, np.roll(labels, s))
-                slides.append(dict(slide=s, part=int(((w == 0) & says).sum()), one_line_wrong=int(((w == 1) & says).sum()),
+                slid = np.roll(labels, s)
+                w = _wrong_side(codes, slid)
+                slides.append(dict(slide=s, same_as_the_real_results=bool((slid == labels).all()),
+                                   lines_whose_result_moved=int((slid != labels).sum()), part=int(((w == 0) & says).sum()), one_line_wrong=int(((w == 1) & says).sum()),
                                    two_lines_wrong=int(((w == 2) & says).sum())))
             groups.append(dict(
                 group="%s, %s | %s" % (cell[0], cell[1], of), kind=cell[0], direction=cell[1], of=of, went_on=on, ended=ended,
@@ -195,7 +197,10 @@ def main(argv=None):
           "| later steps with no step before in the stretch", c["later_steps_whose_step_before_is_outside_the_stretch"])
     for g in c["groups"]:
         got = g["columns_with_two_lines_or_fewer_on_the_wrong_side"]
-        s = g["slides"]
+        s = [x for x in g["slides"] if not x["same_as_the_real_results"]]    # a slide equal to the real results is no slide
+        if not s:
+            print("%-48s every slide comes out equal to the real results: none is counted" % g["group"])
+            continue
         print("%-48s on %2d ended %2d | laid %3d, say something %3d | part %d, one line wrong %d, two %d | slides: part %d..%d, one %d..%d, two %d..%d" % (
             g["group"], len(g["went_on"]), len(g["ended"]), g["readings_laid"], g["readings_that_say_more_than_one_thing"],
             sum(x == 0 for _n, x in got), sum(x == 1 for _n, x in got), sum(x == 2 for _n, x in got),

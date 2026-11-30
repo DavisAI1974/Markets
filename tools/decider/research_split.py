@@ -144,6 +144,10 @@ def split(table_path, from_ns, to_ns, base_columns):
             # two readings taken together, for the columns that say something in this group and are not a name of
             # the line itself (two readings or more, and no more readings than half the group's lines)
             keep = [j for j in range(len(reading_names)) if 2 <= distinct[j] <= len(m) // 2]
+            g["columns_not_paired"] = [dict(column=reading_names[j], readings_in_the_group=int(distinct[j]),
+                                            why="one reading only in the group" if distinct[j] < 2 else
+                                            "a name of the line: more readings than half the group's lines")
+                                       for j in range(len(reading_names)) if j not in keep]
             ia, ib = np.triu_indices(len(keep), k=1)
             ka, kb = np.array(keep)[ia], np.array(keep)[ib]
             joint = codes[ka] * (int(distinct.max()) + 1) + codes[kb]
@@ -155,6 +159,10 @@ def split(table_path, from_ns, to_ns, base_columns):
             g["pairs_that_part"] = [(reading_names[x], reading_names[y]) for x, y, yes in zip(ka, kb, real_p) if yes]
             for one in slides:
                 one["pairs_that_part"] = int(_parts_by_reading(joint, joint_distinct, np.roll(labels, one["slide"])).sum())
+        if len(m) < PAIRS_FROM_LINES:
+            g["columns_not_paired"] = [dict(column=name, readings_in_the_group=int(distinct[j]),
+                                            why="the group has fewer than %d lines: no pairs are made" % PAIRS_FROM_LINES)
+                                       for j, name in enumerate(reading_names)]
         g["readings_that_part"] = [name for name, yes in zip(reading_names, real_r) if yes]
         g["amounts_that_part"] = [name for name, yes in zip(amount_names, real_a) if yes]
         part_r = dict(zip(reading_names, real_r))

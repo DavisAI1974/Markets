@@ -73,3 +73,32 @@ def test_what_is_said_to_part_or_to_part_all_but_a_few_lines_does(got):
                     per.setdefault(reading, [0, 0])[0 if line in on else 1] += 1
             assert sum(min(a, b) for a, b in per.values()) == wrong <= 2
         assert len(g["slides"]) == len(on) + len(ended) - 1
+
+
+def test_the_slides_are_the_real_results_moved_and_a_slide_equal_to_the_real_ones_is_marked(got):
+    """Breaks when the slid results are the real ones: every slide would then be marked as equal, and none would differ."""
+    import numpy as np
+    res, _ = got
+    differing = 0
+    for g in res["groups"]:
+        lines = sorted(g["went_on"] + g["ended"])
+        labels = np.array([1 if x in set(g["went_on"]) else 0 for x in lines])
+        for s, one in enumerate(g["slides"], 1):
+            slid = np.roll(labels, s)
+            assert one["same_as_the_real_results"] == bool((slid == labels).all()), g["group"]
+            assert one["lines_whose_result_moved"] == int((slid != labels).sum())
+            differing += not one["same_as_the_real_results"]
+    assert differing > 0
+
+
+def test_no_after_column_is_read_into_a_reading(got):
+    res, path = got
+    schema = pq.read_schema(path)
+    afters = [f.name for f in schema if f.name.startswith(rr.AFTER) and (f.type.to_pandas_dtype() is not object)]
+    assert afters, "the table holds no numeric `after.` column: this check would be empty"
+    used = set()
+    for name in res["readings"]:
+        for part in name.split(": ", 1)[1].replace(" against ", "|").split("|"):
+            used.add(part)
+    assert used and not [u for u in used if u.startswith(rr.AFTER)]
+    assert not [a for a in afters if a in used]

@@ -68,23 +68,29 @@ def together(table_path, from_ns, to_ns):
     for cell in rr.cells(lines):
         members = [k for k, r in enumerate(lines) if (r["kind"], r["direction"]) == cell and r["outcome"] != rr.APART]
         labels = np.array([1 if lines[k]["outcome"] == rr.WENT_ON else 0 for k in members])
-        rows, kept = [], []
+        rows, kept, left_out = [], [], []
         for name in names:
             seen = {}
             code = [seen.setdefault(readings[name][k], len(seen)) for k in members]
             if 2 <= len(seen) <= len(members) // 2:
                 rows.append(code)
                 kept.append(name)
+            else:
+                left_out.append(dict(column=name, readings_in_the_group=len(seen),
+                                     why="one reading only in the group" if len(seen) < 2 else
+                                     "a name of the line: more readings than half the group's lines"))
         codes = np.array(rows, dtype=np.int64)
         taken, wrong = _take(codes, labels)
         slides = []
         for s in range(1, len(members)):
-            t, w = _take(codes, np.roll(labels, s))
-            slides.append(dict(slide=s, columns_taken=len(t), lines_left_on_the_wrong_side=w))
+            slid = np.roll(labels, s)
+            t, w = _take(codes, slid)
+            slides.append(dict(slide=s, same_as_the_real_results=bool((slid == labels).all()), columns_taken=len(t),
+                               lines_left_on_the_wrong_side=w))
         groups.append(dict(group="%s, %s" % cell, kind=cell[0], direction=cell[1],
                            went_on=[lines[k]["line"] for k in members if lines[k]["outcome"] == rr.WENT_ON],
                            ended=[lines[k]["line"] for k in members if lines[k]["outcome"] == rr.ENDED],
-                           columns_that_say_something=len(kept), columns_taken=[kept[j] for j in taken],
+                           columns_that_say_something=len(kept), columns_left_out=left_out, columns_taken=[kept[j] for j in taken],
                            lines_left_on_the_wrong_side=wrong, slides=slides))
     return dict(lines=lines, readings=readings, groups=groups)
 
@@ -104,7 +110,7 @@ def main(argv=None):
                        from_ns=a.from_ns, to_ns=a.to_ns, groups=res["groups"]), f, indent=1)
         f.write("\n")
     for g in res["groups"]:
-        s = g["slides"]
+        s = [x for x in g["slides"] if not x["same_as_the_real_results"]]    # a slide equal to the real results is no slide
         parted = [x["columns_taken"] for x in s if x["lines_left_on_the_wrong_side"] == 0]
         print("%-28s on %2d ended %2d | of %3d columns, %d taken together leave %d lines on the wrong side | slides: %d of %d part; "
               "columns taken by those %s; fewer than the real: %d, the same: %d, more: %d" % (

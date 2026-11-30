@@ -32,7 +32,7 @@ def test_the_six_cells_whole_and_each_slide_has_its_own_count(got):
     assert sum(len(g["went_on"]) + len(g["ended"]) for g in got["groups"]) == 247
     for g in got["groups"]:
         assert len(g["slides"]) == len(g["went_on"]) + len(g["ended"]) - 1
-        assert all(set(s) == {"slide", "columns_taken", "lines_left_on_the_wrong_side"} for s in g["slides"])
+        assert all(set(s) == {"slide", "same_as_the_real_results", "columns_taken", "lines_left_on_the_wrong_side"} for s in g["slides"])
 
 
 def test_the_columns_taken_together_leave_exactly_the_lines_said_on_the_wrong_side(got):
@@ -55,3 +55,25 @@ def test_a_column_that_names_the_line_is_not_taken(got):
         for c in g["columns_taken"]:
             distinct = {r for r, line in zip(got["readings"][c], [x["line"] for x in got["lines"]]) if line in inside}
             assert 2 <= len(distinct) <= n // 2
+
+
+def test_the_slides_are_the_real_results_moved_and_a_slide_equal_to_the_real_ones_is_marked(got):
+    """Breaks when the slid results are the real ones: every slide would then be marked as equal, and none would differ."""
+    import numpy as np
+    differing = 0
+    for g in got["groups"]:
+        lines = sorted(g["went_on"] + g["ended"])
+        labels = np.array([1 if x in set(g["went_on"]) else 0 for x in lines])
+        want = [bool((np.roll(labels, s) == labels).all()) for s in range(1, len(lines))]
+        assert [x["same_as_the_real_results"] for x in g["slides"]] == want, g["group"]
+        differing += sum(not w for w in want)
+    assert differing > 0
+
+
+def test_each_column_left_out_by_the_half_cap_is_named_with_its_reason(got):
+    for g in got["groups"]:
+        left = g["columns_left_out"]
+        assert all(x["why"] for x in left) and len({x["column"] for x in left}) == len(left)
+        n = len(g["went_on"]) + len(g["ended"])
+        assert all((x["readings_in_the_group"] < 2) or (x["readings_in_the_group"] > n // 2) for x in left)
+        assert len(left) + g["columns_that_say_something"] == len(got["readings"])
