@@ -4,8 +4,9 @@
       makes the pieces as `extract prompt --max-bytes` does (one brief and one pieces file each) and deals them, in order, to K readers
       (reader 1 gets piece 1, reader 2 piece 2, ... round and round, so each reader's list is in the document's order): one file a
       reader, `reader-run-NNNN.json`, the piece files it reads in order and the run number it is recorded under (first-run, first-run + 1 ...).
-      --only-unread: the lines the graph already holds claims for AT THE DOCUMENT'S CURRENT COMMIT (the span from the first to the last
-      line of the claims one run took from it at that commit) are not cut; without it every line of the range is dealt.
+      --only-unread: the lines the graph already holds claims for AT THE DOCUMENT'S CURRENT COMMIT (the lines each claim cites, not a
+      run's span from its first claim to its last) are not cut; an uncited stretch of at most 10 lines is left out too, and every range
+      left out is printed with its reason (LEFT OUT L<a>-L<b>); without it every line of the range is dealt.
   python3 -m tools.kgraph.read_driver take-all --dir <dir> --transcripts <folder | NNNN=file ...> --out <graph/reads folder>
       `extract take` for every dealt piece, from its own reader's transcript; one line a piece, taken (with its claims) or refused (with
       the reason); never stops at a refusal; a refused piece is listed to be read again. A taken piece is written as
@@ -32,30 +33,47 @@ def _deal_file(d: Path, run: int) -> Path:
 
 
 def _held_lines(store: GraphStore, source_id: str, commit: str) -> list[tuple[int, int]]:
-    """The spans of the document's lines the graph holds claims for at `commit`: one span a run, from its first claim's first line to its last claim's last."""
-    by: dict = {}
+    """The lines the graph holds claims for at `commit`: the union of the lines each claim cites (its own line_start to line_end), as
+    ranges. Not a span from a run's first claim to its last: a piece a run was given and lost leaves its lines uncited."""
+    cited = set()
     for n in store.nodes("Claim"):
         a = n["attrs"]
         if a.get("source") == source_id and str(a.get("source_commit", "")) == commit:
-            lo, hi = by.get(a.get("extracted_by"), (10 ** 9, 0))
-            by[a.get("extracted_by")] = (min(lo, a["line_start"]), max(hi, a["line_end"]))
-    return sorted(by.values())
+            cited.update(range(a["line_start"], a["line_end"] + 1))
+    out = []
+    for i in sorted(cited):
+        if out and i == out[-1][1] + 1:
+            out[-1] = (out[-1][0], i)
+        else:
+            out.append((i, i))
+    return out
 
 
-def _unread_ranges(first: int, last: int, held: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    out, cur = [], first
+GAP_LINES = 10      # a stretch of uncited lines no longer than this (headings, blank lines, a line no claim stands on) is not offered again
+
+
+def _unread_ranges(first: int, last: int, held: list[tuple[int, int]], gap_lines: int = GAP_LINES) -> tuple[list[tuple[int, int]], list[dict]]:
+    """(the ranges to read, every range left out and why). The lines of first..last no claim cites are the gaps; a gap longer than
+    `gap_lines` is read; a gap of `gap_lines` or fewer is left out, and said."""
+    gaps, cur = [], first
     for a, b in sorted(held):
         if b < cur or a > last:
             continue
         if a > cur:
-            out.append((cur, a - 1))
+            gaps.append((cur, a - 1))
         cur = max(cur, b + 1)
     if cur <= last:
-        out.append((cur, last))
-    return out
+        gaps.append((cur, last))
+    out, left = [], []
+    for a, b in gaps:
+        if b - a + 1 > gap_lines:
+            out.append((a, b))
+        else:
+            left.append({"first": a, "last": b, "reason": f"{b - a + 1} uncited line(s) between lines the graph holds claims for (at most {gap_lines} are not offered again)"})
+    return out, left
 
 
-def plan_read(store: GraphStore, dirs: dict, doc: str, max_bytes: int, out: Path, readers: int, first_run: int, only_unread: bool = False) -> dict:
+def plan_read(store: GraphStore, dirs: dict, doc: str, max_bytes: int, out: Path, readers: int, first_run: int, only_unread: bool = False, gap_lines: int = GAP_LINES) -> dict:
     if readers < 1:
         raise schema.Refused("--readers is at least 1")
     repo, rel = doc.split(":", 1)
@@ -64,10 +82,12 @@ def plan_read(store: GraphStore, dirs: dict, doc: str, max_bytes: int, out: Path
     nlines = len((Path(dirs[repo]) / path).read_text(encoding="utf-8").splitlines())
     first, last = rng or (1, nlines)
     docs = [f"{repo}:{path}#L{first}-L{last}"]
+    left_out = []
     if only_unread:
         src = extract.source_node(repo, dirs[repo], path)
         held = _held_lines(store, src["id"], src["attrs"]["commit"])
-        docs = [f"{repo}:{path}#L{a}-L{b}" for a, b in _unread_ranges(first, last, held)]
+        ranges, left_out = _unread_ranges(first, last, held, gap_lines)
+        docs = [f"{repo}:{path}#L{a}-L{b}" for a, b in ranges]
     made, seen = [], set()
     for d in docs:
         for name, brief, l in extract.build_briefs(store, dirs, [d], max_bytes):
@@ -93,7 +113,7 @@ def plan_read(store: GraphStore, dirs: dict, doc: str, max_bytes: int, out: Path
     for run, ps in deal.items():
         if ps:
             _deal_file(out, run).write_text(json.dumps({"run": run, "pieces": ps}, indent=1) + "\n", encoding="utf-8")
-    return {"pieces": pieces, "deal": {f"run:{r:04d}": [p["name"] for p in ps] for r, ps in deal.items()}}
+    return {"left_out": left_out, "pieces": pieces, "deal": {f"run:{r:04d}": [p["name"] for p in ps] for r, ps in deal.items()}}
 
 
 def _dealt(d: Path) -> list[tuple[int, dict]]:
@@ -141,7 +161,7 @@ def take_all(d: Path, transcripts: list[str], reads: Path) -> list[dict]:
         try:
             got = extract.take(tr[run], p["pieces_file"], out)
             lines.append({"piece": p["name"], "run": run, "state": "taken", "claims": sum(n for _, n in got), "file": str(out),
-                          "stated": [got.stated.get(pid) for pid, _ in got], "passed_over": got.passed_over})
+                          "stated": [got.stated.get(pid) for pid, _ in got], "passed_over": got.passed_over, "also_held": got.also_held})
         except schema.Refused as e:
             lines.append({"piece": p["name"], "run": run, "state": "refused", "reason": str(e)})
     return lines
@@ -155,12 +175,12 @@ def load_all(store: GraphStore, dirs: dict, d: Path, reads: Path) -> list[dict]:
         if not f.exists():
             lines.append({"piece": p["name"], "run": run, "state": "not loaded", "reason": "not taken (no file of its answer)"})
             continue
-        listed = [{k: v for k, v in json.loads(Path(p["pieces_file"]).read_text(encoding="utf-8"))[0].items()}]
         try:
+            listed = [{k: v for k, v in json.loads(Path(p["pieces_file"]).read_text(encoding="utf-8"))[0].items()}]
             rep = extract.load_result(store, dirs, json.loads(f.read_text(encoding="utf-8")), f"run:{run:04d}", listed)
             lines.append({"piece": p["name"], "run": run, "state": "loaded", "claims_written": rep["claims_written"], "thrown_out": rep["thrown_out"]})
-        except schema.Refused as e:
-            lines.append({"piece": p["name"], "run": run, "state": "not loaded", "reason": str(e)})
+        except Exception as e:           # a refusal or any other fault (a malformed reads file): this piece is not loaded, the next one is tried
+            lines.append({"piece": p["name"], "run": run, "state": "not loaded", "reason": f"{type(e).__name__}: {e}"[:300]})
     return lines
 
 
@@ -191,6 +211,8 @@ def main(argv=None) -> int:
     try:
         if a.verb == "plan-read":
             r = plan_read(store, dirs, a.doc, a.max_bytes, Path(a.out), a.readers, a.first_run, a.only_unread)
+            for x in r["left_out"]:
+                print(f"LEFT OUT L{x['first']}-L{x['last']}: {x['reason']}")
             for p in r["pieces"]:
                 print(f"L{p['first']}-L{p['last']}  {p['bytes']} bytes  {p['brief']}")
             print(f"{len(r['pieces'])} pieces, {sum(p['bytes'] for p in r['pieces'])} bytes; the deal:")
@@ -201,7 +223,8 @@ def main(argv=None) -> int:
             for x in res:
                 if x["state"] == "taken":
                     print(f"TAKEN    run {x['run']:04d} {x['piece']}  claims {x['claims']}  hand-back states {x['stated']}"
-                          + (f"  passed over {len(x['passed_over'])} newer JSON" if x["passed_over"] else ""))
+                          + (f"  passed over {len(x['passed_over'])} newer JSON" if x["passed_over"] else "")
+                          + (f"  the same message also held {', '.join(x['also_held'])}" if x["also_held"] else ""))
                 else:
                     print(f"REFUSED  run {x['run']:04d} {x['piece']}  {x['reason']}")
             again = [x["piece"] for x in res if x["state"] != "taken"]

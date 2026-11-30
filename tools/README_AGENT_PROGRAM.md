@@ -87,7 +87,7 @@ Tokens are estimated at 4 characters a token.
 
 The steps below, for a document of many pieces, as three kept commands (the main session gives each reader its pieces between the first
 and the second): `python3 -m tools.kgraph.read_driver plan-read --doc markets-data:<path>#L<a>-L<b> --max-bytes 15500 --out <dir> --readers K
---first-run NNNN [--only-unread]` makes the pieces and deals them in order to K readers (one `reader-run-NNNN.json` each); `python3 -m tools.kgraph.read_driver take-all --dir <dir>
+--first-run NNNN [--only-unread]` makes the pieces and deals them in order to K readers (one `reader-run-NNNN.json` each; `--only-unread` leaves out the lines the graph's claims cite, and an uncited stretch of at most 10 lines, and prints every range it leaves out with its reason, `LEFT OUT L<a>-L<b>`: a piece a reader lost is offered again); `python3 -m tools.kgraph.read_driver take-all --dir <dir>
 --transcripts <folder of run-NNNN.jsonl[.gz] | NNNN=<file> ...> --out graph/reads` takes every piece's answer, one line a piece, taken or refused with the
 reason, never stopping at a refusal (a refused piece is read again); `python3 -m tools.kgraph.read_driver load-all --dir <dir> --reads graph/reads` loads every taken piece in the
 document's order and says which pieces of the deal are still not loaded.
@@ -104,9 +104,9 @@ document's order and says which pieces of the deal are still not loaded.
    it holds in the JSON, and beside them the count the reader's hand-back states, with the word "differs" where they differ (it does not
    refuse for that: the JSON is what is loaded; seven of nine hand-backs of one session stated a wrong count). It refuses, naming the
    reason, and writes nothing: when no message of the transcript is claims JSON at all (a reader that composed its JSON in its thinking
-   and wrote nothing, its hand-back still stating a count); when the newest answer was cut off at the output limit (read the piece again
-   as smaller pieces; an older answer is never taken in its place); when no JSON names exactly the pieces of the pieces file. A newer JSON
-   for other pieces (a reader that answers several pieces, a message each) is passed over and printed, with its position.
+   and wrote nothing, its hand-back still stating a count); when the answer FOR THIS PIECE was cut off at the output limit (read the piece again
+   as smaller pieces; an older answer for it is never taken in its place; a cut-off answer for another piece blocks nothing and is printed); when no JSON names exactly the pieces of the pieces file. A newer JSON
+   for other pieces (a reader that answers several pieces, a message each) is passed over and printed, with its position. A whole message that holds one entry for each piece asked for beside entries for other pieces (a reader that answered two pieces in one JSON) gives only the asked pieces' entries and prints which others the message held; it is refused where the asked piece has no entry, has two, or the message was cut off.
 4. Add the run to `paper-trading-20261123/agent-runs.jsonl`, commit the JSON kept under `graph/reads/`.
 5. `python3 -m tools.kgraph.ingest_agent_runs`, then
    `python3 -m tools.kgraph.extract load --result graph/reads/<file> --run run:00NN --pieces <brief>.txt.pieces.json`
@@ -197,3 +197,12 @@ For the main session. Python cannot call an agent, so each trial is a handshake 
    `refs/ratchet/<loop>/trial-<n>`.
 
 Checks: `tests/agent_program/test_stage3_proposer.py` (real records; its run command only prints, no engine).
+
+## A run started again after a stop (`run_record --later-start`)
+
+A run the user stopped cannot be sent on by message, so it is started again under a new agent id; the recorder ties one run to one agent
+id and refuses a second. `run_record keep` and `append` take `--later-start EARLIER_ID[,ID]`, said out loud and never guessed: it names every
+agent id the run already has on record. `keep --later-start` keeps the transcript as `transcripts/run-NNNN.later-start-<agent id>.jsonl.gz`
+beside the run's own (never over a kept file; a start that went on keeps its earlier bytes as `.part<n>`); `append --later-start` then adds one
+line to `later-starts.jsonl` (refused until the transcript is kept, and for the same bytes twice) and leaves `agent-runs.jsonl` as it is, so
+`missing` and `auditor_called` still see one run. Without the flag the refusal stands as before.
