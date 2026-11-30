@@ -249,3 +249,46 @@ def test_each_turn_names_the_column_taken_and_the_next_four_and_every_column_lef
             left = {r["column"] for r in made["cell_disp"] if r["cell"] == cell["name"]}
             assert left | {c.name for c, _r, _k in cands} == names and not left & {c.name for c, _r, _k in cands}
     assert all(r["not_taken_because"] for r in made["cell_disp"])
+
+
+@pytest.fixture(scope="module")
+def found_on_the_third(tmp_path_factory):
+    """A real groups file of another trade day (2023-10-03, its first 3,000 ticks), made by this program."""
+    rows, after = ROWS.parent / "20231003", AFTER.parent / "20231003"
+    if not (rows.exists() and after.exists()):
+        pytest.skip("the stored daily files of 20231003 are not on this machine")
+    out = tmp_path_factory.mktemp("third") / "out"
+    rs.run("20231003", rows, after, out, depth=DEPTH, slides=SLIDES, first_ticks=TICKS)
+    return out / "research-daily-together-20231003.csv.gz"
+
+
+def test_lay_only_gives_back_the_own_counts_and_two_groups_files_give_two_blocks(made, found_on_the_third, monkeypatch):
+    own = made["out"] / ("research-daily-together-%s.csv.gz" % DAY)
+    first = {(r["cell"], r["depth"], r["joint_json"]): r for r in csv.DictReader(gzip.open(own, "rt", newline=""))
+             if r["line_kind"] == "group"}
+    kept = {p.name: p.read_bytes() for p in made["out"].iterdir()}
+
+    def no_taking(*a, **k):
+        raise AssertionError("--lay-only does the day's own taking again")
+    monkeypatch.setattr(rs, "together", no_taking)
+    got = rs.run(DAY, ROWS, AFTER, made["out"], depth=DEPTH, slides=SLIDES, first_ticks=TICKS, lay=[own, found_on_the_third],
+                 lay_only=True)
+    laid = got["laid"]
+    mine = [r for r in laid if r["found_on_trade_day"] == DAY]
+    other = [r for r in laid if r["found_on_trade_day"] == "20231003"]
+    assert len(mine) == len(first) and other and {r["found_on_trade_day"] for r in laid} == {DAY, "20231003"}
+    for r in mine:                                      # its own groups file gives back its own counts
+        assert r["note"] == "" and r["larger_side_is_the_same"] in ("the same side", "equal counts on a side: no larger side")
+        for k in ("ticks_a", "ticks_b", "units_a", "units_b", "runs_a", "runs_b"):
+            assert str(r["this_" + k]) == str(r["first_" + k]) == first[(r["cell"], str(r["depth"]), r["joint_json"])][k]
+    words = {"the same side", "the other side", "no ticks with this joint reading on this trade day",
+             "equal counts on a side: no larger side"}
+    assert all(r["larger_side_is_the_same"] in words for r in laid)
+    for r in other:                                     # each block has its own counts, nothing added across blocks
+        want = "no ticks with this joint reading on this trade day" if int(r["this_ticks_a"]) + int(r["this_ticks_b"]) == 0 else None
+        assert want is None or r["larger_side_is_the_same"] == want
+    names = sorted(p.name for p in made["out"].iterdir() if "laid-from" in p.name and p.suffix == ".gz")
+    assert names == ["research-daily-laid-from-%s-on-%s.csv.gz" % (d, DAY) for d in ("20231002", "20231003")]
+    for n, b in kept.items():                           # nothing of the day's own run is replaced
+        assert (made["out"] / n).read_bytes() == b
+    assert not any("together" in p.name and p.stat().st_mtime_ns > 0 and p.name not in kept for p in made["out"].iterdir())

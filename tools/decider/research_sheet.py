@@ -80,7 +80,7 @@ CANNOT_SHOW = ("what a slide cannot show: every real move has exactly one ended 
                "went on; a slide breaks that pattern, so a reading that stays the same through a whole move can part slid "
                "results and can never part real ones. A slide shows only how easily the same counts of results part on "
                "the same ticks; the comparison that carries weight is the same joint readings counted on another trade day "
-               "(--lay-groups).")
+               "(--lay-groups, one or several groups files; --lay-only to skip this day's own taking).")
 QUOTES = ("best_bid", "best_ask")
 RUN_COLUMNS = {"best_bid": ("bid_run_direction", "bid_run_start_position"),
                "best_ask": ("ask_run_direction", "ask_run_start_position")}
@@ -661,8 +661,30 @@ def together(res, families, depth, slides):
 
 
 # ------------------------------------------------------------------------------------------------ P6
+SAME_SIDE, OTHER_SIDE = "the same side", "the other side"
+NO_TICKS_HERE = "no ticks with this joint reading on this trade day"
+EQUAL_SIDES = "equal counts on a side: no larger side"
+
+
+def found_on(path):
+    """The trade day a groups file was found on, from its name `research-daily-together-<day>.csv.gz`."""
+    m = re.match(r"^research-daily-together-(\d{8})\.csv\.gz$", Path(path).name)
+    checks.need(m is not None, "%s is not named research-daily-together-<trade day>.csv.gz: the trade day it was found on is not known" % path)
+    return m.group(1)
+
+
+def larger_side(first_a, first_b, this_a, this_b):
+    """One plain word: is the side with more ticks the same on both trade days. Counts only; nothing is scored."""
+    if this_a + this_b == 0:
+        return NO_TICKS_HERE
+    if first_a == first_b or this_a == this_b:
+        return EQUAL_SIDES
+    return SAME_SIDE if (first_a > first_b) == (this_a > this_b) else OTHER_SIDE
+
+
 def lay_groups(res, families, path):
     """The joint readings of another trade day's file counted on this trade day, beside that trade day's own counts."""
+    found = found_on(path)
     cols = {c.name: c for c in res["columns"]}
     cells = {cell["name"]: cell for fam in families for cell in fam["cells"]}
     out = []
@@ -671,7 +693,7 @@ def lay_groups(res, families, path):
             if r["line_kind"] != "group":
                 continue
             cell = cells.get(r["cell"])
-            row = dict(cell=r["cell"], depth=r["depth"], joint_reading=r["joint_reading"], joint_json=r["joint_json"],
+            row = dict(found_on_trade_day=found, laid_on_trade_day=res["day"], cell=r["cell"], depth=r["depth"], joint_reading=r["joint_reading"], joint_json=r["joint_json"],
                        first_ticks_a=r["ticks_a"], first_ticks_b=r["ticks_b"], first_units_a=r["units_a"], first_units_b=r["units_b"],
                        first_runs_a=r["runs_a"], first_runs_b=r["runs_b"])
             if cell is None:
@@ -691,6 +713,9 @@ def lay_groups(res, families, path):
                 t = _counts(np.zeros(len(mem), np.int64), 1, cell, sel=mask) if mask.any() else [np.zeros(1, np.int64)] * 6
                 row.update(this_ticks_a=int(t[0][0]), this_ticks_b=int(t[1][0]), this_units_a=int(t[2][0]), this_units_b=int(t[3][0]),
                            this_runs_a=int(t[4][0]), this_runs_b=int(t[5][0]), note=note)
+            row["larger_side_is_the_same"] = larger_side(int(row["first_ticks_a"]), int(row["first_ticks_b"]),
+                                                         int(row["this_ticks_a"]), int(row["this_ticks_b"]))
+            row["larger_side_compared_on"] = "ticks"
             out.append(row)
     return out
 
@@ -777,23 +802,70 @@ def result_columns(res, families, k):
     return pa.table(cols)
 
 
-def run(day, rows_folder, after_folder, out, depth=6, slides=20, lay=None, first_ticks=None):
+LAID_FIELDS = ["found_on_trade_day", "laid_on_trade_day", "cell", "depth", "joint_reading", "joint_json",
+               "first_ticks_a", "first_ticks_b", "first_units_a", "first_units_b", "first_runs_a", "first_runs_b",
+               "this_ticks_a", "this_ticks_b", "this_units_a", "this_units_b", "this_runs_a", "this_runs_b",
+               "larger_side_is_the_same", "larger_side_compared_on", "note"]
+
+
+def _write_laid(out, day, found, laid, note):
+    """One block (one file) for each groups file, named by the trade day it was found on; nothing added across blocks."""
+    for f in found:
+        p = out / ("research-daily-laid-from-%s-on-%s.csv.gz" % (f, day))
+        mine = [r for r in laid if r["found_on_trade_day"] == f]
+        note(p, _csv_gz(p, LAID_FIELDS, mine))
+
+
+def _lay_only(res, families, lay, found, out, day, started, t_read, first_ticks):
+    """P9 (b): the readings of this trade day made, the given groups files counted on it, this day's own taking not done."""
+    laid = [r for x in lay for r in lay_groups(res, families, x)]
+    out.mkdir(parents=True, exist_ok=True)
+    written, made = [], []
+
+    def note(path, rows_n):
+        made.append(path)
+        written.append(dict(path=path.name, rows=rows_n, bytes=path.stat().st_size, sha256=_sha256(path), source=SOURCE))
+    try:
+        _write_laid(out, day, found, laid, note)
+        receipt = dict(what="groups found on other trade days counted on this trade day; counts only; no rate, no score, nothing ranked",
+                       trade_day=day, ticks=int(len(res["gp"])), first_ticks=first_ticks, found_on_trade_days=found,
+                       larger_side_compared_on="ticks (the side with more ticks on each trade day)",
+                       taking_not_done="--lay-only: this trade day's own taking and slides are not made",
+                       groups_laid_by_block={f: sum(r["found_on_trade_day"] == f for r in laid) for f in found}, files=written,
+                       seconds=round(time.monotonic() - started, 1), seconds_reading=round(t_read, 1),
+                       peak_memory_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1))
+        rp = out / ("research-daily-laid-RECEIPT-from-%s-on-%s.json" % ("-".join(found), day))
+        rp.write_text(json.dumps(receipt, indent=1, default=str))
+    except BaseException:
+        for p in made:
+            p.unlink(missing_ok=True)
+        raise
+    return dict(receipt=receipt, res=res, families=families, laid=laid)
+
+
+def run(day, rows_folder, after_folder, out, depth=6, slides=20, lay=None, first_ticks=None, lay_only=False):
     started = time.monotonic()
     rows_folder, after_folder, out = Path(rows_folder).resolve(), Path(after_folder).resolve(), Path(out).resolve()
     for folder, what in ((rows_folder, "--rows"), (after_folder, "--after")):
         checks.need(out != folder and folder not in out.parents,
                     "--out %s is inside %s %s: what is known only afterwards never sits in the trade day's folder; nothing is written"
                     % (out, what, folder))
+    lay = [] if lay is None else [lay] if isinstance(lay, (str, Path)) else list(lay)
+    found = [found_on(x) for x in lay]
+    checks.need(len(set(found)) == len(found), "two groups files were found on the same trade day: %s" % found)
+    checks.need(bool(lay) or not lay_only, "--lay-only needs at least one groups file (--lay-groups)")
     res = read_columns(rows_folder, day, first_ticks)
     t_read = time.monotonic() - started
-    disp = dispositions(res)
     after = read_after(res, after_folder)
     families = build_cells(res, after)
+    if lay_only:
+        return _lay_only(res, families, lay, found, out, day, started, t_read, first_ticks)
+    disp = dispositions(res)
     one = one_column(res, families)
     t_one = time.monotonic() - started
     rows, real, facts, cell_disp = together(res, families, depth, slides)
     t_together = time.monotonic() - started
-    laid = lay_groups(res, families, lay) if lay else None
+    laid = [r for x in lay for r in lay_groups(res, families, x)] if lay else None
     out.mkdir(parents=True, exist_ok=True)
     written, made = [], []
 
@@ -819,9 +891,7 @@ def run(day, rows_folder, after_folder, out, depth=6, slides=20, lay=None, first
         note(p, _csv_gz(p, fields, rows))
         p = out / ("research-daily-cell-dispositions-%s.csv.gz" % day)
         note(p, _csv_gz(p, ["cell", "column", "readings_in_the_cell", "not_taken_because"], cell_disp))
-        if laid is not None:
-            p = out / ("research-daily-laid-groups-%s.csv.gz" % day)
-            note(p, _csv_gz(p, list(laid[0]) if laid else ["cell"], laid))
+        _write_laid(out, day, found, laid, note)
         takings = takings_of(real)
         for k, (name, a, b) in enumerate(res["part_ranges"]):
             if a == b:
@@ -866,11 +936,12 @@ def main(argv=None):
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--depth", type=int, default=6)
     ap.add_argument("--slides", type=int, default=20)
-    ap.add_argument("--lay-groups", type=Path)
+    ap.add_argument("--lay-groups", type=Path, nargs="+", help="one or more groups files, each another trade day's research-daily-together-<day>.csv.gz")
+    ap.add_argument("--lay-only", action="store_true", help="count the given groups files on this trade day and skip its own taking and slides")
     ap.add_argument("--first-ticks", type=int)
     a = ap.parse_args(argv)
-    r = run(a.trade_day.replace("-", ""), a.rows, a.after, a.out, a.depth, a.slides, a.lay_groups, a.first_ticks)["receipt"]
-    print(json.dumps({k: r[k] for k in ("trade_day", "ticks", "readings", "readings_laid", "seconds", "peak_memory_mb")}, indent=1))
+    r = run(a.trade_day.replace("-", ""), a.rows, a.after, a.out, a.depth, a.slides, a.lay_groups, a.first_ticks, a.lay_only)["receipt"]
+    print(json.dumps({k: r[k] for k in ("trade_day", "ticks", "readings", "readings_laid", "seconds", "peak_memory_mb") if k in r}, indent=1))
     print("named groups:", json.dumps(r["named_groups"]))
 
 
