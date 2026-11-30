@@ -141,6 +141,45 @@ def test_the_ready_check_on_the_control_file_the_workflow_points_at():
         assert rep["ready"] is True
 
 
+# ---- ticket 23: the control file of the extraction-prompt loop (built, not run) ---------------------------------
+def test_the_extraction_prompt_loop_is_found_by_name_and_passes_the_ready_check():
+    from tools.ratchet.by_name import control_file
+    path = control_file("extraction-prompt-v1", PROGRAMS)
+    assert path == PROGRAMS / "extraction_prompt_v1.md"
+    prog = load(path)
+    assert prog.mutable == ["tools/kgraph/extract.py"]
+    assert prog.metric_direction is None and prog.metric_name == "brief_bytes"   # Greg has chosen no figure: record only
+    assert prog.budget["max_model_calls"] is None and prog.budget["max_graph_writes"] == 0
+    rep = ready.check(path, str(data_root()))
+    shallow = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--is-shallow-repository"],
+                             capture_output=True, text=True).stdout.strip() == "true"
+    assert rep["not_ready"] == ([SHALLOW_ENTRY] if shallow else []), json.dumps(rep["not_ready"])
+    metric = next(e for e in rep["entries"] if e["name"] == "metric")
+    assert metric["found"]["direction"] is None and "none is kept or reverted" in metric["found"]["meaning"]
+
+
+def test_the_extraction_prompt_loops_command_measures_the_brief_and_writes_nothing():
+    prog = load(PROGRAMS / "extraction_prompt_v1.md")
+    before = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain"], capture_output=True, text=True).stdout
+    import os
+    import shlex
+    r = subprocess.run(shlex.split(prog.command), cwd=REPO, capture_output=True, text=True, timeout=60,
+                       env=dict(os.environ, MARKETS_DATA=str(data_root())))
+    assert r.returncode == 0, r.stderr
+    figs = json.loads(r.stdout)
+    assert set(figs) == {"brief_bytes", "pieces"} and figs["brief_bytes"] > 0 and figs["pieces"] >= 1
+    after = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain"], capture_output=True, text=True).stdout
+    assert after == before
+
+
+def test_the_granite_structured_output_plan_has_no_file_here_so_it_has_no_control_file():
+    hits = subprocess.run(["git", "-C", str(REPO), "grep", "-l", "BOSS_GRANITE_STRUCTURED_OUTPUT_PLAN_V1", "--",
+                           "*.md", "*.json", "*.py", "*.yml"], capture_output=True, text=True).stdout.split()
+    hits = [h for h in hits if not h.startswith("tests/") and not h.startswith("tools/ratchet/programs/")]
+    assert hits == ["research/kalshi/frankie_boss/CLAUDE_ARCH_PLAN_GRAPH_ENGINEERING_ADOPTION_20261123.md"]
+    assert not [p for p in PROGRAMS.glob("*") if "granite" in p.name.lower()]
+
+
 # ---- the reviewer's read of run 465: the commits input, and no step that pushes -------------------------------
 def _loop_step_script():
     (job,) = _doc()["jobs"].values()

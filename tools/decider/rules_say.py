@@ -30,6 +30,19 @@ from tools.decider import feed_rows as fr
 from tools.decider import row_feed as rf
 
 LAYER = "calc-rules_say"
+# P4 (run 469): what a book picture cannot seat. Each rule's running state and named fact that reads from before the trade day's
+# first row starts EMPTY at the first stored row of a seated trade day (file:line as of platform 8cfba00 and Markets 36d7675 before this change):
+SEAT_CANNOT_HOLD = [
+    "paper_platform/inputs.py:46-47 and :14-17 Flow: the 60 s dipole and 20 s exhaustion windows hold none of the prints received before the first row, so `dipole` and `exhaustion` read None (inputs.py:17) until prints arrive and are short for the first 60 s / 20 s",
+    "paper_platform/inputs.py:48 and root/calcs/quote_runs.py:102-105 QuoteRuns: a quote run under way at the first row is not known; every quote starts a run at the first row (all CL facts on quote runs and steps)",
+    "paper_platform/inputs.py:49 and root/calcs/leg_peaks.py:95-100 Legs: the stretch, its first trade, the last trade and the leg under way before the first row (the arming of the leg facts)",
+    "paper_platform/inputs.py:53 last_received None: no clock check against the row before the first",
+    "paper_platform/cl_facts.py:74-87 ClFacts: runs, ended, levels, hump (a hump under way), together, pair_start, leg, stretch, reload_seen, gone, trades, fill_prices, previous_quotes, last_print: all empty, so a CL fact armed before the first row (a reload seen, a level undisturbed since, a hump begun) is not armed",
+    "paper_platform/cl_facts.py:327-334 UnsidedFacts (CL16, CL17): quotes, first_run, last_step, entered_run, taken_level, after_gap: all empty",
+    "paper_platform/cl_rules_from_files.py:57-58 FileRules.pending and .emitted: no signal armed before the first row and none already emitted, so a signal emitted before it can be emitted again",
+    "tools/decider/rules_say.py:74-78 RulesSay: `ideas` (the standing ideas), `unmonitored`, `mgr` (the managers' states), `p` (the CX rules' previous print) and `hump_ends`: no idea stands and no CX previous print is held at the first row",
+    "root/book.py:55 and :142 (Book.filled_in_event, the part of an exchange event already filled), root/book.py:106-107 and paper_platform/feed.py:63 (each order's steps, entered_pos, placed_pos, previous_pos): the seat gives every order the first stored place as its places and 1 step (the first-entered and took-place times are the picture's)",
+]
 SIDES = ("buy", "sell")
 
 
@@ -221,11 +234,18 @@ def write_table(rows_folder, trade_day, platform_dir, instrument_id, out_dir, to
         buf = {c: [] for c in cols}
 
     ticks = 0
+    rows_seen, rows_differ, ticks_differ, differ_places = 0, 0, 0, []
     for row, message in feed.pairs():
+        differs = row["best_bid"] != message["best_bid"] or row["best_ask"] != message["best_ask"]
+        rows_seen += 1
+        rows_differ += differs
         line = say.tick(message)
         if line is None:
             continue
         ticks += 1
+        if differs:
+            ticks_differ += 1
+            differ_places.append(row[rf.POSITION])
         part = next(name for name, lo, hi in bounds if lo <= line["position_on_tape"] <= hi)
         if part != current:
             flush()
@@ -242,6 +262,13 @@ def write_table(rows_folder, trade_day, platform_dir, instrument_id, out_dir, to
                    made_by="tools/decider/rules_say.py; no order, fill, trade or decision; nothing known only afterwards; no column begins `after.`",
                    closes_note="a notional idea of each fire (CX13 and CX14's release warning ends their idea, as the engine ends it, and is counted as a close); a print with no side closes no CL idea (as the engine); a close during the settlement window is NOT deferred here (the engine defers it)",
                    cl_rules_from="paper_platform/cl_rules_from_files.py and the rule files' own keys; CX rules by paper_platform/rulebook.py")
+    if feed.seat_place is not None:        # a trade day that is not the week's first: its book was seated from its first picture
+        receipt["seated_from_the_first_book_picture"] = dict(
+            first_stored_place=feed.seat_place, orders_seated=feed.seat_orders,
+            ticks_where_the_platform_best_bid_or_best_ask_differs_from_the_stored_row=ticks_differ,
+            ticks_checked=ticks, places_of_those_ticks=differ_places,
+            of_every_row_fed=dict(rows=rows_seen, rows_where_it_differs=rows_differ),
+            seat_cannot_hold=SEAT_CANNOT_HOLD)
     (out_dir / f"CALC-rules_say-{day}.json").write_text(json.dumps(receipt, indent=1))
     return receipt
 
