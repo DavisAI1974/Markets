@@ -1,0 +1,128 @@
+"""Ticket 28, point 1: `python3 -m tools.kgraph.extract take --transcript T --pieces P --out O` takes a reader's claims JSON from
+its transcript, for exactly the pieces of the pieces file, and refuses where it is not that.
+
+Real records only, read at a named markets-data commit (never from the working copy): the kept transcripts of reading scouts 478 to 482
+(paper-trading-20261123/transcripts/run-04NN.jsonl.gz), the pieces files `prompt` wrote for them and the claims the main session took
+from them by hand (graph/reads/run-04NN-DECISIONS-L*.json). The one case the real records do not hold (a transcript with no JSON in it
+at all) sits apart at the foot of the file."""
+
+import gzip
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tools.kgraph import extract, schema
+
+from .realrecords import PAPER, data_root
+
+COMMIT = "e987663f"     # markets-data: the transcripts of runs 478 to 482 and every read file the main session took from them by hand
+READS = "graph/reads"
+RUNS = ("0478", "0479", "0480", "0481", "0482")
+
+
+def show(root, rel):
+    r = subprocess.run(["git", "-C", str(root), "show", f"{COMMIT}:{rel}"], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"{rel} is not at markets-data commit {COMMIT} in {root}")
+    return r.stdout
+
+
+def ls(root, rel):
+    r = subprocess.run(["git", "-C", str(root), "ls-tree", "--name-only", f"{COMMIT}:{rel}"], capture_output=True, text=True)
+    if r.returncode:
+        pytest.skip(f"{rel} is not at markets-data commit {COMMIT} in {root}")
+    return r.stdout.split()
+
+
+@pytest.fixture(scope="module")
+def kept(tmp_path_factory):
+    root = data_root()
+    d = tmp_path_factory.mktemp("take")
+    for run in RUNS:
+        (d / f"run-{run}.jsonl.gz").write_bytes(show(root, f"{PAPER}/transcripts/run-{run}.jsonl.gz"))
+    reads = {}
+    for name in ls(root, READS):
+        m = re.fullmatch(r"run-(04\d\d)-(DECISIONS-L\d+-\d+)\.pieces\.json", name)
+        if m and m.group(1) in RUNS:
+            (d / name).write_bytes(show(root, f"{READS}/{name}"))
+            stored = name.replace(".pieces.json", ".json")
+            reads[(m.group(1), m.group(2))] = (d / name, json.loads(show(root, f"{READS}/{stored}")))
+    return d, reads
+
+
+def test_the_reader_answer_of_every_real_piece_is_taken_as_the_main_session_took_it_and_each_pieces_count_is_printed(kept, tmp_path):
+    d, reads = kept
+    assert len(reads) == 9                                      # the nine pieces read by hand in this session
+    for (run, piece), (pieces_file, stored) in sorted(reads.items()):
+        out = tmp_path / f"{run}-{piece}.json"
+        counts = extract.take(d / f"run-{run}.jsonl.gz", pieces_file, out)
+        assert json.loads(out.read_text(encoding="utf-8")) == stored
+        assert counts == [(p["piece"], len(p["claims"])) for p in stored["pieces"]]
+        assert all(n > 0 for _, n in counts)
+
+
+def test_the_command_line_prints_each_piece_with_the_claims_it_holds(kept, tmp_path, capsys):
+    d, reads = kept
+    pieces_file, stored = reads[("0481", "DECISIONS-L10944-11027")]
+    rc = extract.main(["take", "--transcript", str(d / "run-0481.jsonl.gz"), "--pieces", str(pieces_file), "--out", str(tmp_path / "o.json")])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert f"{stored['pieces'][0]['piece']}  claims {len(stored['pieces'][0]['claims'])}" in out
+
+
+def test_run_482_first_piece_is_refused_its_transcript_holds_no_json_for_it(kept, tmp_path, capsys):
+    d, reads = kept
+    pieces_file, _ = reads[("0478", "DECISIONS-L11028-11110")]         # the piece 482 was given first: its pieces file is the one `prompt` wrote
+    out = tmp_path / "o.json"
+    with pytest.raises(schema.Refused) as e:
+        extract.take(d / "run-0482.jsonl.gz", pieces_file, out)
+    assert "L11028-L11110" in str(e.value) and "no message" in str(e.value) and "missing from it" in str(e.value)
+    assert not out.exists()
+    rc = extract.main(["take", "--transcript", str(d / "run-0482.jsonl.gz"), "--pieces", str(pieces_file), "--out", str(out)])
+    assert rc == 2 and "REFUSED" in capsys.readouterr().err and not out.exists()
+
+
+def test_json_for_a_piece_the_pieces_file_does_not_name_is_refused(kept, tmp_path):
+    d, reads = kept
+    pieces_file, _ = reads[("0478", "DECISIONS-L10627-10740")]
+    out = tmp_path / "o.json"
+    with pytest.raises(schema.Refused) as e:                              # run 480's transcript holds JSON for two other pieces
+        extract.take(d / "run-0480.jsonl.gz", pieces_file, out)
+    assert "not in the pieces file" in str(e.value) and ("L10844-L10943" in str(e.value) or "L11254-L11299" in str(e.value))
+    assert not out.exists()
+
+
+def test_a_piece_of_the_pieces_file_missing_from_the_json_is_refused(kept, tmp_path):
+    d, reads = kept
+    a, _ = reads[("0478", "DECISIONS-L10627-10740")]
+    b, _ = reads[("0478", "DECISIONS-L11028-11110")]
+    both = tmp_path / "both.pieces.json"
+    both.write_text(json.dumps(json.loads(a.read_text()) + json.loads(b.read_text())), encoding="utf-8")
+    out = tmp_path / "o.json"
+    with pytest.raises(schema.Refused) as e:                              # run 478 answered each piece in its own message
+        extract.take(d / "run-0478.jsonl.gz", both, out)
+    assert "missing" in str(e.value)
+    assert not out.exists()
+
+
+# ---- the one case the real records do not hold -------------------------------------------------------------------------------------
+def test_a_transcript_with_no_json_in_any_message_is_refused_for_that_reason(kept, tmp_path):
+    d, reads = kept
+    # change: run 480's real transcript with every assistant `text` block taken out (what is left is its thinking and its tool calls,
+    # as in a reader that composed its answer in its thinking and wrote nothing); nothing else changed
+    rows = []
+    for ln in gzip.open(d / "run-0480.jsonl.gz", "rt", encoding="utf-8"):
+        r = json.loads(ln)
+        c = (r.get("message") or {}).get("content")
+        if r.get("type") == "assistant" and isinstance(c, list):
+            r["message"]["content"] = [x for x in c if x.get("type") != "text"]
+        rows.append(json.dumps(r))
+    t = tmp_path / "bare.jsonl"
+    t.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    pieces_file, _ = reads[("0480", "DECISIONS-L10844-10943")]
+    with pytest.raises(schema.Refused) as e:
+        extract.take(t, pieces_file, tmp_path / "o.json")
+    assert "no message of the transcript is claims JSON at all" in str(e.value)

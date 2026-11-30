@@ -550,3 +550,16 @@ def test_a_trade_day_with_no_rules_say_table_says_so_in_the_receipt_and_lays_no_
     got = rc.run("20231002", view, BASE / "exhaustion-shapes" / "20231002", tmp_path / "out")
     assert got["receipt"]["rules_say_table"] == r32.NO_TABLE
     assert not any("in the platform's own table" in k for k in got["pieces"])
+
+
+def test_the_command_takes_the_rules_say_folder_and_passes_it_to_the_run(monkeypatch, tmp_path):
+    """run 470 P7: the command line names the stored rules-say table, which the run lays beside the tick-pair readings (the run itself is stubbed here)."""
+    seen = {}
+
+    def fake(day, rows, arcs, out, base, lay, early_reads=10, rules_say=None):
+        seen.update(day=day, rules_say=rules_say, base=base, lay=lay)
+        return dict(receipt=dict(trade_day=day, trades=0, readings=0, base_parts=[], exceptions={}, dipole_place={}, unexplained_after_the_best_second_piece={},
+                                 seconds=0, peak_memory_mb=0))
+    monkeypatch.setattr(rc, "run", fake)
+    rc.main(["20231002", "--rows", str(tmp_path), "--arcs", str(tmp_path), "--out", str(tmp_path / "o"), "--rules-say", str(tmp_path / "t"), "--base", "a & b"])
+    assert seen == dict(day="20231002", rules_say=tmp_path / "t", base="a & b", lay=[])
