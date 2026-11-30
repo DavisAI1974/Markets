@@ -18,6 +18,20 @@ name: Paced run with a decider's mailbox carried by git, by hand only
 #   3. That the default token's `contents: write`, held by the one job below (not by the workflow) and handed only to the step that
 #      starts the carrier, for this repository's branch `decider-mailbox/<run>`, is accepted. The run's own step never has the token.
 #   4. The go file of the run in markets-data, written by the main session on Greg's word (the run refuses without it).
+#
+# THE RUN CANNOT READ THE TOKEN, AS FAR AS THIS FILE'S TEXT CAN HOLD IT: the run starts as its own unix user (made in the file by sudo
+# useradd, no sudo for it, not the runner's user) under `env -i` with only PATH, HOME and LANG, and the carrier (which holds the
+# credential, in its own environment, never in a file) runs as the runner's user, so the run cannot read the carrier's /proc entry or
+# its files. The mailbox, the data folder and the platform checkout are the run user's, shared with a group and with an access list for the
+# runner's user (the runner's own process cannot take up a new group in the middle of a job).
+# WHAT THE TOKEN DECISION MUST WEIGH (not held by this text, and nothing here has run on a hosted runner):
+#   - the runner's user has passwordless sudo on a hosted runner, and this file uses it to make the run's user; whoever can change this
+#     file can give the run the token or sudo again (the check reads the file's text and stops that edit only where a check is run);
+#   - the carrier, the runner agent and the step's own shell are one user: nothing separates the carrier from them;
+#   - the run's user needs the traverse bit on the runner's folders above the temp folder (this file sets it);
+#   - whether paper_platform.run works as another user (git "dubious ownership", the week's scratch checkout, its own write places) is
+#     not shown; a first dispatch is where that is found out;
+#   - `contents: write` of the job is still the whole of the repository for the carrier's process: only the code limits it to decider-mailbox/.
 # ratchet_loop_dispatch.yml is not touched.
 on:
   workflow_dispatch:
@@ -84,12 +98,31 @@ jobs:
               exit 1
             fi
           done
+      - name: Make the run's own user and the shared folders (no token here)
+        run: |
+          RUN_USER=paced-run
+          SHARE=decider-mailbox
+          MAILBOX="$RUNNER_TEMP/decider-mailbox"
+          DATA="$RUNNER_TEMP/markets-data"
+          PLATFORM="$RUNNER_TEMP/paper-trading-platform"
+          sudo groupadd --system "$SHARE"
+          sudo useradd --system --create-home --shell /usr/sbin/nologin --gid "$SHARE" "$RUN_USER"
+          mkdir -p "$MAILBOX"
+          # the run's user owns what it writes; the group may read and write; the runner's user (the carrier) is given an access list
+          sudo chown -R "$RUN_USER:$SHARE" "$MAILBOX" "$DATA" "$PLATFORM"
+          sudo chmod -R g+rwX "$MAILBOX" "$DATA" "$PLATFORM"
+          sudo find "$MAILBOX" "$DATA" "$PLATFORM" -type d -exec chmod g+s {} +
+          sudo setfacl -R -m "u:$(id -un):rwX" -m "d:u:$(id -un):rwX" "$MAILBOX" "$DATA"
+          # the run's user may pass through the folders above the temp folder (traverse only)
+          p="$RUNNER_TEMP"
+          while [ "$p" != / ]; do sudo chmod o+x "$p"; p="$(dirname "$p")"; done
       - name: Start the carrier (the only step that holds the token)
         env:
           BRANCH: ${{ inputs.mailbox_branch }}
           CARRIER_STOP_AFTER_S: ${{ inputs.carrier_stop_after_s }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          umask 027   # new files: the owner and the group (the run user's) only; no other user
           MAILBOX="$RUNNER_TEMP/decider-mailbox"
           DATA="$RUNNER_TEMP/markets-data"
           # git reads the credential from the carrier's own environment as a header: it is on no command line and in no URL
@@ -122,12 +155,14 @@ jobs:
           STOP_AFTER_MINUTES: ${{ inputs.stop_after_minutes }}
           DECIDER_TIMEOUT_S: ${{ inputs.decider_timeout_s }}
         run: |
+          RUN_USER=paced-run
           MAILBOX="$RUNNER_TEMP/decider-mailbox"
           DATA="$RUNNER_TEMP/markets-data"
           # on every exit of this step the carrier is told the run is over, and its log is shown
           trap 'touch "$RUNNER_TEMP/run-exited"; cat "$RUNNER_TEMP/carrier.log" >&2 || true' EXIT
-          cd "$RUNNER_TEMP/paper-trading-platform"
-          python -B -m paper_platform.run --agent-plan "$EXECUTION_PLAN" --greg-go --go "$DATA/$GO_FILE" --data "$DATA" \
+          # the run is the run's own user, with only the named variables; umask 002 so the carrier's group and access list can use its files
+          sudo -u "$RUN_USER" env -i PATH="$PATH" HOME="/home/$RUN_USER" LANG=C.UTF-8 bash -c 'umask 002; cd "$1"; shift; exec "$@"' _ \
+            "$RUNNER_TEMP/paper-trading-platform" python -B -m paper_platform.run --agent-plan "$EXECUTION_PLAN" --greg-go --go "$DATA/$GO_FILE" --data "$DATA" \
             --trade-day "$TRADE_DAY" --stop-after-minutes "$STOP_AFTER_MINUTES" --message-budget 1000000000 --event-budget 1000000000 \
             --decider-mailbox "$MAILBOX" --decider-timeout-s "$DECIDER_TIMEOUT_S" --no-phone-page --keep-tape-pace
           if ! compgen -G "$DATA/paper-trading/*/events.jsonl" > /dev/null; then

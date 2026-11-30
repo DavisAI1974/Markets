@@ -890,3 +890,110 @@ def test_keep_still_refuses_a_transcript_that_is_not_a_continuation_of_the_kept_
     assert _keep(scratch, 244, offered, aid="a482eda5e7a484c41") == 2
     assert (d / "run-0244.jsonl.gz").read_bytes() == before[0] and (d / "run-0244.json").read_text() == before[1]
     assert not list(d.glob("run-0244.part*"))
+
+
+# ==== T8: a run started again after a stop (run 484's two starts), kept with --later-start, at a named markets-data commit ====
+LATER_AT = "32962802"       # markets-data: run 484's first start on record, its second start kept by hand beside it, and the line the main session wrote
+LATER_ID, FIRST_ID = "aeeffa8dcb52e2e08", "aa6b7580c433c3b38"
+
+
+def _git_show(rel):
+    r = subprocess.run(["git", "-C", str(data_root()), "show", f"{LATER_AT}:{PAPER}/{rel}"], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"{rel} is not at markets-data commit {LATER_AT}")
+    return r.stdout
+
+
+@pytest.fixture
+def later(tmp_path):
+    d = tmp_path / "data" / PAPER
+    (d / "run-plans").mkdir(parents=True)
+    (d / "transcripts").mkdir()
+    for rel in ("agent-runs.jsonl", "run-plans/run-0484.json", "transcripts/run-0484.json"):
+        (d / rel).write_bytes(_git_show(rel))
+    second = tmp_path / "second-start.jsonl.gz"
+    second.write_bytes(_git_show(f"transcripts/run-0484.later-start-{LATER_ID}.jsonl.gz"))
+    real = [json.loads(x) for x in _git_show("later-starts.jsonl").decode().splitlines() if x.strip() and json.loads(x)["run"] == 484]
+    assert real and any(json.loads(x)["run"] == 484 and x for x in (d / "agent-runs.jsonl").read_text().splitlines())
+    return tmp_path / "data", d, second, real[0]
+
+
+ARGS = ["--role", "builder", "--stage", "ticket 28: later start", "--task", "the second start of run 484", "--outcome", "kept for the check"]
+
+
+def test_t8_without_the_flag_the_second_agent_id_of_a_run_is_refused_exactly_as_before(later, capsys):
+    data, d, second, _ = later
+    before = (d / "agent-runs.jsonl").read_bytes()
+    assert main(["keep", "--data", str(data), "--run", "484", "--transcript", str(second), "--agent-id", LATER_ID]) == 2
+    assert main(["append", "--data", str(data), "--run", "484", "--transcript", str(second), "--agent-id", LATER_ID, *ARGS]) == 2
+    err = capsys.readouterr().err
+    assert err.count(f"run 484 is recorded with another agent id ({FIRST_ID}), not {LATER_ID}") == 2
+    assert (d / "agent-runs.jsonl").read_bytes() == before and not (d / "later-starts.jsonl").exists()
+    assert not list((d / "transcripts").glob("*later-start*"))
+
+
+def test_t8_the_flag_names_every_earlier_agent_id_of_the_run_and_only_those(later, capsys):
+    data, d, second, _ = later
+    for ids, why in (("", "names no earlier"), ("aaaaaaaaaaaaaaaaa", "has on record"), (f"{FIRST_ID},aaaaaaaaaaaaaaaaa", "has on record"),
+                     (LATER_ID, "already one of run 484's starts")):
+        capsys.readouterr()
+        assert main(["keep", "--data", str(data), "--run", "484", "--transcript", str(second), "--agent-id", LATER_ID, "--later-start", ids]) == 2
+        assert why in capsys.readouterr().err, ids
+    assert not list((d / "transcripts").glob("*later-start*"))
+    capsys.readouterr()
+    assert main(["keep", "--data", str(data), "--run", "9999", "--transcript", str(second), "--agent-id", LATER_ID, "--later-start", FIRST_ID]) == 2     # no such run
+    assert "run 9999 has no agent id on record" in capsys.readouterr().err and not list((d / "transcripts").glob("*later-start*"))
+
+
+def test_t8_keep_later_start_keeps_the_real_bytes_beside_the_runs_own_and_never_writes_over(later, capsys, tmp_path):
+    data, d, second, real = later
+    kept = d / "transcripts" / f"run-0484.later-start-{LATER_ID}.jsonl.gz"
+    assert main(["keep", "--data", str(data), "--run", "484", "--transcript", str(second), "--agent-id", LATER_ID, "--later-start", FIRST_ID]) == 0
+    assert kept.exists() and hashlib.sha256(gzip.decompress(kept.read_bytes())).hexdigest() == real["transcript_sha256"]
+    assert gzip.decompress(kept.read_bytes()) == gzip.decompress(second.read_bytes())
+    assert (d / "transcripts" / "run-0484.json").read_bytes() == _git_show("transcripts/run-0484.json")        # the run's own sidecar untouched
+    assert not (d / "transcripts" / f"run-0484.later-start-{LATER_ID}.json").exists()
+    capsys.readouterr()
+    assert main(["keep", "--data", str(data), "--run", "484", "--transcript", str(second), "--agent-id", LATER_ID, "--later-start", FIRST_ID]) == 0
+    assert "nothing new" in capsys.readouterr().out
+    # change: the real second-start transcript with its last line taken off (other bytes than the ones kept, not a continuation of them)
+    short = tmp_path / "short.jsonl"
+    short.write_bytes(b"\n".join(gzip.decompress(second.read_bytes()).splitlines()[:-1]) + b"\n")
+    before = kept.read_bytes()
+    assert main(["keep", "--data", str(data), "--run", "484", "--transcript", str(short), "--agent-id", LATER_ID, "--later-start", FIRST_ID]) == 2
+    assert "nothing rewritten" in capsys.readouterr().err and kept.read_bytes() == before
+
+
+def test_t8_a_later_start_that_went_on_keeps_its_earlier_bytes_as_a_part(later, capsys, tmp_path):
+    data, d, second, _ = later
+    short = tmp_path / "short.jsonl"
+    short.write_bytes(b"\n".join(gzip.decompress(second.read_bytes()).splitlines()[:-1]) + b"\n")      # change: the start as it stood before its last line
+    assert main(["keep", "--data", str(data), "--run", "484", "--transcript", str(short), "--agent-id", LATER_ID, "--later-start", FIRST_ID]) == 0
+    assert main(["keep", "--data", str(data), "--run", "484", "--transcript", str(second), "--agent-id", LATER_ID, "--later-start", FIRST_ID]) == 0
+    t = d / "transcripts"
+    assert gzip.decompress((t / f"run-0484.later-start-{LATER_ID}.part1.jsonl.gz").read_bytes()) == short.read_bytes()
+    assert gzip.decompress((t / f"run-0484.later-start-{LATER_ID}.jsonl.gz").read_bytes()) == gzip.decompress(second.read_bytes())
+
+
+def test_t8_append_later_start_writes_one_line_to_later_starts_and_leaves_the_runs_own_line_alone(later, capsys):
+    data, d, second, real = later
+    runs_before = (d / "agent-runs.jsonl").read_bytes()
+    assert main(["append", "--data", str(data), "--run", "484", "--transcript", str(second), "--agent-id", LATER_ID, "--later-start", FIRST_ID, *ARGS]) == 2
+    assert "not kept yet" in capsys.readouterr().err and not (d / "later-starts.jsonl").exists()
+    assert main(["keep", "--data", str(data), "--run", "484", "--transcript", str(second), "--agent-id", LATER_ID, "--later-start", FIRST_ID]) == 0
+    assert main(["append", "--data", str(data), "--run", "484", "--transcript", str(second), "--agent-id", LATER_ID, "--later-start", FIRST_ID, *ARGS]) == 0
+    lines = [json.loads(x) for x in (d / "later-starts.jsonl").read_text().splitlines()]
+    assert len(lines) == 1 and lines[0]["later_start_of_the_same_run"] is True and lines[0]["earlier_agent_ids"] == [FIRST_ID]
+    for k in ("run", "agent_id", "transcript", "transcript_sha256", "transcript_bytes", "transcript_lines", "role"):
+        assert lines[0][k] == real[k], k                                                   # what the main session wrote by hand, found by the recorder
+    assert (d / "agent-runs.jsonl").read_bytes() == runs_before                              # the run stays one run
+    capsys.readouterr()
+    assert main(["append", "--data", str(data), "--run", "484", "--transcript", str(second), "--agent-id", LATER_ID, "--later-start", FIRST_ID, *ARGS]) == 2
+    assert "already holds this start's line" in capsys.readouterr().err and len((d / "later-starts.jsonl").read_text().splitlines()) == 1
+
+
+def test_t8_the_auditor_check_goes_on_seeing_run_484_as_one_run():
+    from tools.kgraph import auditor_called as ac
+    rep = ac.analyse(data_root(), at=LATER_AT)          # at that commit later-starts.jsonl holds run 484's second start
+    assert [x["agent_id"] for x in rep.lines[484]] == [FIRST_ID]
+    assert LATER_ID not in json.dumps(rep.lines[484])

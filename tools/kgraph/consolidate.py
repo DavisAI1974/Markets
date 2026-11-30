@@ -414,7 +414,7 @@ def make_cut(read: str, max_bytes: int, added: list, groups: list[list[tuple]]) 
     """The cut of a brief into parts, kept beside the parts when they are written: each part's pairs by id (later claim, earlier
     claim, section) and the claims of the read the brief covered. `apply` answers against THIS, never against a cut made again."""
     parts = [[{"new": p[0], "old": p[1], "kind": p[3]} for p in g] for g in groups]
-    return {"read": read, "max_bytes": max_bytes, "claims": sorted(added), "parts": parts, "cut_sha": sha([read, max_bytes, parts])}
+    return {"read": read, "max_bytes": max_bytes, "claims": sorted(added), "parts": parts, "cut_sha": sha([read, max_bytes, sorted(added), parts])}
 
 
 def apply_parts(store: GraphStore, read: str, answers: dict, run: str, cut: dict | None, dirs: dict | None = None) -> dict:
@@ -425,7 +425,7 @@ def apply_parts(store: GraphStore, read: str, answers: dict, run: str, cut: dict
     parts answered so far were of another cut."""
     if not isinstance(cut, dict) or not cut.get("parts"):
         raise schema.Refused(f"the stored cut of the brief of {read} is missing: write the brief with --max-bytes (it writes the cut beside the parts) and give it as --cut")
-    if cut.get("read") != read or cut.get("cut_sha") != sha([cut["read"], cut["max_bytes"], cut["parts"]]):
+    if cut.get("read") != read or cut.get("cut_sha") != sha([cut["read"], cut["max_bytes"], cut.get("claims"), cut["parts"]]):
         raise schema.Refused(f"the stored cut is not the cut of the brief of {read} as it was written (another read's, or altered)")
     if store.node(task_id(read)):
         raise schema.Refused(f"{read} has already been through the step ({task_id(read)}); take a link back with "
@@ -550,9 +550,14 @@ def main(argv=None) -> int:
         if not a.cut or a.pairs:
             raise SystemExit("--part N:FILE needs --cut (the stored cut `brief --max-bytes` wrote), and is not given with --pairs")
         cut = json.loads(Path(a.cut).read_text(encoding="utf-8")) if Path(a.cut).exists() else None
-        nums = [x.partition(":")[0] for x in a.part]
+        nums = []
+        for x in a.part:
+            n = x.partition(":")[0].strip()
+            if not n.isdigit():
+                raise SystemExit(f"--part {x[:40]}: the part number {n!r} is not a number")
+            nums.append(int(n))
         if len(set(nums)) != len(nums):
-            raise SystemExit("a part number is given twice: " + ", ".join(sorted(n for n in set(nums) if nums.count(n) > 1)) + " (one answer a part)")
+            raise SystemExit("a part number is given twice: " + ", ".join(str(n) for n in sorted(set(nums)) if nums.count(n) > 1) + " (one answer a part)")
         answers = {}
         for x in a.part:
             n, _, f = x.partition(":")
