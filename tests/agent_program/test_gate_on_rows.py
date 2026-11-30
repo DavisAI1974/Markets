@@ -152,3 +152,54 @@ def test_P12_an_answer_placed_into_a_closed_question_is_listed_apart_and_still_k
 def test_P12_with_no_closed_question_the_report_names_none(world):
     _runner(world)
     assert _runner(world)["placed_after_the_question_was_closed"] == []
+
+
+# ---------------------------------------------------------------------------------------------------- P10, the whole path
+def test_P10_a_question_of_the_rows_goes_to_a_bare_remote_is_answered_on_the_other_side_and_the_waiting_session_reads_it(folder, platform, tmp_path):
+    """The session of the first 12 rows of trade day 2023-10-02 waits in a MailboxDecider on the runner's folder. A carrier thread runs
+    `mailbox_git runner` and `mailbox_git session` against a bare repository made here; the session side answers with the decision file
+    `tools.decider.answer` writes, made into answer.json by `serve.Server.answer` (the packet is not built here: that is P11)."""
+    from paper_platform.answers import MailboxDecider
+    from tools.decider import serve
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    runner_box, session_box = tmp_path / "runner-mailbox", tmp_path / "session-mailbox"
+    runner_box.mkdir()
+    stop, failures, carried = threading.Event(), [], []
+
+    def carry():
+        try:
+            while not stop.is_set():
+                mg.runner_pass(runner_box, tmp_path / "rwork", str(remote), "decider-mailbox/end-to-end")
+                s = mg.session_pass(session_box, tmp_path / "swork", str(remote), "decider-mailbox/end-to-end")
+                box = session_box / "q-1"
+                if s["questions_placed"] and not (box / "decision.json").exists():
+                    carried.append(json.loads((box / "question.json").read_text()))
+                    assert answer_tool.main(["--mailbox", str(session_box), "--sequence", "1", "--action", "skip",
+                                             "--why", "a check's answer, written as tools/decider/answer.py writes one",
+                                             "--rests-on", "none-needed"]) == 0
+                    q = json.loads((box / "question.json").read_text())
+                    decision = json.loads((box / "decision.json").read_text())
+                    serve.Server.answer(type("Side", (), dict(by="check-end-to-end"))(), box, q, decision["action"], decision["why"], None)
+                time.sleep(0.05)
+        except BaseException as error:          # shown by the check, not lost in the thread
+            failures.append(repr(error))
+
+    thread = threading.Thread(target=carry, daemon=True)
+    thread.start()
+    session, source, to_bound, pr = _session_on_rows(folder, platform, tmp_path, MailboxDecider(runner_box, 60, poll_s=0.05))
+    try:
+        pr.run_session(session, to_bound)
+    finally:
+        stop.set()
+        thread.join()
+    assert not failures, failures
+    assert carried and carried[0]["sequence"] == 1 and carried[0]["rule"] == "CX01"
+    assert (session_box / "q-1" / "question.json").read_bytes() == (runner_box / "q-1" / "question.json").read_bytes()
+    assert (session_box / "q-1" / "decision.json").is_file()
+    assert (runner_box / "q-1" / "answer.json").read_bytes() == (session_box / "q-1" / "answer.json").read_bytes()
+    assert not (runner_box / "q-1" / "closed.json").exists()
+    given = [r for r in _journal(session) if r["kind"] == "answer"]
+    assert given and given[0]["action"] == "skip" and given[0]["by"] == "check-end-to-end" and given[0]["applied"] is True
+    assert _tree(str(remote), "decider-mailbox/end-to-end") == ["q-1/answer.json", "q-1/question.json"]
+    assert _branches(str(remote)) == ["refs/heads/decider-mailbox/end-to-end"]
