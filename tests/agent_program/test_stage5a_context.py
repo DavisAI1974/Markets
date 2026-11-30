@@ -425,3 +425,45 @@ def test_the_foot_counts_still_add_up_to_every_claim_of_the_graph(real):
         assert shown + cut + folded + unnamed == total
         assert cut == len(out["cut"]) and folded == len(out["folded"]) and unnamed == len(out["not_reached"])
         _accounted(real["store"], out)
+
+
+# ---- ticket 20: the text built for a task holds the answer the graph holds (the graph as markets-data commit 0e4f0009 has it) ----
+import io
+import subprocess
+import tarfile
+
+GRAPH_COMMIT = "0e4f0009"
+
+
+@pytest.fixture(scope="module")
+def graph_at_commit(tmp_path_factory):
+    """The real graph of markets-data at GRAPH_COMMIT, read out of git into the check's own scratch folder."""
+    root = data_root()
+    probe = subprocess.run(["git", "-C", str(root), "cat-file", "-e", GRAPH_COMMIT + "^{commit}"], capture_output=True)
+    if probe.returncode:
+        pytest.skip(f"markets-data holds no commit {GRAPH_COMMIT}")
+    tar = subprocess.run(["git", "-C", str(root), "archive", GRAPH_COMMIT, "graph"], capture_output=True, check=True).stdout
+    scratch = tmp_path_factory.mktemp("graph-at-commit")
+    tarfile.open(fileobj=io.BytesIO(tar)).extractall(scratch, filter="data")
+    return GraphStore(root, graph_dir=scratch / "graph"), extract.repo_dirs(root, None, None)
+
+
+def test_a_task_text_shows_the_claim_that_holds_the_most_of_the_task_s_words_before_newer_claims_that_hold_one(graph_at_commit):
+    store, dirs = graph_at_commit
+    out = context.build(store, "Who answers at the tick?", 6000, dirs=dirs)
+    # c:d19920a667cb (a decision of Greg's, 2026-11-24) holds "answers" and "tick"; newer decisions hold neither or one
+    assert "claim:d19920a667cb" in out["included"], "the decision that holds both words was cut for newer claims that hold fewer"
+    held = lambda cid: {w.strip(".-/").lower() for w in context._word.findall(store.node(cid)["attrs"]["text"])} & {"answers", "tick"}
+    shown = [c for c in out["included"] if store.node(c)["attrs"]["statement_kind"] == "decision"]
+    # within the decisions the words reached, no claim holding fewer of them stands before one holding more (Greg's own first)
+    for a, b in zip(shown, shown[1:]):
+        if store.node(a)["attrs"].get("said_by") == store.node(b)["attrs"].get("said_by") and not {a, b} & set(out["called_last"]):
+            assert len(held(a)) >= len(held(b)), (a, b)
+
+
+def test_a_claim_filled_by_words_that_holds_more_of_the_task_s_words_is_not_left_for_rules_that_hold_one(graph_at_commit):
+    store, dirs = graph_at_commit
+    task = "What is the next piece of work?"
+    out = context.build(store, task, 6000, dirs=dirs)
+    # c:119d275b9a6c (start page AN: "Owed first by the next session ...") holds two of the words and was not reached by words
+    assert "claim:119d275b9a6c" in out["included"]
