@@ -221,3 +221,12 @@ agent id the run already has on record. `keep --later-start` keeps the transcrip
 beside the run's own (never over a kept file; a start that went on keeps its earlier bytes as `.part<n>`); `append --later-start` then adds one
 line to `later-starts.jsonl` (refused until the transcript is kept, and for the same bytes twice) and leaves `agent-runs.jsonl` as it is, so
 `missing` and `auditor_called` still see one run. Without the flag the refusal stands as before.
+
+## The claims of the options register's pieces (ticket 50, run 489)
+
+`python3 -m tools.decider.closing_pieces register-claims --data <markets-data checkout> [--graph-dir <a scratch graph>] --run run:0489 --platform <platform checkout> --out <folder>`
+builds the 76 claims of the new entries (`claims()`) at the code commit of the checkout it runs from and registers each with `tools/kgraph/defend.py`'s own registration.
+It refuses, and writes nothing, a checkout with uncommitted changes to `closing_pieces.py` or `closing_options.py` and a run that is not an AgentRun of the graph (it never writes a
+run node: on the real graph load run 489 first with `python3 -m tools.kgraph.ingest_agent_runs`). It says the commit and the file's sha256 it stamps, writes the claims file, the claim
+files and one line a claim of the tool's output into `--out`, prints registered / revised / unchanged / refused and exits non-zero if any is refused. A second run on the same graph and
+commit prints unchanged 76. Left without `--graph-dir` it writes the real graph. Check: `tests/agent_program/test_closing_pieces_register_claims.py` (a scratch copy of the graph at a named markets-data commit).
