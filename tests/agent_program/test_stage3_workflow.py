@@ -139,3 +139,53 @@ def test_the_ready_check_on_the_control_file_the_workflow_points_at():
     assert rep["not_ready"] == allowed, json.dumps(rep["not_ready"])
     if not shallow:
         assert rep["ready"] is True
+
+
+# ---- the reviewer's read of run 465: the commits input, and no step that pushes -------------------------------
+def _loop_step_script():
+    (job,) = _doc()["jobs"].values()
+    return next(s for s in job["steps"] if "tools.ratchet.loop" in s.get("run", ""))["run"]
+
+
+def _run_loop_step(commits, tmp_path):
+    """The loop step's own script, run by bash with `python` replaced by a function that only prints its arguments."""
+    import os
+    import shutil
+    if shutil.which("bash") is None:
+        pytest.skip("no bash on this machine")
+    (tmp_path / "decoy-file-1").write_text("")                   # a `*` that was expanded would name this file
+    script = "python() { echo \"PYTHON $*\"; }\n" + _loop_step_script()
+    env = {"PATH": os.environ["PATH"], "COMMITS": commits, "PROGRAM": "p.md", "RUNNER_TEMP": "/rt", "MARKETS_DATA": "/md"}
+    return subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+
+def test_the_commits_input_is_refused_unless_every_word_is_a_commit_id(tmp_path):
+    for bad in ("*", "abc1234 *", "abc123", "xyz1234", "abc1234;ls", "abc1234 $(ls)", "", "   ", "a" * 41,
+                "abc1234\n*"):
+        r = _run_loop_step(bad, tmp_path)
+        assert r.returncode != 0 and "PYTHON" not in r.stdout, (bad, r.stdout, r.stderr)
+        assert r.stderr.strip(), f"no plain message for {bad!r}"
+    ok = "abc1234 0123456789abcdef0123456789abcdef01234567\nABCDEF1"
+    r = _run_loop_step(ok, tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "--replay abc1234 0123456789abcdef0123456789abcdef01234567 ABCDEF1 --scratch" in r.stdout, r.stdout
+
+
+def test_the_commits_variable_is_never_used_unquoted():
+    script = _loop_step_script()
+    assert "{7,40}" in script and "exit 1" in script
+    for m in re.finditer(r"\$\{?COMMITS\}?", script):
+        before = script[:m.start()]
+        assert before.endswith('"'), f"unquoted use of COMMITS at {m.start()}: {script[max(0, m.start() - 30):m.end() + 5]!r}"
+
+
+def test_no_step_pushes_commits_to_a_remote_or_posts():
+    (job,) = _doc()["jobs"].values()
+    for step in job["steps"]:
+        run = step.get("run", "")
+        for word in ("git push", "git commit", "git remote", "git tag", "git config", "gh ", "curl", "wget", "http://",
+                     "git -C", "--force"):
+            assert word not in run, (step.get("name"), word)
+        assert not re.search(r"https://(?!github\.com/DavisAI1974/markets-data\.git)", run), step.get("name")
+        if "uses" in step:
+            assert re.match(r"actions/(checkout|setup-python|upload-artifact)@", step["uses"]), step["uses"]

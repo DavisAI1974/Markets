@@ -113,6 +113,8 @@ def build_task(kind, ref, *, store, budget, context_tokens, graph_commit, row=No
     if node is None or node["type"] != want:
         raise TriggerRefused(f"{ref} is not a {want} of the graph; a {kind} is read from one")
     record, held, day = _record(kind, node, row)
+    held["claims_in_the_context"] = ("the claims in this task's context are not checked for the trade day they were "
+                                     "drawn from: a claim may rest on that trade day's own results")
     asked = (f"Frankie's own state posted a {kind}: {ref}, trade day {day}. Say what the event is and what a decider "
              f"should look at, from the record and the subgraph below, and nothing known only afterwards.")
 

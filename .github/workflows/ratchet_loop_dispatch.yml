@@ -62,8 +62,20 @@ jobs:
           COMMITS: ${{ inputs.commits }}
           MARKETS_DATA: ${{ runner.temp }}/markets-data
         run: |
-          # shellcheck disable=SC2086
-          python -m tools.ratchet.loop --program "$PROGRAM" --replay $COMMITS --scratch "$RUNNER_TEMP/ratchet-scratch" --data "$MARKETS_DATA"
+          # Every word of the input must be a commit id (hexadecimal, 7 to 40 characters); anything else stops
+          # the step before it is used. The words are split on blanks and newlines only (no file-name expansion).
+          mapfile -t IDS < <(printf '%s\n' "$COMMITS" | tr -s ' \t\r' '\n' | sed '/^$/d')
+          if [ "${#IDS[@]}" -eq 0 ]; then
+            echo "the commits input is empty: give at least one commit id; nothing was run." >&2
+            exit 1
+          fi
+          for id in "${IDS[@]}"; do
+            if ! [[ "$id" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+              echo "the commits input holds a word that is not a commit id (hexadecimal, 7 to 40 characters): refused, nothing was run." >&2
+              exit 1
+            fi
+          done
+          python -m tools.ratchet.loop --program "$PROGRAM" --replay "${IDS[@]}" --scratch "$RUNNER_TEMP/ratchet-scratch" --data "$MARKETS_DATA"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

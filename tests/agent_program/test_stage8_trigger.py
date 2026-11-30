@@ -132,13 +132,25 @@ def test_switch_off_writes_one_file_in_the_named_folder_and_sends_nothing(tmp_pa
     assert json.loads(path.read_text())["event"]["id"] == PEAK_ID
 
 
-def test_switch_on_refuses_with_a_plain_message_and_writes_nothing(tmp_path, store, budget):
+def test_switch_on_refuses_before_anything_is_built_and_writes_nothing(tmp_path, store, budget, monkeypatch):
     folder = tmp_path / "posted"
+    entered = []
+    monkeypatch.setattr(T, "build_task", lambda *a, **k: entered.append((a, k)) or (_ for _ in ()).throw(
+        AssertionError("build_task was entered with posting switched on")))
+    monkeypatch.setattr(T.FilePoster, "post", lambda *a, **k: entered.append("post") or (_ for _ in ()).throw(
+        AssertionError("the poster was called with posting switched on")))
     with pytest.raises(T.PostingRefused) as e:
         T.trigger("peak", PEAK_ID, store=store, budget=budget, context_tokens=CONTEXT_TOKENS,
                   graph_commit="a0609d36", folder=folder, posting=True)
+    assert entered == []
     assert "no real poster" in str(e.value) and "Greg" in str(e.value)
     assert not folder.exists()
+
+
+def test_every_task_says_its_claims_are_not_checked_for_the_trade_day_they_were_drawn_from(tasks):
+    for kind, task in tasks.items():
+        line = task["event"]["held_back"].get("claims_in_the_context")
+        assert line and "not checked" in line and "trade day" in line, kind
 
 
 def test_the_switch_is_off_by_default_and_never_read_from_the_environment():
