@@ -293,3 +293,91 @@ def test_a_term_mapped_to_a_reading_gives_the_platforms_yes_or_no_on_ten_real_ti
     for t in range(0, 10):                                # and the whole condition: the platform's own function, called
         for rid, words in r32.conditions_at(BASE / "rows" / "20231002", "20231002", [pairs[t]]).items():
             assert words[0] in ("buy", "sell", "not", "cannot")
+
+
+# ---------------------------------------------------------------- P14: the readings made while a trade is open
+AFTER = BASE / "after" / "20231002"
+BASES = ["dipole", "dipole & bid run"]
+
+
+@pytest.fixture(scope="module")
+def marks(tmp_path_factory):
+    if not (_have("20231002") and AFTER.exists()):
+        pytest.skip("the stored files of 20231002 are not on this machine")
+    out = tmp_path_factory.mktemp("marks") / "out"
+    return dict(out=out, got=rc.run_marks("20231002", BASE / "rows" / "20231002", BASE / "exhaustion-shapes" / "20231002", AFTER, out,
+                                          marks=(50, 200, 800), depth=3, bases=BASES))
+
+
+def _count(rows, mask, key):
+    out = {}
+    for t in range(len(rows["trade"])):
+        if rows["direction"][t] == "up" and mask(t):
+            out[rows[key][t]] = out.get(rows[key][t], 0) + 1
+    return out
+
+
+def test_the_scratch_figures_for_the_trades_open_at_200_ticks_come_out_the_same(marks):
+    r = marks["got"]["rows"][200]
+    line, dip = r[EXH + rc.REL], r[DIP + rc.REL]
+    res = rc.PROGRAM_RESULT
+    ct = lambda mask: [_count(r, mask, res).get("ended", 0), _count(r, mask, res).get("open", 0)]
+    assert ct(lambda t: line[t] == "other") == [100, 83]
+    assert ct(lambda t: line[t] == "own") == [123, 150]
+    assert ct(lambda t: line[t] == "other" and dip[t] == "own") == [19, 9]
+    sec = r[rc.SECONDS_AT]
+    assert ct(lambda t: sec[t] == "fast") == [58, 97] and ct(lambda t: sec[t] == "slow") == [104, 51]
+    assert ct(lambda t: sec[t] == "fast" and line[t] == "own") == [32, 62]
+    assert ct(lambda t: sec[t] == "slow" and line[t] == "other") == [41, 17]
+    assert "the program ends a trade by its own rule" in marks["got"]["receipt"]["why_two_results"]
+
+
+def test_a_rows_readings_equal_a_plain_second_read_of_its_tick_and_nothing_comes_from_a_later_tick(marks):
+    from tools.decider import research_sheet as rs
+    got = marks["got"]
+    r = got["rows"][200]
+    line, tape, prog = _line_and_tape()
+    for t in (0, 40, 150):
+        position = r["mark_position_on_tape"][t]
+        cr = pq.read_table(BASE / "rows" / "20231002" / "calc-research_columns-20231002-part000.parquet", columns=["position_on_tape", "exhaustion_20s"])
+        pos = cr.column(0).to_numpy()
+        ex = cr.column(1)[int(np.nonzero(pos == position)[0][0])].as_py() if position in pos else None
+        if position in pos:
+            side = 1 if r["side"][t] == "buy" else -1
+            assert r[EXH + rc.REL][t] == ("none" if not ex else ("own" if ex * side > 0 else "other"))
+        alone = rs.read_columns(BASE / "rows" / "20231002", "20231002", positions=[position])    # a read that holds no later tick at all
+        index = {c.name: c for c in alone["columns"]}
+        i = int(np.searchsorted(alone["gp"], position))
+        for name in ("rows.best_bid_size", "calc-research_columns.exhaustion_20s", rc.CHANGE + "rows.best_bid", "rows.what_happened"):
+            if name in r:
+                assert r[name][t] == index[name].words[int(index[name].codes[i])], (t, name)
+
+
+def test_the_quotes_result_on_a_named_row_equals_the_stored_after_values_at_that_position(marks):
+    r = marks["got"]["rows"][200]
+    for t in (0, 10, 60, 120):
+        position = r["mark_position_on_tape"][t]
+        q = "best_bid" if r["side"][t] == "buy" else "best_ask"
+        for k in range(4):
+            a = pq.read_table(AFTER / f"after-ticks-20231002-part{k:03d}.parquet", columns=["after.position_on_tape", f"after.{q}.next_change_direction",
+                                                                                         f"after.{q}.next_change_ticks_between"]).to_pylist()
+            hit = [x for x in a if x["after.position_on_tape"] == position]
+            if hit:
+                break
+        d = hit[0][f"after.{q}.next_change_direction"]
+        want = {"up": "with" if r["side"][t] == "buy" else "against", "down": "against" if r["side"][t] == "buy" else "with"}.get(d)
+        assert r[rc.QUOTE_RESULT][t] == (want or "no result"), (t, d)
+        assert r["ticks_to_the_quotes_next_change"][t] == (hit[0][f"after.{q}.next_change_ticks_between"] + 1 if want else None)
+
+
+def test_the_marks_lay_order_on_its_own_trade_day_gives_back_its_own_counts_and_the_combining_never_loses_rows(marks, tmp_path):
+    got = marks["got"]
+    again = rc.run_marks("20231002", BASE / "rows" / "20231002", BASE / "exhaustion-shapes" / "20231002", AFTER, tmp_path / "o", marks=(50, 200, 800),
+                         depth=3, bases=BASES, lay_order=[marks["out"]])
+    assert again["laid"]
+    for line in again["laid"]:
+        assert line["right_here"] == line["right_found"] and line["wrong_here"] == line["wrong_found"], line
+    for t in got["takes"]:
+        assert t["depths"][0]["right"] + t["depths"][0]["wrong"] == t["rows"]
+        assert all(d["right"] >= t["depths"][0]["right"] for d in t["depths"])
+        assert len(t["depths"]) <= 4 and all(len(d["next_four_32_list"]) <= 4 and len(d["next_four_other"]) <= 4 for d in t["depths"])
