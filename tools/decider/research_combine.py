@@ -87,13 +87,7 @@ def seconds_name(k: int) -> str:
     return f"seconds the first {k} reads took"
 
 
-SET_ASIDE = re.compile(r"^rows\.x\d\d_")
-SET_ASIDE_WHY = ("an outside column (rows.x01_ to rows.x13_) whose value stands unchanged over long stretches names the time, not the tape: "
-                 "it is set aside from the ordering and the taking as it stands, and laid only as its change since the tick before")
-
-
-def set_aside(name: str) -> bool:
-    return bool(SET_ASIDE.match(name))
+SET_ASIDE, SET_ASIDE_WHY, set_aside = rs.SET_ASIDE, rs.SET_ASIDE_WHY, rs.set_aside      # one definition, kept in research_sheet.py
 
 
 THIRDS_NOTE = ("the three groups by place by length in the direction (1 = the shortest): the shortest and the longest hold n // 3 trades each and "

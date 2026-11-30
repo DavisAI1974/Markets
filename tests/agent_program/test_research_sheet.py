@@ -334,3 +334,23 @@ def test_the_command_with_lay_only_prints_what_it_has_and_exits_zero(found_on_th
     assert '"trade_day"' in printed and "named groups" not in printed
     rs.main([DAY, "--rows", str(ROWS), "--after", str(AFTER), "--out", str(tmp_path / "p"), "--first-ticks", str(TICKS)])
     assert "named groups:" in capsys.readouterr().out
+
+
+def test_the_outside_columns_are_set_aside_by_name_in_the_taking_and_named_in_the_receipt(made):
+    """P1 of run 470: a column rows.x01_ to rows.x13_ is not chosen from in any cell, is listed among the not taken with
+    the one reason research_combine uses, and is named in the receipt; its change since the tick before is still laid."""
+    from tools.decider import research_combine as rc
+    assert rs.SET_ASIDE is rc.SET_ASIDE and rs.SET_ASIDE_WHY == rc.SET_ASIDE_WHY       # one definition for both programs
+    outside = [c.name for c in made["res"]["columns"] if rs.SET_ASIDE.match(c.name)]
+    assert any(n.startswith("rows.x10_oldest_temperature_reading") for n in outside)
+    assert made["receipt"]["set_aside_readings"] == outside and made["receipt"]["set_aside_why"] == rs.SET_ASIDE_WHY
+    for f in made["families"]:
+        for cell in f["cells"]:
+            cands, names, _c = rs.candidates(made["res"], cell)
+            assert not {c.name for c, _r, _k in cands} & set(outside) and not set(names) & set(outside)
+            mine = {r["column"]: r for r in made["cell_disp"] if r["cell"] == cell["name"]}
+            for n in outside:
+                assert mine[n]["not_taken_because"] == rs.SET_ASIDE_WHY
+    taken = {r["column"] for r in made["rows"] if r["line_kind"] == "turn"}
+    assert not taken & set(outside)
+    assert any(c.name == "change since the tick before: rows.x10_gw_temp_f" and c.laid for c in made["res"]["columns"])

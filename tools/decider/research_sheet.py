@@ -578,12 +578,21 @@ def take(cell, cands, results, depth, want_groups=False):
     return dict(taken=taken, wrongs=wrongs, groups=groups, stop=stop, turns=turns, ticks_a=int((~b).sum()), ticks_b=int(b.sum()))
 
 
+SET_ASIDE = re.compile(r"^rows\.x\d\d_")
+SET_ASIDE_WHY = ("an outside column (rows.x01_ to rows.x13_) whose value stands unchanged over long stretches names the time, not the tape: "
+                 "it is set aside from the ordering and the taking as it stands, and laid only as its change since the tick before")
+
+
+def set_aside(name: str) -> bool:
+    return bool(SET_ASIDE.match(name))
+
+
 def candidates(res, cell):
     """The laid columns that say something in the cell and are not a name of the tick, in the daily files' order."""
     n = len(cell["members"])
     cands, names_of_the_tick, constant = [], [], 0
     for c in res["columns"]:
-        if not c.laid:
+        if not c.laid or set_aside(c.name):
             continue
         _p, remap, K = _remap(c, cell["members"])
         if K < 2:
@@ -604,7 +613,10 @@ def not_taken(res, cell, cands):
     for c in res["columns"]:
         if c.name in mine:
             continue
-        if not c.laid:
+        if set_aside(c.name):
+            why = SET_ASIDE_WHY
+            k = ""
+        elif not c.laid:
             why = "not laid (see the disposition list)"
             k = ""
         else:
@@ -975,6 +987,7 @@ def run(day, rows_folder, after_folder, out, depth=6, slides=20, lay=None, first
         daily_files=res["parts"], tables_lined_up=res["tables"], files_not_lined_up=res["left_out"],
         columns_of_the_daily_files_and_tables=sum(c.kind == "base" for c in res["columns"]),
         readings=len(res["columns"]), readings_laid=sum(c.laid for c in res["columns"]),
+        set_aside_readings=[c.name for c in res["columns"] if set_aside(c.name)], set_aside_why=SET_ASIDE_WHY,
         named_groups={"%s %s" % (f["quote"], f["kind"]): f["named_groups"] for f in families},
         research_together_note="which columns are taken together was found from this trade day's own results; the values in the "
                                "calc-research_together files are known at the tick; whether the finding holds is read on another "
