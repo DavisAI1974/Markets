@@ -31,6 +31,10 @@ PLATFORM = Path("/home/user/paper-trading-platform")
 DIPOLE_COL, EXHAUSTION_COL = "calc-research_columns.dipole_60s", "calc-research_columns.exhaustion_20s"
 CHANGE = "change since the tick before: "
 RULE_READING = "rule {id}: its condition holds at this tick (the platform's function, this tick and the tick before)"
+MISSING_READING = "rule {id}: a field the rule reads is missing at this tick pair"
+NONE_MISSING = "no field missing"
+NEVER_HOLDS = ("the rule's condition holds at no trade's start on this trade day (its readings there are only `not`): listed here, "
+               "no place in the order")
 NO_BOUNDARY = ("no stored reading at the opening tick: it is a later tick's value (the closing tick t), not the opening tick's")
 
 _RB = None
@@ -197,14 +201,22 @@ def raw_rows(rows_folder: Path, day: str, positions) -> dict:
     return out
 
 
-def conditions_at(rows_folder: Path, day: str, pairs: list, platform: Path = PLATFORM) -> dict:
-    """For each (p position, q position) pair: rule id -> 'buy', 'sell', 'not' or 'cannot' (a field the rule reads is missing), by the
-    platform's own `rulebook.confirmation`."""
+def conditions_with_missing_at(rows_folder: Path, day: str, pairs: list, platform: Path = PLATFORM) -> tuple:
+    """For each (p position, q position) pair, by the platform's own `rulebook.confirmation`: (said, missing). `said`: rule id -> the
+    words 'buy', 'sell' or 'not' ('not' too where a field the rule reads is missing: that is read on its own in `missing`).
+    `missing`: rule id -> the name of the first field the rule reads that is missing at the pair, or NONE_MISSING."""
     rb = rulebook(platform)
     rows = raw_rows(rows_folder, day, [x for pq_ in pairs for x in pq_])
-    out = {rid: [] for rid, r in rb.catalogue().items() if r["family"] == "CX"}
+    said = {rid: [] for rid, r in rb.catalogue().items() if r["family"] == "CX"}
+    missing = {rid: [] for rid in said}
     for p, q in pairs:
-        for rid in out:
-            side, missing = rb.confirmation(rb.catalogue()[rid], rows[p], rows[q])
-            out[rid].append(side if side else ("cannot" if missing else "not"))
-    return out
+        for rid in said:
+            side, gaps = rb.confirmation(rb.catalogue()[rid], rows[p], rows[q])
+            said[rid].append(side if side else "not")
+            missing[rid].append(gaps[0] if not side and gaps else NONE_MISSING)
+    return said, missing
+
+
+def conditions_at(rows_folder: Path, day: str, pairs: list, platform: Path = PLATFORM) -> dict:
+    """For each (p position, q position) pair: rule id -> 'buy', 'sell' or 'not' by the platform's own `rulebook.confirmation`."""
+    return conditions_with_missing_at(rows_folder, day, pairs, platform)[0]
