@@ -30,7 +30,7 @@ def made(tmp_path_factory):
 def test_the_base_exceptions_each_trade_on_its_own_line_equal_a_plain_read_by_ticks_tape_trades_and_seconds(made):
     rows = made["rd"]("research-prebirth-combine-exceptions.csv")
     for d in DAYS:
-        for m, f in (("ticks", "third_by_ticks"), ("tape_trades", "third_by_tape_trades"), ("seconds", "third_by_seconds")):
+        for m, f in (("ticks", "third_by_ticks"), ("trades", "third_by_tape_trades"), ("seconds", "third_by_seconds")):
             plain = {l["trade"] for l in made["lines"][d] if (l[pc.BASE] == "other" and l[f] == "shortest") or (l[pc.BASE] == "own" and l[f] == "longest")}
             mine = {int(r["trade"]) for r in rows if r["trade_day"] == d and r["length_measure"] == m}
             assert mine == plain and plain, (d, m)
@@ -60,21 +60,29 @@ def test_the_exceptions_a_second_piece_moves_equal_a_plain_read_of_the_trades_th
 def test_found_on_one_trade_day_and_counted_on_each_other_each_pair_has_its_own_columns_and_the_word_is_the_plain_count(made):
     rows = made["rd"]("research-prebirth-combine-six-pairs.csv")
     assert rows and {"found_20231002_here_20231003", "found_20231017_here_20231002"} <= set(rows[0])
-    lines = made["lines"]
+    pieces = made["got"]["pieces"]
+    lean = lambda s, l: "longest" if l > s else "shortest" if s > l else None
+    third_key = dict(rc.MEASURES)
     checked = 0
-    for r in rows[:400]:
+    for r in rows:
         for a, b in ((x, y) for x in DAYS for y in DAYS if x != y):
-            w = r[f"found_{a}_here_{b}"]
-            if not w or "|" not in w:
+            w, c = r[f"found_{a}_here_{b}"], r[f"found_{a}_here_{b}_counts"]
+            if not w or not c:
                 continue
-            word, here = w.split(" | ")
-            if word in ("the same way", "the other way"):
-                n = sum(1 for l in lines[b] if l[pc.BASE] == r["base_value"] and made["got"]["pieces"][b].get(r["reading"], [None] * 0) and False)
-            checked += 1
+            f, h = (json.loads(x.strip()) for x in c.replace("found ", "").split(" here "))
+            if r["reading"] in pieces[b] and sum(h):
+                p = pieces[b]
+                here = [0, 0, 0]
+                for t in range(len(p["trade"])):
+                    if p["direction"][t] == r["direction"] and p[pc.BASE][t] == r["base_value"] and p[r["reading"]][t] == r["reading_value"]:
+                        here[rc.THIRDS.index(p[third_key[r["length_measure"]]][t])] += 1
+                assert here == h, (r["reading"], a, b)
+                fl, hl = lean(f[0], f[2]), lean(h[0], h[2])
+                assert w == ("no lean on one or both days" if fl is None or hl is None else "the same way" if fl == hl else "the other way")
+                checked += 1
     assert checked > 100
     for r in rows:
-        ok = all(not r[f"found_{a}_here_{b}"].startswith("the other way") and r[f"found_{a}_here_{b}"].startswith("the same way")
-                 for a in DAYS for b in DAYS if a != b)
+        ok = all(r[f"found_{a}_here_{b}"] == "the same way" for a in DAYS for b in DAYS if a != b)
         assert (r["leans_the_same_way_on_all_six_pairs"] == "yes") == ok
 
 

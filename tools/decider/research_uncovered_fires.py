@@ -1,0 +1,159 @@
+"""THE FIRES WITH NO HISTORIC TRADE OPEN (ticket 48, run 470 P11; Greg: "see what types of trades our initial list covers ... and start building for a new group").
+
+Over each trade day's rules-say table: every fire of an ENTRY piece of the 32 (a rule whose file says `"role": "entry"`, its `fires` column) at a tick where no historic
+trade is open (research_rules_pieces' own reading of open). ONE LINE A FIRE (rule, tick, side; a `buy+sell` word is one fire on both sides and gets one line for each side,
+marked by `fire_word`): the stretch it falls in (ticks, tape trades and seconds since the historic trade before ended and until the next one starts, and whether the next one is
+on its side), the 60-second dipole's and the 20-second exhaustion line's side relative to the fire's side at that tick (with, against or zero: the stored `research_columns`
+values), and what the quote did next from that tick (the stored `after.` columns, known only afterwards; the best bid for a buy fire, the best ask for a sell fire, with the
+fire or against it). Then, each trade day its own and side by side, counts only: by rule, the quote's next change with or against the fire; the same inside dipole with
+and inside dipole against; and how many fires are followed by a historic trade on their side (the next trade of the stretch's end).
+The `lean` file lays the larger word of each day beside its counts; `too few to say` stands where any trade day's cell holds fewer fires than the cell has values.
+Research only; PROVISIONAL AND GROSS; nothing is coded as a rule or option from it.
+
+    python3 -m tools.decider.research_uncovered_fires --rows-root /home/user/out/rows --out <a folder>
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import csv
+import json
+from pathlib import Path
+
+import numpy as np
+
+from root import checks
+from tools.decider import research_rules_pieces as rp
+from tools.decider import research_tick_reads as tr
+
+DAYS = ("20231002", "20231003", "20231017")
+HEAD = ("READ FIRST\n"
+        "An entry piece of the 32 is a rule whose own file says its role is entry; a fire is a tick where its `fires` column speaks. A fire counts here only where no historic trade is open "
+        "(a trade is open from its start tick to its stored end tick, both counted). A `buy+sell` word is one fire on both sides: it has one line for each side (`fire_word` says so) and the "
+        "per-side counts count it on each. The quote's next change is read from the stored `after.` columns (known only afterwards): the best bid for a buy fire, the best ask for a sell "
+        "fire. `none` is no next change stored. The dipole and the line are the stored values at the fire's own tick, relative to the fire's side. `followed by a historic trade on its side` "
+        "is the next historic trade after the fire: it starts where the stretch ends, so `within the stretch` is by construction. Counts only; PROVISIONAL AND GROSS; nothing is coded as a rule or option.\n")
+RESULTS = ("with", "against", "none")
+
+
+def fire_lines(d, entry_cols):
+    """One line a fire with no trade open."""
+    table, pos, rec, first, last, trades = d["table"], d["pos"], d["rec"], d["first"], d["last"], d["trades"]
+    lastmax = np.maximum.accumulate(last)
+    tapes = d["tape_positions"]
+    out = []
+    for nm in entry_cols:
+        rule = nm.split("__")[0]
+        speaks, buy, sell = rp._flags(table, nm)
+        for i in np.nonzero(speaks & d["none_open"])[0]:
+            i = int(i)
+            j = int(np.searchsorted(lastmax, i, "left"))             # trades 0..j-1 have ended before this tick
+            nx = int(np.searchsorted(first, i, "right"))              # the next trade to start
+            e = int(lastmax[j - 1]) if j > 0 else None
+            word = "buy+sell" if buy[i] and sell[i] else "buy" if buy[i] else "sell"
+            for side in (("buy", "sell") if word == "buy+sell" else (word,)):
+                l = dict(trade_day=d["day"], rule=rule, position_on_tape=int(pos[i]), side=side, fire_word=word)
+                if e is None:
+                    l.update(stretch_ticks_since_the_trade_before_ended="", stretch_tape_trades_since="", stretch_seconds_since="")
+                else:
+                    l.update(stretch_ticks_since_the_trade_before_ended=i - e,
+                             stretch_tape_trades_since=int(np.searchsorted(tapes, pos[i], "right")) - int(np.searchsorted(tapes, pos[e], "right")),
+                             stretch_seconds_since=(int(rec[i]) - int(rec[e])) / 1e9)
+                if nx >= len(trades):
+                    l.update(stretch_ticks_until_the_next_trade_starts="", stretch_tape_trades_until="", stretch_seconds_until="", next_trade_is="no trade after")
+                else:
+                    s = int(first[nx])
+                    l.update(stretch_ticks_until_the_next_trade_starts=s - i,
+                             stretch_tape_trades_until=int(np.searchsorted(tapes, pos[s], "left")) - int(np.searchsorted(tapes, pos[i], "right")),
+                             stretch_seconds_until=(int(rec[s]) - int(rec[i])) / 1e9,
+                             next_trade_is="on its side" if trades[nx]["side"] == side else "on the other side")
+                l["dipole_60s_relative_to_the_fire"] = tr.rel(d["dipole"][i], side)
+                l["exhaustion_20s_relative_to_the_fire"] = tr.rel(d["exhaustion"][i], side)
+                l["quote_next_change"] = tr.quote_word(d, i, side)
+                l["followed_by_a_historic_trade_on_its_side"] = "yes" if l["next_trade_is"] == "on its side" else "no"
+                out.append(l)
+    return out
+
+
+def counts(day, lines):
+    """Counts only: rule x split x result."""
+    c = collections.Counter()
+    for l in lines:
+        for split in ("all fires", f"dipole {l['dipole_60s_relative_to_the_fire']}"):
+            c[(l["rule"], split, "quote_next_change", l["quote_next_change"])] += 1
+            c[(l["rule"], split, "followed_by_a_historic_trade_on_its_side", l["followed_by_a_historic_trade_on_its_side"])] += 1
+    return [dict(trade_day=day, rule=r, split=s, what=w, word=v, fires=n) for (r, s, w, v), n in sorted(c.items())]
+
+
+def lean(rows, days=DAYS):
+    """Each rule x split x what: the larger word of each trade day, the counts beside it, same on all three or too few to say."""
+    cells = collections.defaultdict(lambda: collections.defaultdict(dict))
+    for r in rows:
+        cells[(r["rule"], r["split"], r["what"])][r["trade_day"]][r["word"]] = r["fires"]
+    out = []
+    for (rule, split, what), by in sorted(cells.items()):
+        vals = ("yes", "no") if what.startswith("followed") else ("with", "against")
+        row = dict(rule=rule, split=split, what=what, values=" | ".join(vals))
+        larger, few = [], False
+        for d in days:
+            c = by.get(d, {})
+            n = sum(c.get(v, 0) for v in vals)
+            row[f"counts_{d}"] = " | ".join(str(c.get(v, 0)) for v in vals) + (f" | other {c.get('none', 0)}" if what == "quote_next_change" else "")
+            row[f"fires_{d}"] = n
+            top = max(c.get(v, 0) for v in vals)
+            best = [v for v in vals if c.get(v, 0) == top and top > 0]
+            w = "" if not best else best[0] if len(best) == 1 else "tie"
+            row[f"larger_{d}"] = w
+            larger.append(w)
+            few = few or n < len(vals)
+        row["larger_the_same_on_all_three_days"] = ("not on all three trade days" if "" in larger else "too few to say" if few else "no: a tie" if "tie" in larger
+                                                   else "yes" if len(set(larger)) == 1 else "no")
+        out.append(row)
+    return out
+
+
+def _write(path, rows):
+    rows = list(rows)
+    with open(path, "w", newline="") as fh:
+        w = csv.DictWriter(fh, list(rows[0]) if rows else ["empty"], lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    return len(rows)
+
+
+def run(rows_root, out, days=DAYS, platform=rp.PLATFORM):
+    rows_root, out = Path(rows_root).resolve(), Path(out).resolve()
+    checks.need(rows_root not in out.parents and out != rows_root, f"--out {out} is inside --rows-root {rows_root}: nothing is written")
+    out.mkdir(parents=True, exist_ok=True)
+    kind_of = {(r["rule"], r["table_column"]): r["kind"] for r in rp.pieces_table(platform)}
+    made, allc, summary = {}, [], {}
+    for day in days:
+        d = tr.load_day(rows_root / day, keep_table=True)
+        entry = sorted(nm for nm in d["names"] if nm.endswith("__fires") and kind_of[tuple(nm.split("__"))] == rp.ENTRY)
+        lines = fire_lines(d, entry)
+        made[f"research-uncovered-fires-{day}.csv"] = _write(out / f"research-uncovered-fires-{day}.csv", lines)
+        allc += counts(day, lines)
+        summary[day] = dict(entry_rules=len(entry), lines=len(lines), fires=len({(l["rule"], l["position_on_tape"]) for l in lines}),
+                            ticks_with_no_trade_open=int(d["none_open"].sum()))
+        del d
+    made["research-uncovered-fires-counts.csv"] = _write(out / "research-uncovered-fires-counts.csv", allc)
+    made["research-uncovered-fires-lean.csv"] = _write(out / "research-uncovered-fires-lean.csv", lean(allc, days))
+    (out / "research-uncovered-fires-READ-FIRST.txt").write_text(HEAD)
+    (out / "research-uncovered-fires-RECEIPT.json").write_text(json.dumps(dict(what="the fires of the entry pieces of the 32 with no historic trade open; counts only; PROVISIONAL AND GROSS",
+                                                                                days=list(days), per_day=summary, files=made), indent=1))
+    return dict(files=made, summary=summary)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--rows-root", default="/home/user/out/rows")
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args(argv)
+    r = run(a.rows_root, a.out)
+    for k, n in r["files"].items():
+        print(k, n, "lines")
+    print(json.dumps(r["summary"]))
+
+
+if __name__ == "__main__":
+    main()
