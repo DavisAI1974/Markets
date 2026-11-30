@@ -45,7 +45,10 @@ unchanged.
   them is joined to it as one fuller strategy). THE PROCESS, STEP BY STEP, SAVED ON HIS WORD OF 2026-11-30: markets-data
   `tasks/family-research-20261022/research-union-current/THE_RESEARCH_PROCESS_COMBINING_20261130.md` (read it before any research; it is also how two claims that differ are
   handled: neither is set aside, the other pieces are laid on them to find what explains each). The aim is none left unexplained; a piece is kept only where it leans the same way on other trade days. NO ONE
-  MEASUREMENT FOR EVERYTHING (seconds, tape trades and ticks side by side; a side, an amount, a change).
+  MEASUREMENT FOR EVERYTHING (seconds, tape trades and ticks side by side; a side, an amount, a change). THE REASONS, NOT ONLY THE PATTERNS (Greg, 2026-11-30: "we start finding the reasons why these are
+  happening and not just seeing the patterns. There has to be markers that are making the difference. Weather? Storage? Options?"): for each pattern the marker that makes the
+  difference is looked for, first among the outside columns the daily files already hold (section G: weather, storage, positioning, wind, gas burn, the curve); options data is
+  not held and nothing is pulled for it without his word.
 - **RESEARCH FIRST. NOTHING IS CODED FROM A FINDING UNTIL HE SAYS.** The 32 starting rules are things to build from; a half answer is not coded beside the full
   answer that uses it. NO RUN (of the rules, the stretch, with deciders, on paper) until the strategies and the engine have been updated. The order of the work:
   the research on what we already have, taken as far as it goes; then what it leaves uncovered decides the paused tickets.
