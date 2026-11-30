@@ -53,6 +53,16 @@ unchanged.
   it leans the same way on other trade days" and "nothing is coded from a finding until he says" (he has said: the pieces become entries). What does NOT change: valid is not
   proven (provisional until live); a piece's claim is registered with its mechanism before its outcome is seen; nothing known only afterwards is handed to a decider; gross
   only; trade day 2023-10-18 stays unseen until he says; NO RUN until the strategies and the engine are updated and he gives his go.
+- **NOTHING IS RANKED BY WHEN IT WAS WRITTEN (Greg, 2026-11-30, thirty-seventh session: "Later date claims are fine for this. If we had bigger history the later
+  claims would have been found ... Later date claims work for earlier days and earlier claims work for later dates"; "date should not matter"; "the newer statement
+  shouldn't necessarily be over the other. That's why we made the agents so they pick from their options. Take any ranking that depends on time written out. There are
+  things that work more or less but if they work at all better then that's the decision for that trade").** A claim, a finding, a piece or a statement is never set
+  over another, called first, called last or cut because of its date, its line number or which read or session brought it in: not in the graph's consolidation step,
+  not in the text built from the graph, not in the options a decider is offered. A finding written later holds for the earlier trade days too and one written
+  earlier for the later ones. One claim stands over another only where its own WORDS correct it, withdraw it or answer it, whichever was written first. Where two
+  simply differ, both stand with their dates shown as facts, and the agent reading them picks. For a trade, the option that works better for that trade is the
+  decision for that trade (how the decider picks is still his to settle). This holds over the adoption plan's "prioritize recent verified claims". NOT TOUCHED: what
+  is known at a tick of the tape and the guard against knowing ahead where a trading environment is simulated or run: that is not when a thing was written.
 - **THE LOOP** (keep-if-better) is how a strategy is improved once the platform is in use, not the research: it works on a negative trade (a wrong decision),
   an undecided trade, and a trade skipped for want of a confident strategy for its type; one trade first, then whether the fix carries to other trades of its
   type and other trade days; judged on the type of trade it was made for. The skip criteria are worked out after the research.
