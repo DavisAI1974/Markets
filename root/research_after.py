@@ -62,15 +62,18 @@ def next_change(values: list) -> tuple:
     return np.where(have, nxt, -1).astype(np.int64), code
 
 
-def runs_of_a_quote(lines: dict, move: str, tpos: np.ndarray, trec: np.ndarray, to_ns: int) -> list:
-    """The stored runs of one quote (a run = the lines of one `move`, `direction`, `move_start_position`), each as (first tick it is in
+def runs_of_a_quote(lines: dict, move: str, tpos: np.ndarray, trec: np.ndarray, to_ns: int) -> tuple:
+    """(the runs, how many stored lines of this move were left out for no received time). The stored runs of one quote (a run = the lines of one `move`, `direction`, `move_start_position`), each as (first tick it is in
     progress at, tick it ends at (exclusive), the kinds of its later lines, their received ns, the ticks they are known at), in stored
     order. In progress at a tick: its first step line is known at or before the tick and its closing line is not. A line not known
     by the last tick (the bound) has the tick index len(tpos)."""
     c = lines['columns']
-    items = {}
+    items, no_time = {}, 0
     for k in range(len(c['fact'])):
-        if c['move'][k] != move or c['known_received_time_ns'][k] is None:
+        if c['move'][k] != move:
+            continue
+        if c['known_received_time_ns'][k] is None:
+            no_time += 1                    # no place in time: it cannot be laid at a tick; it is counted in the receipt
             continue
         d = items.setdefault((c['move'][k], c['direction'][k], c['move_start_position'][k]), dict(open=None, later=[]))
         if c['fact'][k] == STEP and c['step'][k] == 1:
@@ -91,7 +94,7 @@ def runs_of_a_quote(lines: dict, move: str, tpos: np.ndarray, trec: np.ndarray, 
         line_tick = np.array([tick(k) if c['known_received_time_ns'][k] < to_ns else n for k in later], np.int64)
         runs.append((tick(o), min(tick(ended[0]) if ended else n, n), [c['fact'][k] for k in later],
                      [c['known_received_time_ns'][k] for k in later], line_tick))
-    return runs
+    return runs, no_time
 
 
 def runs_in_progress(runs: list, a: int, b: int, n: int, word: str) -> list:
@@ -169,7 +172,8 @@ def run(trade_day, rows_folder: Path, out: Path, from_ns=None, to_ns=None, expec
     for q in QUOTES:
         nxt[q], code[q] = next_change(quote_l[q][s_lo:])
     del quote_l
-    runs = {q: runs_of_a_quote(lines, move, tpos, trec, hi_ns) for q, move in QUOTES.items()}
+    made = {q: runs_of_a_quote(lines, move, tpos, trec, hi_ns) for q, move in QUOTES.items()}
+    runs, no_time = {q: m[0] for q, m in made.items()}, {q: m[1] for q, m in made.items()}
     out.mkdir(parents=True, exist_ok=True)
     cuts = [int(np.searchsorted(tpos, s, 'left')) for s in starts] + [len(tpos)]
     words = np.array([word, 'up', 'down', TO_OR_FROM_NO_QUOTE], object)
@@ -209,7 +213,14 @@ def run(trade_day, rows_folder: Path, out: Path, from_ns=None, to_ns=None, expec
     receipt = dict(what='ROOT research after: the columns of a tick known only afterwards, lined up with the sheet by position',
                    trade_day=trade_day.isoformat(), from_ns=from_ns, to_ns=to_ns,
                    table='the stretch: from_ns <= received < to_ns' if stretch else 'the trade day whole',
-                   rows_written=n, ticks_walked_before_the_stretch=s_lo, files=written, seconds=round(time.monotonic() - started, 1))
+                   rows_written=n,
+                   ticks_between_counts='the ticks the rows gate passes that lie strictly between this tick and the one it is '
+                                        'counted to (neither end counted); sheet rows the gate leaves out are not counted: ticks, '
+                                        'not sheet rows',
+                   step_facts_left_out_for_no_received_time=no_time,
+                   step_facts_left_out_reason='a stored line of the quote\'s run with no received time has no place in time, so it is '
+                                              'not laid at a tick; each is counted here by quote, none is dropped without a count',
+                   ticks_walked_before_the_stretch=s_lo, files=written, seconds=round(time.monotonic() - started, 1))
     (out / f'after-ticks-RECEIPT-{day}.json').write_text(json.dumps(receipt, indent=1, default=str))
     return receipt
 
