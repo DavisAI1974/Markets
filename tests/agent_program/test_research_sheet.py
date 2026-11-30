@@ -222,6 +222,10 @@ def test_the_file_beside_the_rows_holds_the_same_stored_values_when_every_row_af
         if hasattr(a, "indices"):
             assert a.indices.to_pylist()[:2000] == b.indices.to_pylist(), n
             assert a.dictionary.to_pylist()[:len(b.dictionary)] == b.dictionary.to_pylist(), n
+            used = sorted({i for i in b.indices.to_pylist() if i is not None})          # the word list holds only words a written row used,
+            assert used == list(range(len(b.dictionary))), n
+            first_seen = sorted({i for i in a.indices.to_pylist()[:2000] if i is not None})   # and it is exactly the words the first 2,000 rows used
+            assert b.dictionary.to_pylist() == [a.dictionary.to_pylist()[i] for i in first_seen], n
             seen += len(b.dictionary)
         else:
             assert a.to_pylist()[:2000] == b.to_pylist(), n
@@ -321,3 +325,12 @@ def test_lay_only_gives_back_the_own_counts_and_two_groups_files_give_two_blocks
         assert (made["out"] / n).read_bytes() == b
     new = [p.name for p in made["out"].iterdir() if p.name not in kept]       # only laid files, found-on files and their receipt
     assert new and not [n for n in new if n.startswith(("research-daily-together", "research-daily-one-column", "after-ticks"))]
+
+
+def test_the_command_with_lay_only_prints_what_it_has_and_exits_zero(found_on_the_third, tmp_path, capsys):
+    rs.main([DAY, "--rows", str(ROWS), "--after", str(AFTER), "--out", str(tmp_path / "o"), "--first-ticks", str(TICKS), "--lay-only",
+             "--lay-groups", str(found_on_the_third)])
+    printed = capsys.readouterr().out
+    assert '"trade_day"' in printed and "named groups" not in printed
+    rs.main([DAY, "--rows", str(ROWS), "--after", str(AFTER), "--out", str(tmp_path / "p"), "--first-ticks", str(TICKS)])
+    assert "named groups:" in capsys.readouterr().out

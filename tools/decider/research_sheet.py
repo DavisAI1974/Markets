@@ -1001,7 +1001,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     r = run(a.trade_day.replace("-", ""), a.rows, a.after, a.out, a.depth, a.slides, a.lay_groups, a.first_ticks, a.lay_only)["receipt"]
     print(json.dumps({k: r[k] for k in ("trade_day", "ticks", "readings", "readings_laid", "seconds", "peak_memory_mb") if k in r}, indent=1))
-    print("named groups:", json.dumps(r["named_groups"]))
+    if "named_groups" in r:                             # a lay-only run makes no taking of its own, so it has none
+        print("named groups:", json.dumps(r["named_groups"]))
 
 
 if __name__ == "__main__":

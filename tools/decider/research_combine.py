@@ -96,6 +96,14 @@ def set_aside(name: str) -> bool:
     return bool(SET_ASIDE.match(name))
 
 
+THIRDS_NOTE = ("the three groups by place by length in the direction (1 = the shortest): the shortest and the longest hold n // 3 trades each and "
+               "the middle the rest, so a third is up to rounding")
+FIRST_TWENTY_NOTE = ("the twenty second pieces listed are a bound on the laying (the first twenty of the order are counted on another trade day), "
+                     "not a finding: the whole order is kept in research-combine-order-*.csv")
+TICKS_NOTE = ("length in ticks counts the ticks the rows gate passes (the same ticks research_sheet counts) from the start tick to the end tick, "
+              "both ends in; where no end position is stored, to the last such tick at or before the end moment")
+
+
 def third_of(place: int, n: int) -> str:
     """Three groups by place by length in the direction (1 = the shortest): n // 3 shortest, n // 3 longest, the rest the middle."""
     k = n // 3                                          # the shortest and the longest hold n // 3 each, the middle the rest
@@ -129,12 +137,9 @@ def _trades(rows_folder: Path, day: str, arcs_folder: Path) -> list:
                                columns=["position_on_tape", "received_time_ns"])
     tpos, tat = tape_table.column(0).to_numpy(), tape_table.column(1).to_numpy()
     by = {r["trade"]: r for r in prog}
-    rows_pos, rows_at = [], []                          # the daily file's own rows (position and received moment)
-    for path in tape.stored_row_files(Path(rows_folder), parse_trade_day(day)):
-        t = pq.read_table(path, columns=[tape.ROW_POSITION, "received_time_ns"])
-        rows_pos.append(t.column(0).to_numpy())
-        rows_at.append(t.column(1).to_numpy())
-    rows_pos, rows_at = np.concatenate(rows_pos), np.concatenate(rows_at)
+    gate = list(tape.rows_for_calculations(Path(rows_folder), parse_trade_day(day), ["received_time_ns"]))   # the ticks the rows gate passes
+    rows_pos = np.array([g[0] for g in gate], np.int64)
+    rows_at = np.array([g[1][0] for g in gate], np.int64)
     n = collections.Counter(r["direction"] for r in arcs if r["place_by_length_in_direction"] is not None)
     for r in arcs:
         q = by[r["trade"]]
@@ -145,10 +150,10 @@ def _trades(rows_folder: Path, day: str, arcs_folder: Path) -> list:
         else:                                           # no end position: to the last tape trade at or before the end moment
             last = int(np.searchsorted(tat, q["end_received_ns"], "right"))
         r["length_tape_trades"] = max(last - first, 0)
-        ft = int(np.searchsorted(rows_pos, q["onset_position_on_tape"], "left"))      # the rows of the daily file, both ends counted
+        ft = int(np.searchsorted(rows_pos, q["onset_position_on_tape"], "left"))      # the ticks the rows gate passes, both ends counted
         lt = (int(np.searchsorted(rows_pos, q["end_position_on_tape"], "right")) if q["end_position_on_tape"] is not None
               else int(np.searchsorted(rows_at, q["end_received_ns"], "right")))
-        r["length_ticks"] = max(lt - ft, 0)  # the tape trades from the start to the end, both counted
+        r["length_ticks"] = max(lt - ft, 0)             # the ticks of the rows gate from the start to the end, both counted (not the tape trades)
         r["third"] = third_of(r["place_by_length_in_direction"], n[r["direction"]]) if r["place_by_length_in_direction"] else None
     checks.need(all(r["third"] for r in arcs), "a trade has no place by length")
     for d in ("up", "down"):
@@ -194,12 +199,71 @@ def after_the_start(rows_folder: Path, day: str, trades: list, k: int) -> dict:
             TAPE_SPEED: value_thirds(trades, speed, SPEED_WORDS), TAPE_SPEED + FIGURE: speed}
 
 
+REPO = Path(__file__).resolve().parents[2]
+SIGN_SIDED = [  # (the reading's name, the file and the phrase of its own code comment that says which side is buyward)
+    ("calc-research_columns.exhaustion_20s", "root/research_columns.py", "Above zero buying, below selling."),
+    ("calc-research_columns.dipole_60s", "root/research_columns.py", "THE DIPOLE LINE at this tick: the same figure over the last 60 seconds, read the same way."),
+    ("calc-flow_peak.flow_20s", "root/calcs/flow_peak.py", "The flow: bought minus sold, over bought plus sold."),
+    ("calc-research_columns.info_lean_change", "root/research_excel.py", "bought minus sold over bought plus sold of the later"),
+    ("calc-research_columns.info_entropy_lean", "root/research_excel.py", "ent_dipole: the entropy of the bought pieces minus the"),
+]
+PAIR_SOURCE = ("tools/decider/research_changes.py", 'SWAPS = (("bid", "ask"), ("buy", "sell"), ("bought", "sold"))')
+SIDE_WORDS = {"bid", "ask", "buy", "sell", "bought", "sold"}
+NOT_SAID = "not said relative to the trade: its buyward side is not stated in its code"
+
+
+def _source(file: str, phrase: str) -> str:
+    lines = (REPO / file).read_text().splitlines()
+    hit = [i for i, l in enumerate(lines, 1) if phrase in l]
+    checks.need(bool(hit), f"{file} no longer holds the phrase that states a buyward side: {phrase}")
+    return f"{file}:{hit[0]}"
+
+
+def _pair_ok(name: str) -> tuple:
+    """(whether a pair `which is larger: A against B` has a buyward first side, why not). Each side's name carries exactly one side word,
+    the first the buying one (bid, buy, bought) and the second its swap."""
+    a, b = name[len(LARGER):].split(" against ")
+    ta = [t for t in re.split(r"[._-]", a) if t in SIDE_WORDS]
+    tb = [t for t in re.split(r"[._-]", b) if t in SIDE_WORDS]
+    if len(ta) == 1 and len(tb) == 1 and ta[0] in ("bid", "buy", "bought") and tb[0] == dict(bid="ask", buy="sell", bought="sold")[ta[0]]:
+        return True, ""
+    return False, "the names carry a side word other than one buying word first and its selling swap second: " + f"{ta} against {tb}"
+
+
+def sided_list(res) -> list:
+    """Every sign column and every pair that gets a relative-to-the-trade form, which of its sides is buyward and where that is read from;
+    the others are listed as not said relative to the trade."""
+    registry = {n: (f, ph) for n, f, ph in SIGN_SIDED}
+    rows = []
+    for c in res["columns"]:
+        if c.kind == "base" and c.read_as == "a sign" and c.ever_below:
+            if c.name in registry and c.laid:
+                f, ph = registry[c.name]
+                rows.append(dict(reading=c.name, kind="sign column", relative_form="yes", buyward_side="above zero", source=_source(f, ph), phrase=ph, note=""))
+            else:
+                rows.append(dict(reading=c.name, kind="sign column", relative_form="no", buyward_side="", source="", phrase="",
+                                 note=NOT_SAID if c.name not in registry else "not laid on this trade day"))
+        elif c.kind == "pair":
+            ok, why = _pair_ok(c.name)
+            if ok and not c.laid:
+                ok, why = False, "it is not laid on this trade day"
+            f, ph = PAIR_SOURCE
+            rows.append(dict(reading=c.name, kind="pair", relative_form="yes" if ok else "no", buyward_side="the first larger" if ok else "",
+                             source=_source(f, ph) if ok else "", phrase=ph if ok else "",
+                             note="" if ok else (f"{NOT_SAID} ({why})" if "side word" in why else f"not said relative to the trade: {why}")))
+        elif c.kind == "change" and c.laid and c.name[len(CHANGE):] in registry:
+            f, ph = registry[c.name[len(CHANGE):]]
+            rows.append(dict(reading=c.name, kind="change of a sign column", relative_form="yes", buyward_side="rose", source=_source(f, ph),
+                             phrase=ph, note="a rise of a sided sign column is buyward"))
+    return rows
+
+
 def readings_at(res, idx, side, rows_folder, day):
     """Every reading research_sheet lays at the ticks `idx` of `res`, each with its relative-to-the-trade form where it has a side, the
     32 list's whole conditions (the platform's own function on the tick and the tick before it), and the dispositions."""
     disp = rs.dispositions(res)
     pieces = {}
-    sided = {c.name for c in res["columns"] if c.kind == "base" and c.laid and c.read_as == "a sign" and c.ever_below}
+    said = {r["reading"]: r for r in sided_list(res)}
     dispositions = [dict(reading=d["column"], table=d["table"], kind=d["kind"], disposition=d["disposition"], read_as=d["read_as"],
                          distinct_readings=d["distinct_readings"], why=d["why"], relative_to_the_trade="") for d in disp]
     where = {d["reading"]: d for d in dispositions}
@@ -209,12 +273,11 @@ def readings_at(res, idx, side, rows_folder, day):
         words = np.array(c.words, object)[c.codes[idx].astype(np.int64)].tolist()
         pieces[c.name] = words
         rel = None
-        if c.kind == "base" and c.name in sided:
-            rel = (rr.ABOVE, rr.BELOW)
-        elif c.kind == "pair":
-            rel = ("the first larger", "the second larger")
-        elif c.kind == "change" and c.name[len(CHANGE):] in sided:
-            rel = ("rose", "fell")
+        if c.name in said and said[c.name]["relative_form"] == "yes":
+            rel = {"sign column": (rr.ABOVE, rr.BELOW), "pair": ("the first larger", "the second larger"),
+                   "change of a sign column": ("rose", "fell")}[said[c.name]["kind"]]
+        elif c.name in said:
+            where[c.name]["relative_to_the_trade"] = said[c.name]["note"]
         if rel is not None:
             pieces[c.name + REL] = [_side_words(s, rel[0], rel[1], [w])[0] for s, w in zip(side, words)]
             where[c.name]["relative_to_the_trade"] = "said as other, own or none; own: %s for a buy, %s for a sell" % rel
@@ -459,6 +522,9 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
         note(p, len(pieces["trade"]))
         p = out / f"research-combine-dispositions-{day}.csv"
         note(p, _csv(p, list(dispositions[0]), [list(d.values()) for d in dispositions]))
+        p = out / f"sided-readings-{day}.csv"
+        sided = sided_list(res)
+        note(p, _csv(p, list(sided[0]), [list(x.values()) for x in sided]))
         p = out / f"research-combine-set-aside-{day}.csv"
         note(p, _csv(p, ["reading", "why"], [[n, SET_ASIDE_WHY] for n in pieces if set_aside(n)]))
         p = out / f"research-combine-base-{tag}-{day}.csv"
@@ -528,11 +594,11 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
         first_twenty=both(lambda m: {d: [r["reading"] for r in order[m][d]["first_twenty"]] for d in order[m]}),
         no_exceptions_because=contra,
         set_aside_readings=[n for n in pieces if set_aside(n)], set_aside_why=SET_ASIDE_WHY,
-        thirds="by place by length in the direction (1 = the shortest): the n // 3 shortest, the n // 3 longest, the rest the middle",
+        thirds=THIRDS_NOTE, first_twenty_is=FIRST_TWENTY_NOTE, ticks_counted=TICKS_NOTE, sided_readings_file=f"sided-readings-{day}.csv",
         files=written, seconds=round(time.monotonic() - started, 1),
         peak_memory_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1))
     (out / f"research-combine-RECEIPT-{tag}-{day}.json").write_text(json.dumps(receipt, indent=1, default=str))
-    return dict(receipt=receipt, pieces=pieces, dispositions=dispositions, pairs=res["pairs"], exceptions={d: [r for r in ex_rows] for d in ("up", "down")},
+    return dict(receipt=receipt, pieces=pieces, dispositions=dispositions, pairs=res["pairs"], sided=sided, exceptions={d: [r for r in ex_rows] for d in ("up", "down")},
                 order={d: dict(order["seconds"][d], **{m: order[m][d] for m, _k in MEASURES}) for d in ("up", "down")},
                 laid=laid,
                 base_counts={d: {k: {m: counts[m][d][k] for m, _k in MEASURES} for k in counts["seconds"][d]}
@@ -633,12 +699,20 @@ def marks_rows(rows_folder, day, arcs_folder, after_folder, marks=MARKS):
         t["start_row"] = int(np.searchsorted(rows_pos, t["onset_position_on_tape"], "left"))
         t["end_row"] = (int(np.searchsorted(rows_pos, q["end_position_on_tape"], "right")) - 1 if q["end_position_on_tape"] is not None
                         else int(np.searchsorted(rows_at, q["end_received_ns"], "right")) - 1)
-    chosen = {}
+    chosen, left_out = {}, {}
+    gated = set(gate.tolist())
     for m in marks:
         sel = []
+        left_out[str(m)] = {d: dict(mark_row_not_a_gated_tick=0, mark_row_beyond_the_daily_file=0) for d in ("up", "down")}
         for k, t in enumerate(trades):
             row = t["start_row"] + m
-            if t["end_row"] > row and row < len(rows_pos) and np.isin(rows_pos[row], gate):     # still open at the mark, at a tick of the rows gate
+            if t["end_row"] <= row:
+                continue                                # not open at the mark
+            if row >= len(rows_pos):
+                left_out[str(m)][t["direction"]]["mark_row_beyond_the_daily_file"] += 1
+            elif int(rows_pos[row]) not in gated:
+                left_out[str(m)][t["direction"]]["mark_row_not_a_gated_tick"] += 1
+            else:
                 sel.append(k)
         chosen[m] = sel
     positions = sorted({int(rows_pos[trades[k]["start_row"] + m]) for m in marks for k in chosen[m]})
@@ -692,7 +766,7 @@ def marks_rows(rows_folder, day, arcs_folder, after_folder, marks=MARKS):
             rres.append(nl[0] if nl and nl[0] in ("step", "ended") else "no result")
         row[QUOTE_RESULT], row["ticks_to_the_quotes_next_change"], row[RUN_RESULT] = qres, qticks, rres
         out[m] = row
-    return out, disp, len(res["gp"])
+    return out, disp, len(res["gp"]), left_out
 
 
 def _groups(codes_list):
@@ -851,7 +925,7 @@ def run_marks(day, rows_folder, arcs_folder, after_folder, out, marks=MARKS, dep
     rows_folder, arcs_folder, after_folder, out = Path(rows_folder).resolve(), Path(arcs_folder).resolve(), Path(after_folder).resolve(), Path(out).resolve()
     for folder, what in ((rows_folder, "--rows"), (arcs_folder, "--arcs"), (after_folder, "--after")):
         checks.need(out != folder and folder not in out.parents, f"--out {out} is inside {what} {folder}: nothing is written")
-    rows, disp, ticks = marks_rows(rows_folder, day, arcs_folder, after_folder, marks)
+    rows, disp, ticks, left_out = marks_rows(rows_folder, day, arcs_folder, after_folder, marks)
     names = set(rows[marks[0]])
     list32 = (r32.readings_named() | {r32.RULE_READING.format(id=i) + x for i in r32.rule_ids() if i.startswith("CX") for x in ("", REL)}) & names
     chosen = _mark_bases(names, bases or DEFAULT_MARK_BASES)
@@ -929,7 +1003,9 @@ def run_marks(day, rows_folder, arcs_folder, after_folder, out, marks=MARKS, dep
         what="the readings made while a trade is open, laid against the program's result and the quote's own; counts only; PROVISIONAL AND GROSS",
         trade_day=day, marks=list(marks), marks_are="counts of ticks of the daily file after the trade's start, Greg's to change (--marks)",
         depth_bound=depth, depth_bound_is="a bound on the work, not a finding", why_two_results=WHY_TWO_RESULTS,
-        rows_by_mark={m: len(rows[m]["trade"]) for m in marks}, bases=[t for t, _p in chosen], ticks_read=ticks,
+        rows_by_mark={m: len(rows[m]["trade"]) for m in marks}, trades_left_out_of_a_mark=left_out,
+        trades_left_out_of_a_mark_are="trades still open at the mark whose mark row is not a tick of the rows gate, or lies beyond the daily file: counted, not read",
+        thirds=THIRDS_NOTE, bases=[t for t, _p in chosen], ticks_read=ticks,
         set_aside_readings=[n for n in names if set_aside(n)], set_aside_why=SET_ASIDE_WHY,
         stop="a piece is kept only if it leans the same way on the other trade days: see the take-laid files, the first depth that adds no right rows there",
         files=written, seconds=round(time.monotonic() - started, 1),

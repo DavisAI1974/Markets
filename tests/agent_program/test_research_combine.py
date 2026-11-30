@@ -209,15 +209,17 @@ def test_the_length_in_ticks_of_the_daily_file_comes_out_as_the_scratch_figures_
     assert count(both("own"), "third_by_ticks") == [121, 120, 110]
     assert count(both("own"), "third") == [142, 121, 88]
     _line, _tape, prog = _line_and_tape()
-    rows = []
-    for k in range(4):
-        rows += pq.read_table(BASE / "rows" / "20231002" / f"rows-20231002-part{k:03d}.parquet", columns=["position_on_tape", "received_time_ns"]).to_pylist()
+    from root import tape
+    from root.calendar import parse_trade_day
+    rows = [dict(position_on_tape=q, received_time_ns=v[0]) for q, v in
+            tape.rows_for_calculations(BASE / "rows" / "20231002", parse_trade_day("20231002"), ["received_time_ns"])]    # the ticks the rows gate passes
     for t in (0, 1, 2, 300, 1200):
         r = prog[p["trade"][t]]
         end = r["end_position_on_tape"]
         mine = [x for x in rows if x["position_on_tape"] >= r["onset_position_on_tape"] and
                 (x["position_on_tape"] <= end if end is not None else x["received_time_ns"] <= r["end_received_ns"])]
         assert p["length_ticks"][t] == len(mine), p["trade"][t]
+    assert "ticks the rows gate passes" in got["receipt"]["ticks_counted"] and "both ends" in got["receipt"]["ticks_counted"]
     row = got["base_counts"]["up"]["other"]
     assert set(row) == {"ticks", "seconds", "trades"} and {r["length_measure"] for d in got["exceptions"] for r in got["exceptions"][d]} == {"ticks", "seconds", "trades"}
 
@@ -381,3 +383,62 @@ def test_the_marks_lay_order_on_its_own_trade_day_gives_back_its_own_counts_and_
         assert t["depths"][0]["right"] + t["depths"][0]["wrong"] == t["rows"]
         assert all(d["right"] >= t["depths"][0]["right"] for d in t["depths"])
         assert len(t["depths"]) <= 4 and all(len(d["next_four_32_list"]) <= 4 and len(d["next_four_other"]) <= 4 for d in t["depths"])
+
+
+# ---------------------------------------------------------------- P15: the one pass on the reviewer's read
+def test_a_mark_row_that_is_not_a_gated_tick_is_counted_not_dropped(marks):
+    left = marks["got"]["receipt"]["trades_left_out_of_a_mark"]
+    for m, by in left.items():
+        assert set(by) == {"up", "down"} and all(set(v) == {"mark_row_not_a_gated_tick", "mark_row_beyond_the_daily_file"} for v in by.values())
+    assert set(left) == {str(m) for m in marks["got"]["rows"]}
+
+
+def test_every_sided_reading_says_where_its_buyward_side_is_read_from_and_the_rest_are_not_said_relative(first):
+    got = first["got"]
+    sided = got["sided"]
+    by = {r["reading"]: r for r in sided}
+    assert EXH in by and DIP in by
+    root = Path(rc.__file__).resolve().parents[2]
+    for nm in (EXH, DIP):
+        assert by[nm]["relative_form"] == "yes" and by[nm]["buyward_side"] == "above zero"
+        path, line = by[nm]["source"].rsplit(":", 1)
+        assert by[nm]["phrase"] in (root / path).read_text().splitlines()[int(line) - 1]
+    assert all((r["relative_form"] == "yes") == (r["reading"] + rc.REL in got["pieces"]) for r in sided)
+    no = [r for r in sided if r["relative_form"] == "no"]
+    assert no and all("not said relative to the trade" in r["note"] for r in no)
+    assert any(r["kind"] == "sign column" and r["relative_form"] == "no" for r in sided)
+    side_words = {"bid", "ask", "buy", "sell", "bought", "sold"}
+    for r in sided:                                     # a pair gets a relative form only when each side's name carries exactly one side word, the first a buying one
+        if r["kind"] == "pair":
+            a, b = r["reading"][len(rc.LARGER):].split(" against ")
+            ta = [t for t in rc.re.split(r"[._-]", a) if t in side_words]
+            tb = [t for t in rc.re.split(r"[._-]", b) if t in side_words]
+            ok = len(ta) == 1 and len(tb) == 1 and ta[0] in ("bid", "buy", "bought")
+            assert (r["relative_form"] == "yes") == (ok and r["reading"] in got["pieces"]), r["reading"]    # laid, and the names say it
+    assert any(r["kind"] == "pair" and r["relative_form"] == "no" for r in sided)
+
+
+def test_the_lines_and_three_named_pairs_come_out_right_for_a_buy_and_for_a_sell(first):
+    p = first["got"]["pieces"]
+    sides = p["side"]
+    pairs = ["which is larger: rows.best_bid_size against rows.best_ask_size", "which is larger: rows.bid_total_size against rows.ask_total_size",
+             "which is larger: rows.bid_orders against rows.ask_orders"]
+    seen = {"buy": 0, "sell": 0}
+    for nm in pairs:
+        for t, side in enumerate(sides):
+            w = p[nm][t]
+            want = "none" if w not in ("the first larger", "the second larger") else ("own" if (w == "the first larger") == (side == "buy") else "other")
+            assert p[nm + rc.REL][t] == want, (nm, t)
+            seen[side] += w in ("the first larger", "the second larger")
+    for nm in (EXH, DIP):
+        for t, side in enumerate(sides):
+            w = p[nm][t]
+            want = "none" if w not in ("above zero", "below zero") else ("own" if (w == "above zero") == (side == "buy") else "other")
+            assert p[nm + rc.REL][t] == want, (nm, t)
+    assert seen["buy"] > 0 and seen["sell"] > 0
+
+
+def test_the_receipt_says_what_the_thirds_and_the_twenty_and_the_ticks_are(first):
+    r = first["got"]["receipt"]
+    assert "up to rounding" in r["thirds"] and "n // 3" in r["thirds"]
+    assert "bound on the laying" in r["first_twenty_is"] and "not a finding" in r["first_twenty_is"]
