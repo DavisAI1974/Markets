@@ -10,7 +10,18 @@ import pytest
 from tools.kgraph import extract, ingest_agent_runs, schema
 from tools.kgraph.store import GraphStore
 
-from .realrecords import WORK, data_root
+from .realrecords import PAPER, WORK, scratch_markets_data
+
+# markets-data commit these checks read the record at: agent-runs.jsonl, the kept reads, the handoffs and the decisions file as they stood when the
+# five reading scouts of the thirty-seventh session were recorded (the live working copy is added to all day and is never read here)
+COMMIT = "e987663f"
+PATHS = (f"{PAPER}/agent-runs.jsonl", "graph/reads", f"{WORK}/*.md")
+
+
+@pytest.fixture(scope="module")
+def md(tmp_path_factory):
+    return scratch_markets_data(tmp_path_factory.mktemp("md"), COMMIT, PATHS)
+
 
 READ = "graph/reads/run-0018-NEXT_SESSION_HANDOFF_20261124X.json"
 HANDOFF = f"{WORK}/NEXT_SESSION_HANDOFF_20261124X.md"
@@ -19,8 +30,8 @@ READ_W = "graph/reads/run-0021-NEXT_SESSION_HANDOFF_20261124W.json"
 
 
 @pytest.fixture()
-def loaded(tmp_path):
-    root = data_root()
+def loaded(tmp_path, md):
+    root = md
     if not (root / READ).exists():
         pytest.skip(f"{READ} is not in this markets-data checkout")
     store = GraphStore(root, graph_dir=tmp_path / "graph")
@@ -101,10 +112,10 @@ def test_a_read_needs_its_run_and_the_file_as_it_was_cut(loaded):
     assert store.nodes("Claim") == []
 
 
-def test_a_read_of_a_file_that_has_since_grown_is_checked_against_the_file_as_it_was_read(tmp_path):
+def test_a_read_of_a_file_that_has_since_grown_is_checked_against_the_file_as_it_was_read(tmp_path, md):
     """The decisions file is added to all the time. A read cut at an earlier commit still loads: each
     quote is checked against the file as it stood at that commit, and each claim says which."""
-    root = data_root()
+    root = md
     rel = "graph/reads/run-0022-ROOT_GAMEPLAN_DECISIONS_L5853-L6152.json"
     if not (root / rel).exists():
         pytest.skip(f"{rel} is not in this markets-data checkout")
@@ -129,10 +140,10 @@ def test_a_read_of_a_file_that_has_since_grown_is_checked_against_the_file_as_it
     assert store.node(claims[0]["attrs"]["source"])["attrs"]["commit"] == now          # the file's own line says where it stands now
 
 
-def test_a_reads_source_is_the_file_at_the_commit_its_piece_names(tmp_path):
+def test_a_reads_source_is_the_file_at_the_commit_its_piece_names(tmp_path, md):
     """The real read of RUNNING_LIST.md names the commit it was read at; the platform checkout's head sits
     elsewhere and the file is not in its working copy. The Source is the file at the named commit."""
-    root = data_root()
+    root = md
     rel = "graph/reads/run-0023-RUNNING_LIST.json"
     if not (root / rel).exists():
         pytest.skip(f"{rel} is not in this markets-data checkout")
@@ -171,8 +182,8 @@ def test_coverage_says_which_documents_are_read_and_which_are_not(loaded):
     assert tasks[f"task:extract:markets-data:{HANDOFF}"]["claims"] == len(store.nodes("Claim"))
 
 
-def test_the_brief_numbers_every_line_and_cuts_only_at_entries():
-    root = data_root()
+def test_the_brief_numbers_every_line_and_cuts_only_at_entries(md):
+    root = md
     store = GraphStore(root)
     dirs = extract.repo_dirs(root, None, None)
     brief, listing = extract.build_brief(store, dirs, [f"markets-data:{HANDOFF}"])
@@ -344,8 +355,8 @@ def lines_of_entry(lines, n):
     return lines[first - 1:end]
 
 
-def test_a_figure_not_on_the_claims_entry_and_a_greg_not_named_on_his_lines_are_marked_not_dropped(tmp_path):
-    root = data_root()
+def test_a_figure_not_on_the_claims_entry_and_a_greg_not_named_on_his_lines_are_marked_not_dropped(tmp_path, md):
+    root = md
     # A read is what a scout RETURNED (a dict with "pieces"). `extract prompt` also writes the list of the
     # brief's pieces beside the brief as "<name>.pieces.json" (extract.py, the `--out` line): that is not a
     # read and is never handed to `load_result` (it takes it as `--pieces`).
@@ -355,8 +366,20 @@ def test_a_figure_not_on_the_claims_entry_and_a_greg_not_named_on_his_lines_are_
     store = GraphStore(root, graph_dir=tmp_path / "graph")
     ingest_agent_runs.agent_runs(store)
     dirs = extract.repo_dirs(root, None, None)
+    left_out = []
     for f in reads:
-        extract.load_result(store, dirs, json.loads(f.read_text(encoding="utf-8")), "run:" + f.name.split("-")[1])
+        result = json.loads(f.read_text(encoding="utf-8"))
+        try:
+            extract.load_result(store, dirs, result, "run:" + f.name.split("-")[1])
+        except schema.Refused as e:
+            # the loader refuses a read whose brief was cut at a commit this clone of Markets does not have (run 24's read names
+            # cfea06b665, on a branch never fetched here); the check says which, and proves the commit is the one that is absent
+            piece = result["pieces"][0]["piece"]
+            repo, cut = re.fullmatch(r"src:([^:@]+):.+@([0-9a-f]{10})#L\d+-L\d+", piece).groups()
+            assert "does not have" in str(e) and subprocess.run(["git", "-C", str(dirs[repo]), "cat-file", "-e", cut + "^{commit}"],
+                                                                 capture_output=True).returncode != 0, (f.name, str(e))
+            left_out.append(f.name)
+    assert len(left_out) <= 1 and len(reads) - len(left_out) >= 20, left_out        # only that one read is left out; every other is checked below
     evals = store.nodes("Evaluation")
     marked = {}
     for e in evals:
@@ -390,8 +413,8 @@ def test_a_figure_not_on_the_claims_entry_and_a_greg_not_named_on_his_lines_are_
     assert again["marks_written"] == 0 and again["already_marked"] == len(evals)
 
 
-def test_recheck_marks_the_claims_already_in_a_graph_and_writes_nothing_twice(tmp_path, monkeypatch):
-    root = data_root()
+def test_recheck_marks_the_claims_already_in_a_graph_and_writes_nothing_twice(tmp_path, monkeypatch, md):
+    root = md
     f = root / READ
     if not f.exists():
         pytest.skip(f"{READ} is not in this markets-data checkout")

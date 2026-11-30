@@ -1,6 +1,6 @@
 """Ticket 42 P3: the gate (a decider's mailbox) in a paced run, `paper_platform/run.py --decider-mailbox`.
 
-What is read: the platform's run.py at the working copy PLATFORM_DIR (default /home/user/wt/b475-platform) and run.py as the
+What is read: the platform's run.py at the working copy PLATFORM_DIR (default the link /home/user/wt/paper-trading-platform) and run.py as the
 platform stood before the flags (commit 8cfba00, read with git show into this check's scratch folder). `main()` of each is
 driven with the same command line, with only the things outside it replaced (the go file reader, the git remote, the notices,
 the plan reader) and `Session` replaced by a recorder that stops the run at its first call: the check holds what `main()` hands

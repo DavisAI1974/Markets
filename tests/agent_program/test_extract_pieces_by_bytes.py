@@ -65,7 +65,7 @@ def test_one_brief_and_pieces_file_for_each_piece_of_at_most_n_bytes_and_they_ar
                      for f in out.glob("*.pieces.json"))
     assert [(a, b) for a, b, _ in listing] == hand_cuts(root) and len(listing) == 9
     for a, b, f in listing:
-        assert f.name == f"ROOT_GAMEPLAN_DECISIONS-L{a}-{b}.txt.pieces.json"        # named by the document and its lines
+        assert re.fullmatch(rf"ROOT_GAMEPLAN_DECISIONS\.[0-9a-f]{{6}}-L{a}-{b}\.txt\.pieces\.json", f.name)    # the document, its path's hash, its lines
         brief = f.with_name(f.name[:-len(".pieces.json")])
         assert brief.exists() and str(brief) in said
         text = brief.read_text(encoding="utf-8")
@@ -86,3 +86,21 @@ def test_a_cut_is_only_at_an_entry_start_and_an_entry_longer_than_n_stays_whole(
     assert all(got[i][1] + 1 == got[i + 1][0] for i in range(len(got) - 1))            # no line lost, none twice
     big = [(a, b) for a, b in got if sum(len(lines[i - 1].encode()) + 1 for i in range(a, b + 1)) > 1500]
     assert big and all(len([s for s in starts if a <= s <= b]) == 1 for a, b in big)  # over N only where it is one whole entry
+
+
+def test_two_documents_with_one_stem_are_named_apart_and_nothing_existing_is_overwritten(clone, tmp_path, capsys):
+    root, c = clone
+    other = "tasks/family-research-20261022/research-union-current/root-redesign-20261116/ROOT_GAMEPLAN_DECISIONS.md"
+    from tools.kgraph import sources
+    # the same stem under another path: the name carries a hash of repo and path, so the two cannot collide
+    a = extract.sha(["markets-data", other])[:6]
+    b = extract.sha(["markets-data", "elsewhere/" + other])[:6]
+    assert a != b
+    out = run(c, root, tmp_path, N, f"#L{FIRST}-L{FIRST + 100}")
+    first = sorted(f.name for f in out.iterdir())
+    assert first and all(f".{a}-L" in n for n in first)
+    before = {f.name: f.read_bytes() for f in out.iterdir()}
+    rc = extract.main(["--data", str(c), "--graph-dir", str(tmp_path / "g"), "prompt", "--doc", f"markets-data:{DOC}#L{FIRST}-L{FIRST + 100}",
+                       "--max-bytes", str(N), "--out", str(out)])
+    err = capsys.readouterr().err
+    assert rc == 2 and "REFUSED: not overwriting" in err and {f.name: f.read_bytes() for f in out.iterdir()} == before

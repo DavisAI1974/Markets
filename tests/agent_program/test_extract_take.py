@@ -126,3 +126,65 @@ def test_a_transcript_with_no_json_in_any_message_is_refused_for_that_reason(kep
     with pytest.raises(schema.Refused) as e:
         extract.take(t, pieces_file, tmp_path / "o.json")
     assert "no message of the transcript is claims JSON at all" in str(e.value)
+
+
+# ---- reviewer 485's points R1 to R3: real transcripts of runs 478 to 482 ---------------------------------------------------------------
+STATED = {("0478", "L10627-L10740"): 149, ("0478", "L11028-L11110"): 124, ("0479", "L10741-L10843"): 157, ("0479", "L11186-L11253"): 146,
+          ("0480", "L10844-L10943"): 180, ("0481", "L10944-L11027"): 143, ("0481", "L11111-L11185"): 130, ("0482", "L11300-L11345"): 138}
+
+
+def test_r1_a_newer_json_for_other_pieces_is_passed_over_and_named_never_silently(kept, tmp_path, capsys):
+    d, reads = kept
+    first, _ = reads[("0478", "DECISIONS-L10627-10740")]
+    got = extract.take(d / "run-0478.jsonl.gz", first, tmp_path / "o.json")           # run 478 answered L11028 in a LATER message
+    assert len(got.passed_over) == 1 and got.passed_over[0][1][0].endswith("L11028-L11110") and got.passed_over[0][0] > 0
+    capsys.readouterr()
+    assert extract.main(["take", "--transcript", str(d / "run-0478.jsonl.gz"), "--pieces", str(first), "--out", str(tmp_path / "p.json")]) == 0
+    said = capsys.readouterr().out
+    assert "passed over a newer claims JSON (plain message" in said and "L11028-L11110" in said.split("passed over", 1)[1]
+    later, _ = reads[("0478", "DECISIONS-L11028-11110")]
+    assert extract.take(d / "run-0478.jsonl.gz", later, tmp_path / "q.json").passed_over == []      # the newest needs nothing passed over
+
+
+def test_r3_the_count_the_hand_back_states_is_printed_beside_the_jsons_with_differs_where_they_differ(kept, tmp_path, capsys):
+    d, reads = kept
+    seen_differ = 0
+    for (run, piece), (pieces_file, stored) in sorted(reads.items()):
+        key = (run, piece.replace("DECISIONS-", "").replace("-", "-L", 1))
+        out = tmp_path / f"{run}-{piece}.json"
+        got = extract.take(d / f"run-{run}.jsonl.gz", pieces_file, out)
+        pid, n = got[0]
+        capsys.readouterr()
+        extract.main(["take", "--transcript", str(d / f"run-{run}.jsonl.gz"), "--pieces", str(pieces_file), "--out", str(out)])
+        line = capsys.readouterr().out.splitlines()[0]
+        stated = got.stated[pid]
+        assert stated is not None                                       # every one of the nine pieces had a count stated
+        if key in STATED:
+            assert stated == STATED[key], key
+        assert (f"hand-back states {stated}  differs" in line) == (stated != n) and f"claims {n}  hand-back states {stated}" in line
+        seen_differ += stated != n
+    assert seen_differ >= 3                                              # the hand-backs of this session did state wrong counts
+
+
+def cut_transcript(src, dest, keep_last_json_whole):
+    """change: run 480's real transcript with the LAST plain message (its answer to L11254-L11299) cut in half and its stop_reason set to
+    max_tokens (what a message cut off at the output limit is); nothing else changed"""
+    rows = [json.loads(ln) for ln in gzip.open(src, "rt", encoding="utf-8")]
+    last = max(i for i, r in enumerate(rows) if r.get("type") == "assistant" and any(x.get("type") == "text" for x in r["message"]["content"]))
+    for x in rows[last]["message"]["content"]:
+        if x.get("type") == "text":
+            x["text"] = x["text"][:len(x["text"]) // 2]
+    rows[last]["message"]["stop_reason"] = "max_tokens"
+    dest.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+
+def test_r2_a_message_cut_off_at_the_output_limit_is_its_own_refusal_and_an_older_answer_is_not_taken_in_its_place(kept, tmp_path):
+    d, reads = kept
+    t = tmp_path / "cut.jsonl"
+    cut_transcript(d / "run-0480.jsonl.gz", t, False)
+    for piece in ("DECISIONS-L11254-11299", "DECISIONS-L10844-10943"):      # the cut answer's piece, and the older piece whose answer is whole
+        pieces_file, _ = reads[("0480", piece)]
+        with pytest.raises(schema.Refused) as e:
+            extract.take(t, pieces_file, tmp_path / "o.json")
+        assert "cut off at the output limit" in str(e.value) and "smaller pieces" in str(e.value) and "thinking" not in str(e.value)
+    assert not (tmp_path / "o.json").exists()
