@@ -209,6 +209,84 @@ def build(rows_folder: Path, day: str, extremes: int) -> list:
     return rows
 
 
+CURVE_SAMPLES = 40                                      # drawing only: points drawn along the curve between two reads
+CURVE_NOTE = "the curve between reads is drawn for the eye; the reads themselves are in the table"
+
+
+def _slopes(h: list, delta: list) -> list:
+    """The slope at each knot of a chain of segments that keeps the curve shape-preserving (Fritsch and Carlson: the monotone
+    cubic `scipy.interpolate.PchipInterpolator` makes; written out because scipy is not on the machine)."""
+    n = len(delta)
+    if n == 1:
+        return [delta[0], delta[0]]
+    d = [0.0] * (n + 1)
+    for i in range(1, n):
+        if delta[i - 1] * delta[i] > 0:
+            w1, w2 = 2 * h[i] + h[i - 1], h[i] + 2 * h[i - 1]
+            d[i] = (w1 + w2) / (w1 / delta[i - 1] + w2 / delta[i])
+    for end, (h0, h1, d0, d1) in ((0, (h[0], h[1], delta[0], delta[1])), (n, (h[-1], h[-2], delta[-1], delta[-2]))):
+        m = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1)
+        if m * d0 <= 0:
+            m = 0.0
+        elif d0 * d1 <= 0 and abs(m) > 3 * abs(d0):
+            m = 3 * d0
+        d[end] = m
+    return d
+
+
+def curve_pieces(ns: list, values: list, origin_ns: int, samples: int = CURVE_SAMPLES) -> tuple:
+    """ONE UNBROKEN CURVED LINE through the reads of a trade's frame, in pieces. The curve passes through every read at its own
+    moment and value; between two reads it is a shape-preserving cubic, so it never goes above the higher or below the lower of
+    the two. Reads that share one moment are passed through in stored order as one upright stroke; the curve runs from the last
+    read of a moment to the first read of the next. A read with no value breaks the line (no curve across a stretch with no value);
+    each such stretch is returned as a gap (from, to) in seconds from `origin_ns`. Each piece: xs, ys, and its segments
+    (start index, end index, value at the start, value at the end) for the checks."""
+    x = [(n - origin_ns) / NS_PER_SECOND for n in ns]
+    chains, gaps, chain, hole = [], [], [], None
+    for k, v in enumerate(values):
+        if v is None or v != v:
+            if hole is None:
+                hole = [x[k], x[k]]
+            hole[1] = x[k]
+            if chain:
+                chains.append(chain)
+                chain = []
+            continue
+        if hole is not None:
+            gaps.append((hole[0], max(hole[1], x[k])))
+            hole = None
+        if chain and chain[-1]["x"] == x[k]:
+            chain[-1]["ys"].append(float(v))
+        else:
+            chain.append(dict(x=x[k], ys=[float(v)]))
+    if chain:
+        chains.append(chain)
+    if hole is not None:
+        gaps.append((hole[0], hole[1]))
+    pieces = []
+    for groups in chains:
+        h = [groups[j + 1]["x"] - groups[j]["x"] for j in range(len(groups) - 1)]
+        delta = [(groups[j + 1]["ys"][0] - groups[j]["ys"][-1]) / h[j] for j in range(len(h))]
+        slope = _slopes(h, delta) if h else []
+        xs, ys, segments = [], [], []
+        for j, g in enumerate(groups):
+            for y in g["ys"]:
+                xs.append(g["x"])
+                ys.append(y)
+            if j < len(h):
+                t = np.linspace(0, 1, samples + 1)[1:-1]
+                y0, y1, m0, m1 = g["ys"][-1], groups[j + 1]["ys"][0], slope[j], slope[j + 1]
+                curve = ((2 * t ** 3 - 3 * t ** 2 + 1) * y0 + (t ** 3 - 2 * t ** 2 + t) * h[j] * m0
+                         + (-2 * t ** 3 + 3 * t ** 2) * y1 + (t ** 3 - t ** 2) * h[j] * m1)
+                a = len(xs) - 1
+                xs.extend((g["x"] + t * h[j]).tolist())
+                ys.extend(curve.tolist())
+                segments.append((a, len(xs), y0, y1))
+        # the next group's first read closes the segment: it is appended by the loop, at index len(xs) of the segment's end
+        pieces.append(dict(xs=np.array(xs), ys=np.array(ys), segments=segments))
+    return pieces, gaps
+
+
 def draw(path: Path, row: dict, title: str, humps: list) -> dict:
     """One trade, one graph: its hump frame's reads as points joined in order, a zero line, a faint band for each hump, a mark at the
     trade's start, one at its end (always inside the frame) and a star at the read furthest from zero inside the frame."""
@@ -227,8 +305,15 @@ def draw(path: Path, row: dict, title: str, humps: list) -> dict:
         b = h["ended_received_ns"] if h["ended_received_ns"] is not None else row["hump_frame_last_ns"]
         if h["hump"] in row["hump_frame_humps"]:
             axis.axvspan(max(sec(a), left), min(sec(b), right), color=HUMP_COLOURS[h["side"]], alpha=0.10, lw=0)
-    axis.plot(x, y, "-o", color="#17202a", lw=1, ms=2.5)                 # every read a point, joined in order, nothing smoothed
+    pieces, gaps = curve_pieces(row["hump_frame_received_ns"], row["hump_frame_flow"], onset)
     axis.axhline(0, color="#aab7b8", lw=LR.THIN)                         # the zero line
+    for g0, g1 in gaps:                                                  # a stretch with no value: a faint mark on the zero line
+        axis.plot([g0, g1], [0, 0], color="#7f8c8d", lw=5, alpha=0.35, solid_capstyle="butt")
+    for piece in pieces:                                                 # one unbroken curved line through the reads, no dots
+        if len(piece["xs"]) == 1:                                        # a read with no neighbour to join: only a small mark
+            axis.plot(piece["xs"], piece["ys"], "o", color="#17202a", ms=2.5)
+        else:
+            axis.plot(piece["xs"], piece["ys"], "-", color="#17202a", lw=1.2)
     axis.axvline(0, color="#1e8449", lw=LR.THIN, ls="--")                # the trade's start
     end = sec(end_ns)
     axis.axvline(end, color="#922b21", lw=LR.THIN, ls="--")              # the trade's end
@@ -243,6 +328,7 @@ def draw(path: Path, row: dict, title: str, humps: list) -> dict:
     axis.set_ylabel("the line as stored (above zero: buying)")
     axis.grid(alpha=LR.FAINT)
     axis.set_title(title, fontsize=LR.BIG)
+    axis.text(0.5, -0.2, CURVE_NOTE, transform=axis.transAxes, ha="center", fontsize=7)
     limits = tuple(float(v) for v in axis.get_xlim())
     figure.savefig(path, dpi=LR.DPI, bbox_inches="tight")
     plt.close(figure)

@@ -184,3 +184,27 @@ def test_every_pictures_end_mark_and_star_lie_inside_its_frame(made):
         assert lo <= 0 <= hi and lo <= f["end_mark_seconds"] <= hi, f["path"]
         assert f["star_seconds"] is None or lo <= f["star_seconds"] <= hi
         assert f["frame_first_ns"] < f["frame_last_ns"]
+
+
+def test_the_drawn_curve_passes_through_every_read_and_stays_between_each_pairs_two_values(made):
+    """The curve's points come from the function that makes them, not from the picture."""
+    rows = [made["table"][0], made["table"][21], made["table"][100], made["table"][1000]]
+    rows += [r for r in made["table"] if None in r["hump_frame_flow"]][:3]
+    assert any(None in r["hump_frame_flow"] for r in rows)
+    for r in rows:
+        ns, flow, onset = r["hump_frame_received_ns"], r["hump_frame_flow"], r["onset_received_ns"]
+        pieces, gaps = ES.curve_pieces(ns, flow, onset)
+        points = {(float(x), float(y)) for p in pieces for x, y in zip(p["xs"], p["ys"])}
+        xs = [(n - onset) / 1e9 for n in ns]
+        for x, v in zip(xs, flow):
+            if v is not None:
+                assert (x, v) in points, (r["trade"], x, v)                     # the curve stands at every read, at its own moment and value
+        for p in pieces:
+            for a, b, ya, yb in p["segments"]:
+                seg = p["ys"][a:b + 1]
+                assert seg.min() >= min(ya, yb) - 1e-12 and seg.max() <= max(ya, yb) + 1e-12, r["trade"]
+            assert np.all(np.diff(p["xs"]) >= 0)
+        for x, v in zip(xs, flow):                                              # no curve is drawn across a stretch with no value
+            if v is None:
+                assert not [p for p in pieces if p["xs"].min() < x < p["xs"].max()], (r["trade"], x)
+                assert [g for g in gaps if g[0] <= x <= g[1]]
