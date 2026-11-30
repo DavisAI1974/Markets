@@ -39,9 +39,17 @@ unchanged.
   what needs something later than its tick. The test's feed never reads `afterwards/`.
 - **IN RESEARCH NOTHING IS OFF LIMITS FOR BEING KNOWN LATER** (work back from results, look at everything made). The guard against knowing ahead holds only
   where a real trading environment is simulated or run (a test, a paper run, what a decider is handed). Trade day 2023-10-18 stays unseen until he says.
-- **REFINE, DO NOT TUNE: what is found on one trade day is counted on the others.** FINDINGS ARE COMBINED (a finding's exceptions are taken out and what explains
-  them is joined to it as one fuller strategy). The aim is none left unexplained; a piece is kept only where it leans the same way on other trade days. NO ONE
-  MEASUREMENT FOR EVERYTHING (seconds, tape trades and ticks side by side; a side, an amount, a change).
+- **REFINE, DO NOT TUNE: what is found on one trade day is counted on the others, TO SEE WHETHER IT CARRIES, NEVER TO DISQUALIFY IT** (Greg, 2026-11-30: "keep those findings
+  for when it does make the trades better. We aren't trying them on other days to disqualify, we just doing it to see if they do and we should figure out why they don't when
+  they don't"): a finding is kept for where it makes the trades better; where it does not carry, what differs between those trade days is looked for and joined to it. FINDINGS ARE COMBINED (a finding's exceptions are taken out and what explains
+  them is joined to it as one fuller strategy). THE PROCESS, STEP BY STEP, SAVED ON HIS WORD OF 2026-11-30: markets-data
+  `tasks/family-research-20261022/research-union-current/THE_RESEARCH_PROCESS_COMBINING_20261130.md` (read it before any research; it is also how two claims that differ are
+  handled: neither is set aside, the other pieces are laid on them to find what explains each). The aim is none left unexplained; a piece is kept only where it leans the same way on other trade days. NO ONE
+  MEASUREMENT FOR EVERYTHING (seconds, tape trades and ticks side by side; a side, an amount, a change). THE REASONS, NOT ONLY THE PATTERNS (Greg, 2026-11-30: "we start finding the reasons why these are
+  happening and not just seeing the patterns. There has to be markers that are making the difference. Weather? Storage? Options?"): for each pattern the marker that makes the
+  difference is looked for, first among the outside columns the daily files already hold (section G: weather, storage, positioning, wind, gas burn, the curve); options data is
+  not held and nothing is pulled for it without his word. THOSE THREE ARE EXAMPLES, NOT THE LIST ("there are more things for us to inspect I was only naming a few"): every column of the
+  daily files, everything the research has made, the calendar, the time of the trade day and the other contract months are candidates; what is not held is listed and put to him.
 - **RESEARCH FIRST. NOTHING IS CODED FROM A FINDING UNTIL HE SAYS.** The 32 starting rules are things to build from; a half answer is not coded beside the full
   answer that uses it. NO RUN (of the rules, the stretch, with deciders, on paper) until the strategies and the engine have been updated. The order of the work:
   the research on what we already have, taken as far as it goes; then what it leaves uncovered decides the paused tickets.
@@ -52,7 +60,10 @@ unchanged.
   on the next: the counts of where it held stay beside it as its record, not as a gate. This AMENDS the two rules above where they kept a piece out: "a piece is kept only where
   it leans the same way on other trade days" and "nothing is coded from a finding until he says" (he has said: the pieces become entries). What does NOT change: valid is not
   proven (provisional until live); a piece's claim is registered with its mechanism before its outcome is seen; nothing known only afterwards is handed to a decider; gross
-  only; trade day 2023-10-18 stays unseen until he says; NO RUN until the strategies and the engine are updated and he gives his go.
+  only; trade day 2023-10-18 stays unseen until he says; NO RUN until the strategies and the engine are updated and he gives his go. SAID BY HIM THE SAME DAY: strategies and
+  rules come ONLY from three sources: the agent building, the list of 32, and what was found on 2026-11-30 (the thirty-fifth to thirty-seventh sessions); the 32 stay where they apply
+  and are built from and combined; NOTHING OF THE TASTYTRADE SANDBOX IS DATA ("We were only testing the mechanics of our rules. There should be no data derived from that": its
+  results were taken out of the graph, the files, the documents and the checks); THE MANY-COLUMNS RUNS OF THE THREE TRADE DAYS WAIT FOR THE END OF THE RESEARCH.
 - **THERE IS NO RANKING, AND NOTHING IS LEFT OUT (Greg, 2026-11-30, thirty-seventh session: "Later date claims are fine ... Later date claims work for earlier
   days and earlier claims work for later dates"; "date should not matter"; "the newer statement shouldn't necessarily be over the other. That's why we made the agents
   so they pick from their options. Take any ranking that depends on time written out"; "There's no ranking"; "Don't leave anything out!! I have stated many times that
