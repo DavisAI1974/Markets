@@ -34,6 +34,18 @@ HEAD = ("READ FIRST\n"
         "fire. `none` is no next change stored. The dipole and the line are the stored values at the fire's own tick, relative to the fire's side. `followed by a historic trade on its side` "
         "is the next historic trade after the fire: it starts where the stretch ends, so `within the stretch` is by construction. Counts only; PROVISIONAL AND GROSS; nothing is coded as a rule or option.\n")
 RESULTS = ("with", "against", "none")
+BASE_A = "a: every tick with no historic trade open"
+BASE_B = "b: the ticks with no historic trade open at which any rule fired on this side"
+BASE_C = "c: the rule's own fires with a historic trade open"
+ABOVE, BELOW, SAME = "above the base", "below the base", "the same share as the base"
+BASE_HEAD = ("THE BASE (P13). `most rules lean with` is NOT a finding until it is read against the base: the quote's next change from any tick is not even between up and down, so a fire's `with` share "
+             "means something only beside the same count over the ticks the fires are chosen from. The base (a) is every tick of the trade day with no historic trade open, counted for a buy reading "
+             "(the best bid's next change, `with` = up) and for a sell reading (the best ask's next change, `with` = down) apart; the base (b) is the same count over those ticks at which any rule fired on "
+             "that side; (c) is each rule's own fires with a historic trade open (the fires this program leaves out of its lines), with and against. Nothing is averaged: each is its own count. "
+             "`research-uncovered-fires-lean-against-base.csv` writes, for each rule, side and trade day, the four counts (the rule's with / against, the base's with / against) and says above the base, "
+             "below it, or the same share, by cross-multiplying those counts (the rule's with times the base's total against the base's with times the rule's total); no band is chosen, so `the same share` "
+             "means exactly equal. `too few to say` stands where the rule's cell or the base's cell holds fewer than two (the number of values). `the same side of the base on all three trade days` is `yes` only "
+             "where all three trade days stand on the same side of their own trade day's base (a).\n")
 
 
 def fire_lines(d, entry_cols, kind_of=None):
@@ -112,6 +124,74 @@ def lean(rows, days=DAYS):
     return out
 
 
+def _dirs(d, idx, side):
+    q = "best_bid" if side == "buy" else "best_ask"
+    v = d["quote_direction"][q][idx]
+    up, down = int((v == "up").sum()), int((v == "down").sum())
+    return up, down, len(idx) - up - down
+
+
+def _base_row(day, base, rule, side, up, down, none):
+    w, a = (up, down) if side == "buy" else (down, up)
+    return dict(trade_day=day, base=base, rule=rule, side=side, next_up=up, next_down=down, next_none=none, **{"with": w, "against": a})
+
+
+def base_rows(d, lines, entry_cols):
+    """The base for the quote's next change (a, b, c), counts only."""
+    day, pos, none_open = d["day"], d["pos"], d["none_open"]
+    out = []
+    ticks = np.nonzero(none_open)[0]
+    for side in ("buy", "sell"):
+        out.append(_base_row(day, BASE_A, "", side, *_dirs(d, ticks, side)))
+        fired = np.unique(np.searchsorted(pos, [int(l["position_on_tape"]) for l in lines if l["side"] == side]))
+        out.append(_base_row(day, BASE_B, "", side, *_dirs(d, fired, side)))
+    for nm in entry_cols:
+        speaks, buy, sell = rp._flags(d["table"], nm)
+        for side, m in (("buy", buy), ("sell", sell)):
+            out.append(_base_row(day, BASE_C, nm.split("__")[0], side, *_dirs(d, np.nonzero(speaks & m & ~none_open)[0], side)))
+    return out
+
+
+def rule_side_counts(day, lines):
+    """(rule, side) -> [with, against, none] over the P11 fires of a trade day."""
+    c = collections.defaultdict(lambda: [0, 0, 0])
+    for l in lines:
+        c[(l["rule"], l["side"])][RESULTS.index(l["quote_next_change"])] += 1
+    return c
+
+
+def _stand(rw, ra, bw, ba):
+    if min(rw + ra, bw + ba) < 2:
+        return "too few to say"
+    l, r = rw * (bw + ba), bw * (rw + ra)
+    return ABOVE if l > r else BELOW if l < r else SAME
+
+
+def lean_against_base(rule_counts, bases, kinds, days=DAYS):
+    """Each rule and side: the four counts per trade day and where the rule's with share stands against base (a) and base (b)."""
+    out = []
+    for rule in sorted(kinds):
+        for side in ("buy", "sell"):
+            row = dict(rule=rule, kind_of_its_opening_piece=kinds[rule], side=side)
+            words = {"a": [], "b": []}
+            for day in days:
+                rw, ra, _n = rule_counts[day].get((rule, side), [0, 0, 0])
+                for key, base in (("a", BASE_A), ("b", BASE_B)):
+                    b = bases[day][(base, "", side)]
+                    row[f"four_counts_{day}" if key == "a" else f"four_counts_b_{day}"] = f"{rw} / {ra} / {b['with']} / {b['against']}"
+                    w = _stand(rw, ra, b["with"], b["against"])
+                    row[f"against_base_{key}_{day}"] = w
+                    words[key].append(w)
+                c = bases[day][(BASE_C, rule, side)]
+                row[f"inside_a_trade_with_against_{day}"] = f"{c['with']} / {c['against']}"
+            for key in ("a", "b"):
+                ws = words[key]
+                row["the_same_side_of_the_base_on_all_three_days" if key == "a" else "the_same_side_of_base_b_on_all_three_days"] = (
+                    "too few to say" if "too few to say" in ws else "yes" if len(set(ws)) == 1 and ws[0] != SAME else "no")
+            out.append(row)
+    return out
+
+
 def _write(path, rows):
     rows = list(rows)
     with open(path, "w", newline="") as fh:
@@ -126,7 +206,7 @@ def run(rows_root, out, days=DAYS, platform=rp.PLATFORM):
     checks.need(rows_root not in out.parents and out != rows_root, f"--out {out} is inside --rows-root {rows_root}: nothing is written")
     out.mkdir(parents=True, exist_ok=True)
     kind_of = {(r["rule"], r["table_column"]): r["kind"] for r in rp.pieces_table(platform)}
-    made, allc, summary = {}, [], {}
+    made, allc, summary, allbase, rcounts, allkinds = {}, [], {}, [], {}, {}
     for day in days:
         d = tr.load_day(rows_root / day, keep_table=True)
         entry = sorted(nm for nm in d["names"] if nm.endswith("__fires"))        # every rule's fires: the 8,605 / 8,083 / 9,424 the main session counted; the kind is on each line
@@ -134,12 +214,21 @@ def run(rows_root, out, days=DAYS, platform=rp.PLATFORM):
         lines = fire_lines(d, entry, kinds)
         made[f"research-uncovered-fires-{day}.csv"] = _write(out / f"research-uncovered-fires-{day}.csv", lines)
         allc += counts(day, lines)
+        br = base_rows(d, lines, entry)
+        allbase += br
+        rcounts[day] = rule_side_counts(day, lines)
+        allkinds.update(kinds)
         summary[day] = dict(rules=len(entry), fires_by_kind=dict(collections.Counter(kinds[r] for r, _p in {(l["rule"], l["position_on_tape"]) for l in lines})), lines=len(lines), fires=len({(l["rule"], l["position_on_tape"]) for l in lines}),
                             ticks_with_no_trade_open=int(d["none_open"].sum()))
         del d
     made["research-uncovered-fires-counts.csv"] = _write(out / "research-uncovered-fires-counts.csv", allc)
     made["research-uncovered-fires-lean.csv"] = _write(out / "research-uncovered-fires-lean.csv", lean(allc, days))
-    (out / "research-uncovered-fires-READ-FIRST.txt").write_text(HEAD)
+    made["research-uncovered-fires-base.csv"] = _write(out / "research-uncovered-fires-base.csv", allbase)
+    bases = collections.defaultdict(dict)
+    for r in allbase:
+        bases[r["trade_day"]][(r["base"], r["rule"], r["side"])] = r
+    made["research-uncovered-fires-lean-against-base.csv"] = _write(out / "research-uncovered-fires-lean-against-base.csv", lean_against_base(rcounts, bases, allkinds, days))
+    (out / "research-uncovered-fires-READ-FIRST.txt").write_text(HEAD + BASE_HEAD)
     (out / "research-uncovered-fires-RECEIPT.json").write_text(json.dumps(dict(what="the fires of the entry pieces of the 32 with no historic trade open; counts only; PROVISIONAL AND GROSS",
                                                                                 days=list(days), per_day=summary, files=made), indent=1))
     return dict(files=made, summary=summary)
