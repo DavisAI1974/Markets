@@ -275,3 +275,26 @@ def test_e5_all_unread_writes_the_docs_file_from_the_coverage_rule_and_prints_th
     assert f"{len(un['documents'])} documents" in said and " pieces," in said and " readers; the deal" in said
     assert read_driver.main(["--data", str(two_docs), "--graph-dir", str(gdir), "plan-read", "--all-unread", "--max-bytes", str(N), "--out", str(tmp_path / "deal"),
                              "--pieces-per-reader", "3", "--first-run", "700"]) == 2                    # nothing is overwritten
+
+
+def test_e3_load_all_writes_every_claim_it_refuses_beside_its_read_whole_and_a_second_load_writes_nothing_new(world, tmp_path):
+    out, _ = planned(world, tmp_path)
+    reassign(out, HAND)
+    reads = tmp_path / "reads"
+    read_driver.take_all(out, [str(world["tr"])], reads)
+    store = GraphStore(world["at"], graph_dir=tmp_path / "scratch-graph")
+    ingest_agent_runs.agent_runs(store)
+    dirs = extract.repo_dirs(world["at"], None, None)
+    lines = read_driver.load_all(store, dirs, out, reads)
+    loaded = [x for x in lines if x["state"] == "loaded"]
+    files = sorted(reads.glob("*.thrown-out.json"))
+    got = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+    assert sum(x["thrown_out"] for x in loaded) == sum(len(g["thrown_out"]) for g in got)         # the count and the kept claims agree: none only counted
+    assert len(files) == len([x for x in loaded if x["thrown_out"]])
+    for g in got:
+        assert g["run"] in RUNS and g["piece"].startswith("src:markets-data:") and all(x["reason"] and "quote" in x["claim"] or x["reason"] for x in g["thrown_out"])
+        returned = json.loads((reads / g["read_file"]).read_text(encoding="utf-8"))["pieces"][0]["claims"]
+        assert all(returned[x["index"]] == x["claim"] for x in g["thrown_out"])                    # the whole JSON, as the reader returned it
+    before = {f.name: f.read_bytes() for f in reads.glob("*.thrown-out*.json")}
+    read_driver.load_all(store, dirs, out, reads)
+    assert {f.name: f.read_bytes() for f in reads.glob("*.thrown-out*.json")} == before
