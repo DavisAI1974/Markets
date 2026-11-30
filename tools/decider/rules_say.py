@@ -41,6 +41,8 @@ SEAT_CANNOT_HOLD = [
     "paper_platform/cl_facts.py:327-334 UnsidedFacts (CL16, CL17): quotes, first_run, last_step, entered_run, taken_level, after_gap: all empty",
     "paper_platform/cl_rules_from_files.py:57-58 FileRules.pending and .emitted: no signal armed before the first row and none already emitted, so a signal emitted before it can be emitted again",
     "tools/decider/rules_say.py:74-78 RulesSay: `ideas` (the standing ideas), `unmonitored`, `mgr` (the managers' states), `p` (the CX rules' previous print) and `hump_ends`: no idea stands and no CX previous print is held at the first row",
+    "P6, the readers of order_change / entered_levels / entered_pos / placed_pos / steps (grep of paper_platform/, root/calcs/, tools/decider/): paper_platform/cl_facts.py:138-142 (old, new, filled_in_event: `gone` keyed by the order's entered_pos old[3]; the seat gives every seated order the first stored place, so the key's value is not a week-long carry's, its use is the same inside the trade day), :174 (entered_levels: the first row's is {} here), :296-299 (old[3] against the armed order's key, same); paper_platform/claude_rules.py:74, :138, :340 (the reference rules, not called by rules_say, same readings); paper_platform/paper_execution.py:264 (the native book's delta from old/new; the first row gives none); paper_platform/session.py:806-807 (entered_pos of the held order against the message's own, both from the same book); paper_platform/session.py:154-155, :174 (the order provenance written out: entered_pos, placed_pos, previous_pos, steps of a seated order are the seat's); paper_platform/feed.py:37 (placed_pos in the queue digest at each UTC date change: `queue_sha256_before` at 00:00 UTC differs from a week-long carry while a seated order rests); root/calcs: no reader (leg_peaks.py and chain_peaks.py `steps` are their own legs); tools/decider: row_feed.py only (feed_rows.py is the other feeder, from stored columns). `steps` is read nowhere but the provenance write-out",
+    "the first row's own message (row_feed.py `book_change_inside_the_seat`): its order_change is old=None for the picture's missing order (not known), new=None and its entered_levels is {}; it lies in the 17:00 to 18:00 ET halt on 2023-10-03 (place 820252) and 2023-10-17 (place 949223), is not in session and is never read by a rule; rules_say refuses it if a trade day ever puts it in session",
     "root/book.py:55 and :142 (Book.filled_in_event, the part of an exchange event already filled), root/book.py:106-107 and paper_platform/feed.py:63 (each order's steps, entered_pos, placed_pos, previous_pos): the seat gives every order the first stored place as its places and 1 step (the first-entered and took-place times are the picture's)",
 ]
 SIDES = ("buy", "sell")
@@ -92,6 +94,10 @@ class RulesSay:
             self.hump_ends += self._expire_hump(self.inputs, self.reader.facts, raw["ts_recv"] - 1 if sided else raw["ts_recv"])
         if not message["in_session"]:
             return None
+        if message.get("book_change_inside_the_seat"):
+            # the first stored row of a seated trade day: its order_change and entered_levels describe NO change (P6); the rules read both
+            # (cl_facts.py:138, :174, :296), so a rule is never handed it as a tick. It lies in the 17:00 to 18:00 ET halt on 2023-10-03 and 2023-10-17.
+            raise ValueError(f"place {message['position_on_tape']}: the seat's own row is in the trade day, and its order change is not known to the rules")
         t = self.inputs.at(message)
         self.last = t
         armed = {r: set() for r in self.names}

@@ -108,6 +108,21 @@ def test_questions_go_out_answers_come_back_and_every_file_is_the_real_one_byte_
     assert _branches(w["remote"]) == [f"refs/heads/{BRANCH}"]            # no other branch is made or touched
 
 
+def test_what_stands_on_the_branch_is_each_files_own_bytes_under_its_own_name(world):
+    w, seqs = world, world["seqs"]
+    _runner(w)
+    _session(w)
+    for n in seqs:
+        _hand(w, n)
+    _session(w)
+    for n in seqs:
+        for leaf, mine in (("question.json", w["runner"]), ("answer.json", w["session"])):
+            on_branch = subprocess.run(["git", "--git-dir", w["remote"], "show", f"{BRANCH}:q-{n}/{leaf}"],
+                                       capture_output=True, check=True).stdout
+            assert on_branch == (mine / f"q-{n}" / leaf).read_bytes() == (w["box"] / f"q-{n}" / leaf).read_bytes()
+    assert (w["box"] / f"q-{seqs[0]}" / "question.json").read_bytes() != (w["box"] / f"q-{seqs[0]}" / "answer.json").read_bytes()
+
+
 def test_a_later_question_pushes_only_itself_and_the_history_is_only_added_to(world):
     w, seqs = world, world["seqs"]
     first, last = seqs[:-1], seqs[-1]

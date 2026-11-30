@@ -67,3 +67,7 @@ What is missing, and what the ready check (tools/ratchet/ready.py) says of each:
   reading needs the gold set (ticket 29, paused by Greg) and a command that scores a reader's returned claims
   against it, and a reader call, which is a model call: not made here.
 - Data root: `GraphStore()` finds markets-data from MARKETS_DATA; the run command writes nothing there.
+- Its figure is computed by code inside its own mutable file: `build_brief` is in tools/kgraph/extract.py, so a trial
+  could change the code that measures `brief_bytes` (reviewer run 476).
+- The escalate line "a trial changes anything of extract.py outside BRIEF_HEAD" is recorded and does not stop a trial:
+  only a protected file does (tools/ratchet/loop.py:453, :481) (reviewer run 476).

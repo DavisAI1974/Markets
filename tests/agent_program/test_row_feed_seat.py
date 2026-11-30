@@ -62,11 +62,34 @@ def _picture(folder):
 
 
 # ------------------------------------------------------------------------------------------------------------ P2 (a)
-def test_the_first_stored_place_of_a_later_trade_day_is_not_0_and_the_old_proof_from_place_0_refuses_it(folder):
+OLD_TIP = "36d7675"        # the Markets commit the feed stood at before this change
+
+
+def _old_row_feed(tmp_path):
+    """tools/decider/row_feed.py as it stood at OLD_TIP, read from git and loaded as its own module (the feed as it was)."""
+    import importlib.util
+    repo = Path(__file__).resolve().parents[2]
+    r = subprocess.run(["git", "-C", str(repo), "show", f"{OLD_TIP}:tools/decider/row_feed.py"], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"commit {OLD_TIP} is not in {repo}: {r.stderr.decode()[:200]}")
+    path = tmp_path / "row_feed_as_it_was.py"
+    path.write_bytes(r.stdout)
+    spec = importlib.util.spec_from_file_location("row_feed_as_it_was", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_feed_as_it_stood_before_the_change_raised_PlaceGap_on_this_trade_day_and_the_feed_now_runs(folder, platform, instrument_id, tmp_path):
     from tools.decider import row_feed as rf
+    old = _old_row_feed(tmp_path)
+    assert not hasattr(old, "first_place") and not hasattr(old, "seat")
+    with pytest.raises(old.PlaceGap, match="place 820252 where place 0 was due"):
+        list(old.stored_rows(folder, DAY, to_ns=None))
+    with pytest.raises(old.PlaceGap, match="place 820252 where place 0 was due"):
+        next(old.RowFeed(folder, DAY, platform, instrument_id, to_ns=None).pairs())
     assert rf.first_place(folder, DAY) == FIRST_PLACE
-    with pytest.raises(rf.PlaceGap, match="place 820252 where place 0 was due"):
-        list(rf.proved_without_gap(_raw_rows(folder, 5)))
+    assert len(list(rf.stored_rows(folder, DAY, to_place=FIRST_PLACE + FIRST))) == FIRST
 
 
 def _raw_rows(folder, n):
@@ -202,3 +225,78 @@ def test_rules_say_writes_into_its_receipt_for_a_seated_trade_day_the_count_of_t
     assert receipt["ticks"] == 0
     print("rows fed:", seated["of_every_row_fed"]["rows"], "ticks checked:", receipt["ticks"])
     assert json.loads((tmp_path / f"CALC-rules_say-{DAY:%Y%m%d}.json").read_text())["seated_from_the_first_book_picture"] == seated
+
+
+# ------------------------------------------------------------------------------------------------------------ P5: the pictures
+# The first trade picture of 2023-10-03 is at place 820670, 418 rows after the first place, so no picture of a trade lies inside the first 50
+# rows. The smallest real stretch that reaches it is the rows 820252 to 820670 (419 rows): the pictures compared are the first written row's
+# and that trade's (820704, the next, lies beyond).
+FIRST_TRADE_PICTURE = 820670
+
+
+def _reversed_in_every_line(picture):
+    """The same orders, each line's order reversed (a seat wrong in line order only)."""
+    lines = {}
+    for r in picture:
+        lines.setdefault((r["side"], r["price"]), []).append(r)
+    return [r for k in lines for r in reversed(lines[k])]
+
+
+def test_the_seated_book_is_the_stored_pictures_book_at_the_first_row_and_at_the_first_trade(folder, platform, instrument_id):
+    from tools.decider import seat_pictures as sp
+    r = sp.prove(folder, DAY, platform, instrument_id, to_place=FIRST_TRADE_PICTURE + 1)
+    assert r["rows_walked"] == FIRST_TRADE_PICTURE - FIRST_PLACE + 1 == 419
+    assert (r["pictures_compared"], r["pictures_the_same"], r["pictures_different"]) == (2, 2, 0)
+    assert r["differing_pictures"] == [] and r["first_differing_picture"] is None
+
+
+def test_a_seat_wrong_in_line_order_only_is_noticed_by_the_pictures_and_not_by_best_bid_and_ask(folder, platform, instrument_id, monkeypatch):
+    from tools.decider import row_feed as rf
+    from tools.decider import seat_pictures as sp
+    real = rf.seat
+    monkeypatch.setattr(rf, "seat", lambda stream, picture, place: real(stream, _reversed_in_every_line(picture), place))   # change: line order reversed
+    assert len(_picture(folder)) > len({(r["side"], r["price"]) for r in _picture(folder)})           # some line holds 2 or more orders
+    assert rf.book_check(_feed(folder, platform, instrument_id))["differences_count"] == 0            # best bid and ask: the count stays 0
+    r = sp.prove(folder, DAY, platform, instrument_id, to_place=FIRST_TRADE_PICTURE + 1)
+    assert r["pictures_compared"] == 2 and r["pictures_different"] >= 1
+    first = r["first_differing_picture"]
+    assert first["place"] == FIRST_PLACE and first["why"] == "first written row"
+    assert first["different"] > 0 and first["only_carried"] == first["only_picture"] == 0
+    assert {d["order_number"] for d in first["different_orders"]} <= {x["order_number"] for x in _picture(folder)}
+    assert all(d["carried"]["place_in_line"] != d["picture"]["place_in_line"] for d in first["different_orders"])
+
+
+def test_a_seat_wrong_in_a_deep_size_only_is_noticed_by_the_pictures_and_not_by_best_bid_and_ask(folder, platform, instrument_id, monkeypatch):
+    from tools.decider import row_feed as rf
+    from tools.decider import seat_pictures as sp
+    real = rf.seat
+    deepest = _picture(folder)[-1]          # the last order of the picture: the deepest ask
+
+    def wrong(stream, picture, place):
+        # change: the size of the deepest order of the picture is made one larger when seated; every other value is the picture's
+        return real(stream, [dict(r, size=r["size"] + 1) if r["order_number"] == deepest["order_number"] else r for r in picture], place)
+
+    monkeypatch.setattr(rf, "seat", wrong)
+    assert rf.book_check(_feed(folder, platform, instrument_id))["differences_count"] == 0
+    r = sp.prove(folder, DAY, platform, instrument_id, to_place=FIRST_TRADE_PICTURE + 1)
+    assert r["pictures_different"] >= 1 and r["first_differing_picture"]["place"] == FIRST_PLACE
+    assert [d["order_number"] for d in r["first_differing_picture"]["different_orders"]] == [deepest["order_number"]]
+
+
+def test_the_pictures_proof_refuses_a_trade_day_that_begins_at_place_0(folder, platform, instrument_id, monkeypatch):
+    from tools.decider import row_feed as rf
+    from tools.decider import seat_pictures as sp
+    monkeypatch.setattr(rf, "first_place", lambda *a: 0)       # change: the first stored place is read as 0
+    with pytest.raises(ValueError, match="begins at place 0"):
+        sp.prove(folder, DAY, platform, instrument_id, to_place=FIRST_PLACE + 3)
+
+
+def test_rules_say_refuses_the_seats_own_row_if_a_trade_day_ever_puts_it_in_session(folder, platform, instrument_id):
+    from tools.decider import rules_say as rs
+    row, message = next(_feed(folder, platform, instrument_id).pairs())
+    assert message["in_session"] is False                      # on this trade day the first row lies in the 17:00 to 18:00 ET halt
+    say = rs.RulesSay(DAY, platform)
+    assert say.tick(message) is None
+    # change: the real first message is marked in_session (every other field is the real message's)
+    with pytest.raises(ValueError, match="order change is not known to the rules"):
+        say.tick(dict(message, in_session=True))
