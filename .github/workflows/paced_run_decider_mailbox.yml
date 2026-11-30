@@ -1,0 +1,108 @@
+name: Paced run with a decider's mailbox carried by git, by hand only
+# BUILT AND NOT DISPATCHED (ticket 42 P13). Dispatch is on HOLD. The FIRST DISPATCH IS GREG'S, and nothing is started from this file
+# until he says so. It has no schedule and no push or pull-request trigger; every input is required and none has a default.
+#
+# What it would do: start a paced run of the stored tape (paper_platform.run, `--decider-mailbox`: a decider answers take or skip at each
+# opening signal) and, beside it, `tools.decider.mailbox_git runner` (tools/decider/mailbox_git.py), which pushes each question and the
+# run's journal to the branch `decider-mailbox/<run>` of THIS repository and fetches each answer. The session side (a person or
+# `tools.decider.serve --journal`) runs on the session's machine: `mailbox_git session` fetches the questions and pushes the answers.
+# Only that one branch is written, never forced; the step below refuses any branch that does not begin `decider-mailbox/`.
+#
+# WHAT MUST BE SUPPLIED BEFORE A FIRST DISPATCH (the token decision, which is Greg's; this file names no secret):
+#   1. A credential that can read the private repositories paper-trading-platform and markets-data (the stored tape and the go file).
+#      The two clone steps below try an anonymous clone and FAIL CLOSED, as ratchet_loop_dispatch.yml's does, until he decides.
+#   2. The run's own credentials, which paper_platform.run refuses to start without: the Pushover app token and user key (the phone
+#      notices). No workflow of this repository names them today, so this file cannot; with `--no-phone-page` the run still needs them.
+#   3. That the default token's `contents: write` below, for this repository's branch `decider-mailbox/<run>`, is accepted.
+#   4. The go file of the run in markets-data, written by the main session on Greg's word (the run refuses without it).
+# ratchet_loop_dispatch.yml is not touched.
+on:
+  workflow_dispatch:
+    inputs:
+      mailbox_branch:
+        description: 'The branch the mailbox is carried on; it must begin decider-mailbox/ (for example decider-mailbox/run-0001)'
+        required: true
+        type: string
+      trade_day:
+        description: 'The trade day of the stored tape, YYYY-MM-DD'
+        required: true
+        type: string
+      execution_plan:
+        description: 'The execution plan name, as paper_platform.run --agent-plan takes it'
+        required: true
+        type: string
+      go_file:
+        description: 'The go file, a path inside markets-data'
+        required: true
+        type: string
+      stop_after_minutes:
+        description: 'Minutes of the stored tape after which the run stops itself, or START+MINUTES'
+        required: true
+        type: string
+      decider_timeout_s:
+        description: 'Seconds the run waits for each answer before it records none'
+        required: true
+        type: string
+      carrier_stop_after_s:
+        description: 'Seconds the carrier keeps passing (longer than the run)'
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  paced:
+    if: github.repository == 'DavisAI1974/Markets'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --no-cache-dir -r tools/requirements-agent-program.txt
+      - name: Refuse any branch that does not begin decider-mailbox/
+        env:
+          BRANCH: ${{ inputs.mailbox_branch }}
+        run: |
+          PATTERN='^decider-mailbox/[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$'
+          if ! [[ "$BRANCH" =~ $PATTERN ]] || [[ "$BRANCH" == *..* ]] || [[ "$BRANCH" == *.lock ]]; then
+            echo "the mailbox branch must begin decider-mailbox/ and hold letters, digits and . _ - only: refused, nothing was started." >&2
+            exit 1
+          fi
+      - name: Fetch the platform and markets-data (fail closed)
+        run: |
+          for repo in paper-trading-platform markets-data; do
+            if ! git clone --quiet "https://github.com/DavisAI1974/$repo.git" "$RUNNER_TEMP/$repo"; then
+              echo "$repo could not be cloned without a token, and no token that can read it is in use on this branch: stopping, nothing was run." >&2
+              exit 1
+            fi
+          done
+      - name: Start the carrier and the paced run
+        env:
+          BRANCH: ${{ inputs.mailbox_branch }}
+          TRADE_DAY: ${{ inputs.trade_day }}
+          EXECUTION_PLAN: ${{ inputs.execution_plan }}
+          GO_FILE: ${{ inputs.go_file }}
+          STOP_AFTER_MINUTES: ${{ inputs.stop_after_minutes }}
+          DECIDER_TIMEOUT_S: ${{ inputs.decider_timeout_s }}
+          CARRIER_STOP_AFTER_S: ${{ inputs.carrier_stop_after_s }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          MAILBOX="$RUNNER_TEMP/decider-mailbox"
+          DATA="$RUNNER_TEMP/markets-data"
+          REMOTE="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          (
+            # the run's journal appears once the run has started; the carrier takes it as soon as it is there
+            until compgen -G "$DATA/paper-trading/*/events.jsonl" > /dev/null; do sleep 2; done
+            JOURNAL="$(compgen -G "$DATA/paper-trading/*/events.jsonl" | head -n 1)"
+            exec python -m tools.decider.mailbox_git runner --mailbox "$MAILBOX" --work "$RUNNER_TEMP/mailbox-work" --remote "$REMOTE" \
+              --branch "$BRANCH" --journal "$JOURNAL" --watch --poll-s 2 --stop-after-s "$CARRIER_STOP_AFTER_S"
+          ) &
+          cd "$RUNNER_TEMP/paper-trading-platform"
+          python -B -m paper_platform.run --agent-plan "$EXECUTION_PLAN" --greg-go --go "$DATA/$GO_FILE" --data "$DATA" \
+            --trade-day "$TRADE_DAY" --stop-after-minutes "$STOP_AFTER_MINUTES" --message-budget 1000000000 --event-budget 1000000000 \
+            --decider-mailbox "$MAILBOX" --decider-timeout-s "$DECIDER_TIMEOUT_S" --no-phone-page --keep-tape-pace
+          wait

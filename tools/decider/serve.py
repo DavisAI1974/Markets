@@ -249,7 +249,7 @@ def afterwards_root_of(mailbox, root=None) -> Path:
 
 class Server:
     def __init__(self, mailbox, data, platform, budget, by, graph_dir=None, clock_ns=time.time_ns,
-                 program=None, program_timeout_s=5.0, planes=None, afterwards_root=None):
+                 program=None, program_timeout_s=5.0, planes=None, afterwards_root=None, journal=None):
         self.mailbox, self.budget, self.by, self.platform = Path(mailbox), budget, by, platform
         self.afterwards_root = afterwards_root_of(self.mailbox, afterwards_root)
         self.program, self.program_timeout_s, self.program_sha = program, program_timeout_s, None
@@ -259,6 +259,7 @@ class Server:
         self.planes = None if planes is None else (planes if isinstance(planes, sp.PlaneSource) else sp.PlaneSource(planes))
         self.clock_ns = clock_ns
         self.journals = {}                       # path -> (size, rows)
+        self.journal = None if journal is None else Path(journal)   # off unless given: the carried copy of the runner's journal
         self.unreadable_seen = set()             # (folder, file, size, mtime_ns) already recorded as not readable
 
     def unreadable(self, box, name, why):
@@ -277,6 +278,8 @@ class Server:
                                 "seen_ns": self.clock_ns()}, sort_keys=True) + "\n")
 
     def rows(self, path):
+        if self.journal is not None:
+            path = str(self.journal)            # the question names the runner's path; the carried copy is read instead
         size = os.stat(path).st_size
         c = self.journals.get(path)
         if c is None or c[0] != size:
@@ -493,10 +496,12 @@ def main(argv=None):
                                          "(ROOT's stored planes); without it each plane is named in the foot")
     ap.add_argument("--afterwards-root", help="where the after-the-fact files are written: outside the mailbox "
                                               "(default: <mailbox>-afterwards, beside it)")
+    ap.add_argument("--journal", help="off unless given: the carried copy of the run's journal (tools.decider.mailbox_git), read in place of "
+                                      "the path each question names")
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args(argv)
     srv = Server(a.mailbox, a.data, a.platform, a.budget, a.by, a.graph_dir, program=a.program,
-                 program_timeout_s=a.program_timeout_s, planes=a.planes_git, afterwards_root=a.afterwards_root)
+                 program_timeout_s=a.program_timeout_s, planes=a.planes_git, afterwards_root=a.afterwards_root, journal=a.journal)
     srv.mailbox.mkdir(parents=True, exist_ok=True)
     stop = None if a.max_wall_clock_s is None else time.monotonic() + a.max_wall_clock_s
     while True:
