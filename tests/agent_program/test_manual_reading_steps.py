@@ -1,0 +1,44 @@
+"""Ticket 28, point 4: the manual's "A new reader's run, step by step" names the kept commands, in the order the main session runs them, and
+every flag it gives a command is one that command's own parser has (read from the parser's --help, not from this file's own list)."""
+
+import importlib
+import re
+from pathlib import Path
+
+import pytest
+
+TEXT = (Path(__file__).resolve().parents[2] / "tools" / "README_AGENT_PROGRAM.md").read_text(encoding="utf-8")
+SECTION = TEXT.split("## A new reader's run, step by step", 1)[1].split("\n## ", 1)[0]
+FLAT = re.sub(r"\s+", " ", SECTION)
+SPANS = re.findall(r"`(python3 -m tools\.kgraph\.(\w+)(?: (\w+))?([^`]*))`", SECTION, re.S)
+
+
+def help_of(mod, verb, capsys):
+    m = importlib.import_module(f"tools.kgraph.{mod}")
+    with pytest.raises(SystemExit):
+        m.main([verb, "--help"])
+    return capsys.readouterr().out
+
+
+def test_the_steps_name_the_kept_commands_in_the_order_they_are_run():
+    names = ("extract prompt", "extract take", "ingest_agent_runs", "extract load", "extract coverage", "consolidate brief", "consolidate apply", "consolidate status")
+    at = [FLAT.find(x) for x in names]
+    assert -1 not in at and at == sorted(at) and "--max-bytes" in FLAT
+
+
+def test_every_flag_the_manual_gives_a_command_is_one_of_its_parser(capsys):
+    seen = 0
+    for _, mod, verb, rest in SPANS:
+        if verb not in ("prompt", "take", "load", "brief", "apply", "status", "coverage"):
+            continue
+        flags = set(re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", rest))
+        helped = help_of(mod, verb, capsys)
+        for f in flags:
+            assert f in helped, f"{mod} {verb}: the manual gives {f}, its parser does not have it"
+            seen += 1
+    assert seen >= 12
+
+
+def test_the_two_faults_and_what_catches_them_are_said_in_the_manual():
+    assert "composed its JSON in its thinking" in FLAT and "no message of the transcript is claims JSON" in FLAT
+    assert "wrong count" in FLAT and "extract take" in FLAT

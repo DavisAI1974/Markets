@@ -85,21 +85,36 @@ Tokens are estimated at 4 characters a token.
 
 ## A new reader's run, step by step (stage 4b)
 
-1. `python3 -m tools.kgraph.extract prompt --doc markets-data:<path> --out brief.txt`
-2. Give `brief.txt` to the reader (the scout on Haiku in the plan). It returns JSON.
-3. Add the run to `paper-trading-20261123/agent-runs.jsonl`, keep the JSON under `graph/reads/`, commit.
-4. `python3 -m tools.kgraph.ingest_agent_runs`, then
-   `python3 -m tools.kgraph.extract load --result graph/reads/<file> --run run:00NN`
-5. `python3 -m tools.kgraph.extract coverage` and `python3 -m tools.kgraph check` (the loader marks what belongs
+1. Cut the document into pieces a reader can answer, one brief and one pieces file for each piece: `python3 -m tools.kgraph.extract
+   prompt --doc markets-data:<path>[#L<first>-L<last>] --max-bytes 15500 --out <folder>` (whole entries only; the folder gets
+   `<document>-L<first>-<last>.txt` and `.txt.pieces.json` for each piece, and the list is printed; a reader's answer to a piece of
+   15,500 bytes was 130 to 180 claims). Without `--max-bytes`, `--out brief.txt` writes one brief cut by lines, as before.
+2. Give each brief to a reader (the scout on Haiku in the plan). It returns JSON.
+3. Take the answer from the reader's transcript: `python3 -m tools.kgraph.extract take --transcript <transcript>
+   --pieces <brief>.txt.pieces.json --out graph/reads/<run>-<document>-L<first>-<last>.json`. It prints each piece with the claims
+   it holds. Two faults it catches, by refusing and naming the reason: a reader that composed its JSON in its thinking and wrote
+   nothing (no message of the transcript is claims JSON; its hand-back may still state a count), and a hand-back that states a wrong
+   count of claims (seven of nine did): the counts to go by are the ones `take` prints from the JSON itself. It also refuses JSON
+   that names a piece the pieces file does not, or leaves one out.
+4. Add the run to `paper-trading-20261123/agent-runs.jsonl`, commit the JSON kept under `graph/reads/`.
+5. `python3 -m tools.kgraph.ingest_agent_runs`, then
+   `python3 -m tools.kgraph.extract load --result graph/reads/<file> --run run:00NN --pieces <brief>.txt.pieces.json`
+6. `python3 -m tools.kgraph.extract coverage` and `python3 -m tools.kgraph check` (the loader marks what belongs
    to the tastytrade platform as it loads; `check` lists anything left unmarked)
-6. Consolidation (ticket 46), the last step of every read: `python3 -m tools.kgraph.consolidate brief --read run:00NN
-   --out brief.txt` (the candidate pairs for that read's claims only: each against the earlier claims it shares
-   something specific with: a named thing named by at most 19 claims of the graph, or two uncommon words (the rule and
-   its figures are in the module's docstring); the pairs the older rule, any shared named thing, would also have
-   proposed are counted at the brief's foot by reason, and `brief --wide` lists them all; a claim with no candidate
-   pair is marked "no candidate" on the read's Task), give `brief.txt` to a reader (it returns `{"pairs": [...]}`; an empty list is a real
-   answer), keep the answer under `graph/reads/`, then `python3 -m tools.kgraph.consolidate apply --read run:00NN
-   --pairs graph/reads/<file> --run run:00MM`. Each pair is its own later-over-earlier link and can be taken back with
+7. Consolidation (ticket 46), the last step of every read. A read's brief can be 100 KB to 365 KB (233 to 744 pairs), too large for one
+   reader: `python3 -m tools.kgraph.consolidate brief --read run:00NN --out brief.txt --max-bytes 40000` writes it as numbered parts
+   (`brief.part-001-of-005.txt` ...), each with the brief's own head and whole pairs only, every pair in exactly one part (the
+   foot, with the counts of what the rule left out, is in the last part). Without `--max-bytes` it writes the one brief. The pairs
+   are the read's claims each against the earlier claims it shares something specific with: a named thing named by at most 19
+   claims of the graph, or two uncommon words (the rule and its figures are in the module's docstring); the pairs the older rule
+   would also have proposed are counted at the brief's foot by reason, and `brief --wide` lists them all; a claim with no
+   candidate pair is marked "no candidate" on the read's Task. Give each part to a reader (it returns `{"pairs": [...]}`; an empty
+   list is a real answer), keep the answers under `graph/reads/`, then apply them, one part at a time or several together:
+   `python3 -m tools.kgraph.consolidate apply --read run:00NN --run run:00MM --max-bytes 40000 --part 1:<answer 1> [--part 2:<answer 2> ...]`
+   (the same `--max-bytes` as the brief; a pair answered for a part it is not in is refused and counted). Each part answered has its
+   own Task; the read is counted "through the step" only when every part has its answer, and `status` says "n of K parts answered"
+   until then. A read whose brief is one piece is applied as before: `apply --read run:00NN --pairs graph/reads/<file> --run run:00MM`.
+   Each pair is its own later-over-earlier link and can be taken back with
    `python3 -m tools.kgraph.resolve undo --edge <id> --reason ... --run run:00MM` (nothing is deleted). A read is NOT
    finished until `python3 -m tools.kgraph.consolidate status` shows it "through the step" (its COUNTS line gives
    the claims through the step and the claims not yet).
