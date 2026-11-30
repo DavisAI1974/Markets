@@ -45,6 +45,14 @@ unchanged.
 - **RESEARCH FIRST. NOTHING IS CODED FROM A FINDING UNTIL HE SAYS.** The 32 starting rules are things to build from; a half answer is not coded beside the full
   answer that uses it. NO RUN (of the rules, the stretch, with deciders, on paper) until the strategies and the engine have been updated. The order of the work:
   the research on what we already have, taken as far as it goes; then what it leaves uncovered decides the paused tickets.
+- **ALL RESEARCH PIECES ARE VALID, AND ALL OF THEM GET TESTED (Greg, 2026-11-30, thirty-seventh session: "We are going to consider all research pieces valid. That's what
+  paper trading is for so we can test all of these pieces so put everything that is labeled research or experiment as valid. It all gets tested").** Every piece the research
+  has found or laid, whatever it was labelled (research, experiment, a lead, provisional, "not one of the 32"), is a VALID PIECE: it is entered as an option the deciders can be
+  offered (an entry piece, a hold piece or an exit piece), and PAPER TRADING IS WHERE IT IS TESTED. No piece is held back because it leaned one way on one trade day and another
+  on the next: the counts of where it held stay beside it as its record, not as a gate. This AMENDS the two rules above where they kept a piece out: "a piece is kept only where
+  it leans the same way on other trade days" and "nothing is coded from a finding until he says" (he has said: the pieces become entries). What does NOT change: valid is not
+  proven (provisional until live); a piece's claim is registered with its mechanism before its outcome is seen; nothing known only afterwards is handed to a decider; gross
+  only; trade day 2023-10-18 stays unseen until he says; NO RUN until the strategies and the engine are updated and he gives his go.
 - **THE LOOP** (keep-if-better) is how a strategy is improved once the platform is in use, not the research: it works on a negative trade (a wrong decision),
   an undecided trade, and a trade skipped for want of a confident strategy for its type; one trade first, then whether the fix carries to other trades of its
   type and other trade days; judged on the type of trade it was made for. The skip criteria are worked out after the research.
