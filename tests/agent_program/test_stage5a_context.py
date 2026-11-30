@@ -1,6 +1,6 @@
 """Stage 5a: a session starts from the graph, not from the pile of handoffs. The context builder is
 checked on the real reads kept in markets-data graph/reads/. Nothing is dropped in silence: every
-claim is either in the text, folded into a line that says the same words, superseded, or on the cut list."""
+claim is in the text or not reached by the task; none is folded, cut or called last."""
 
 import json
 import re
@@ -105,35 +105,6 @@ def test_a_task_brings_the_claims_about_the_things_it_names(graph):
     two = context.build(store, "Build stage 5a, the context builder that starts a session from the graph.",
                         budget_tokens=4000, hops=2, dirs=dirs)
     assert set(two["reached"]) > set(out["reached"])
-
-
-def test_a_claim_with_a_later_claim_over_it_stands_in_the_text_beside_it_and_is_not_called_last(graph):
-    """Greg, 2026-11-30: no ranking. (Was: marked and called last.) A SUPERSEDES link makes the two a group written under
-    'these differ; both stand', each whole, each with its date and source, and nothing says which holds."""
-    store, dirs = graph
-    old = next(c for c in store.nodes("Claim") if "markets-data has no `graph/` folder" in c["attrs"]["quote"])
-    new = next(c for c in store.nodes("Claim")
-               if ("STAGES 2 AND 4a BUILT" in c["attrs"]["quote"] or "stages 2 and 4a" in c["attrs"]["text"].lower())
-               and "built" in c["attrs"]["text"].lower() and c["attrs"]["source"].endswith("ROOT_GAMEPLAN_DECISIONS.md"))
-    with pytest.raises(schema.Refused, match="says why"):
-        resolve.supersede(store, new["id"], old["id"], why="", run="run:0018")
-    with pytest.raises(schema.Refused, match="later"):                       # an earlier claim is not set over a later one
-        resolve.supersede(store, old["id"], new["id"], why="the wrong way round", run="run:0018", dirs=dirs)
-    edge = resolve.supersede(store, new["id"], old["id"], why="the layout was built later the same day", run="run:0018", dirs=dirs)
-    out = context.build(store, None, budget_tokens=200000, dirs=dirs)
-    assert old["id"] in out["included"] and new["id"] in out["included"] and out["called_last"] == []
-    lines = out["text"].splitlines()
-    at = lambda c: next(i for i, l in enumerate(lines) if f"[c:{c['id'].split(':', 1)[1]} |" in l)
-    head = max(i for i in range(min(at(old), at(new))) if lines[i].startswith("## "))
-    assert lines[head] == "## these differ; both stand" and abs(at(old) - at(new)) <= 2
-    assert "says otherwise" not in out["text"] and "called last" not in out["text"]
-    _accounted(store, out)
-    # the grounding check of the earlier claim still says a later one stands over it; the claim itself stays
-    seen = grounding.check_claim(store, old["id"], dirs)
-    assert any(new["id"] in o and "says otherwise" in o for o in seen["what_was_observed"])
-    assert store.node(old["id"]) is not None
-    store.withdraw_edge(edge, reason="check only", written_by="code:test")
-    assert "## these differ; both stand" not in context.build(store, None, budget_tokens=60000, dirs=dirs)["text"]
 
 
 def test_the_same_words_said_in_two_files_are_two_lines_each_whole(graph):

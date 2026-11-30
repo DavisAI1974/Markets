@@ -20,7 +20,7 @@ What it does:
      facts: a reading and not a measurement; a check on record that found a figure not on its lines, or his name not on its
      lines; and the tastytrade platform marks (parked, or names that platform). None of these calls a claim last or leaves it out.
   3. The ORDER is the documents' own: a source document, then its lines in order, then the claim id. It is a reading order and
-     it ranks nothing. Claims that name the same thing and differ (a SUPERSEDES or a CONTRADICTS link between claims that are both
+     it ranks nothing. Claims that name the same thing and differ (a CONTRADICTS link between claims that are both
      in the text) are written together under one plain heading "these differ; both stand", each with its date and source; the
      text says nothing about which holds. A claim whose differing partner the task did not reach says so.
   4. Writes the whole text in numbered parts when it is larger than --part-bytes (a size one agent can read; a way of cutting into
@@ -147,13 +147,12 @@ def build(store: GraphStore, task: str | None, budget_tokens: int | None = None,
     in_text = set(reached)
     not_reached = sorted(set(claims) - in_text)
 
-    # claims that differ: a SUPERSEDES or a CONTRADICTS link; written together, both stand
+    # claims that differ: a CONTRADICTS link; written together, both stand
     link: dict[str, set[str]] = {}
-    for kind in ("SUPERSEDES", "CONTRADICTS"):
-        for e in store.edges(kind):
-            if e["src"] in claims and e["dst"] in claims:
-                link.setdefault(e["src"], set()).add(e["dst"])
-                link.setdefault(e["dst"], set()).add(e["src"])
+    for e in store.edges("CONTRADICTS"):
+        if e["src"] in claims and e["dst"] in claims:
+            link.setdefault(e["src"], set()).add(e["dst"])
+            link.setdefault(e["dst"], set()).add(e["src"])
     group_of: dict[str, int] = {}
     groups: list[list[str]] = []
     for cid in reached:
