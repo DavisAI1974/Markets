@@ -165,3 +165,26 @@ def test_take_all_lists_run_482s_lost_piece_as_refused_and_takes_the_rest_then_l
     again = read_driver.load_all(store, dirs, out, reads)         # a second load adds nothing
     assert {n["id"] for n in store.nodes("Claim")} == set(mine)
     assert store.check_all() == []
+
+
+def test_t2_a_piece_that_fails_with_any_error_is_listed_not_loaded_with_the_errors_words_and_the_load_goes_on(world, tmp_path, capsys):
+    out, _ = planned(world, tmp_path)
+    reassign(out, HAND)
+    reads = tmp_path / "reads"
+    read_driver.take_all(out, [str(world["tr"])], reads)
+    bad = next(reads.glob("run-0481-*L10944*.json"))
+    # change: the real taken file of run 481's piece L10944-L11027 cut off half way (a malformed reads file); the other seven are the real ones
+    bad.write_text(bad.read_text(encoding="utf-8")[:300], encoding="utf-8")
+    gd = tmp_path / "scratch-graph"
+    store = GraphStore(world["at"], graph_dir=gd)
+    ingest_agent_runs.agent_runs(store)
+    dirs = extract.repo_dirs(world["at"], None, None)
+    lines = read_driver.load_all(store, dirs, out, reads)
+    states = {x["piece"]: x for x in lines}
+    broken = next(x for x in lines if "L10944-10944" in x["piece"] or "L10944" in x["piece"])
+    assert broken["state"] == "not loaded" and "JSONDecodeError" in broken["reason"]
+    assert [x["state"] for x in lines].count("loaded") == 7 and [x["state"] for x in lines].count("not loaded") == 2      # the lost piece and this one
+    capsys.readouterr()
+    assert read_driver.main(["--data", str(world["at"]), "--graph-dir", str(tmp_path / "g3"), "load-all", "--dir", str(out), "--reads", str(reads)]) == 0
+    said = capsys.readouterr().out
+    assert "NOT LOADED" in said and "JSONDecodeError" in said and said.strip().splitlines()[-1].startswith("still not loaded: ") and "L10944" in said.strip().splitlines()[-1]

@@ -439,6 +439,7 @@ class Taken(list):
     None) and `.passed_over` (the newer claims-JSON messages that were not this answer: (position, [their piece ids]))."""
     stated: dict
     passed_over: list
+    cut_off: list          # the messages cut off at the output limit that were the answer for other pieces: (position, [piece ids they name])
 
 
 def _stated_counts(handbacks: list[str], wanted: list[str]) -> dict:
@@ -461,8 +462,9 @@ def take(transcript, pieces_file, out) -> Taken:
     """A reader's answer, taken from its transcript: the newest plain (assistant text) message that is the claims JSON for exactly
     the pieces of `pieces_file` (the <brief>.pieces.json `prompt` wrote), written to `out`. Returns (piece id, number of claims) for
     each piece. A newer claims JSON for other pieces (a reader answers several pieces, one message each) is passed over and named in
-    `.passed_over`, with its position. Refused, and nothing written, when: a message of the transcript was cut off at the output
-    limit and is newer than the answer (an older, smaller answer is never taken in its place); no message is claims JSON at all (a
+    `.passed_over`, with its position; a message cut off at the output limit that was the answer for OTHER pieces is named in
+    `.cut_off` and blocks nothing. Refused, and nothing written, when: the message cut off at the output limit is the answer for
+    a piece asked for (it names it) and is newer than the answer (an older, smaller answer is never taken in its place); no message is claims JSON at all (a
     reader that composed its answer in its thinking writes nothing); or no JSON names exactly the pieces (it names a piece the
     pieces file does not, or leaves one out). `.stated` holds the count each hand-back states for each piece; a count that
     differs from the JSON's is printed, not refused: the JSON is what is loaded."""
@@ -490,15 +492,19 @@ def take(transcript, pieces_file, out) -> Taken:
                 if d is not None:
                     found.append((pos, "json", d))
                 elif msg.get("stop_reason") == "max_tokens" and '"pieces"' in it["text"]:
-                    found.append((pos, "cut", None))
+                    found.append((pos, "cut", re.findall(r'"piece"\s*:\s*"([^"]+)"', it["text"])))   # the pieces its text names before the cut
     if not found:
         raise schema.Refused("no message of the transcript is claims JSON at all (a reader that composed its answer in its "
                              "thinking writes nothing): the pieces " + ", ".join(w.rsplit("#", 1)[-1] for w in wanted) + " have no answer")
-    passed, why = [], None
+    passed, why, cut_off = [], None, []
     for position, kind, d in reversed(found):                       # newest first
         if kind == "cut":
-            raise schema.Refused(f"the reader's answer (message {position} of its plain messages) was cut off at the output limit: read the "
-                                 "piece again as smaller pieces (an older answer is not taken in its place)")
+            named = [str(i).rsplit("#", 1)[-1] for i in d]          # d: the piece ids the cut-off text names
+            if any(i in wanted for i in d):
+                raise schema.Refused(f"the reader's answer (message {position} of its plain messages) was cut off at the output limit: read the "
+                                     "piece again as smaller pieces (an older answer is not taken in its place)")
+            cut_off.append((position, named))                       # a cut-off answer for another piece: named, and it blocks nothing
+            continue
         ids = [p.get("piece") if isinstance(p, dict) else None for p in d["pieces"]]
         extra = [str(i).rsplit("#", 1)[-1] for i in ids if i not in wanted]
         gone = [w.rsplit("#", 1)[-1] for w in wanted if w not in ids]
@@ -508,11 +514,14 @@ def take(transcript, pieces_file, out) -> Taken:
             res = Taken((p["piece"], len(p.get("claims") or [])) for p in d["pieces"])
             res.stated = _stated_counts(handbacks, [p["piece"] for p in d["pieces"]])
             res.passed_over = passed
+            res.cut_off = cut_off
             return res
         passed.append((position, [str(i).rsplit("#", 1)[-1] for i in ids]))
         if why is None:
             why = (f"the newest claims JSON names {', '.join(extra) or 'no piece'} (not in the pieces file) and leaves out "
                    f"{', '.join(gone) or 'no piece'} (missing from it)" + ("; it names a piece twice" if dup else ""))
+    if why is None:
+        why = "the only messages that name pieces were cut off at the output limit, for " + ", ".join(i for _, ids in cut_off for i in ids)
     raise schema.Refused("no message of the transcript is the claims JSON for exactly the pieces of the pieces file: " + why)
 
 
@@ -747,6 +756,9 @@ def main(argv=None) -> int:
                 print(f"{pid}  claims {n}  hand-back states " + ("no count" if m is None else f"{m}" + ("  differs: the JSON is what is loaded" if m != n else "")))
             for position, ids in got.passed_over:
                 print(f"passed over a newer claims JSON (plain message {position}) for {', '.join(ids)}")
+            for position, ids in got.cut_off:
+                print(f"a message was cut off at the output limit (plain message {position}), the answer for "
+                      + (", ".join(ids) or "a piece it did not get to name") + ": not this piece's answer, read it again as smaller pieces")
         except schema.Refused as e:
             print(f"REFUSED: {e}", file=sys.stderr)
             return 2

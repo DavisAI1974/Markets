@@ -104,8 +104,8 @@ document's order and says which pieces of the deal are still not loaded.
    it holds in the JSON, and beside them the count the reader's hand-back states, with the word "differs" where they differ (it does not
    refuse for that: the JSON is what is loaded; seven of nine hand-backs of one session stated a wrong count). It refuses, naming the
    reason, and writes nothing: when no message of the transcript is claims JSON at all (a reader that composed its JSON in its thinking
-   and wrote nothing, its hand-back still stating a count); when the newest answer was cut off at the output limit (read the piece again
-   as smaller pieces; an older answer is never taken in its place); when no JSON names exactly the pieces of the pieces file. A newer JSON
+   and wrote nothing, its hand-back still stating a count); when the answer FOR THIS PIECE was cut off at the output limit (read the piece again
+   as smaller pieces; an older answer for it is never taken in its place; a cut-off answer for another piece blocks nothing and is printed); when no JSON names exactly the pieces of the pieces file. A newer JSON
    for other pieces (a reader that answers several pieces, a message each) is passed over and printed, with its position.
 4. Add the run to `paper-trading-20261123/agent-runs.jsonl`, commit the JSON kept under `graph/reads/`.
 5. `python3 -m tools.kgraph.ingest_agent_runs`, then

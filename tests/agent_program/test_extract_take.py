@@ -178,13 +178,26 @@ def cut_transcript(src, dest, keep_last_json_whole):
     dest.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
 
-def test_r2_a_message_cut_off_at_the_output_limit_is_its_own_refusal_and_an_older_answer_is_not_taken_in_its_place(kept, tmp_path):
+def test_r2_a_message_cut_off_at_the_output_limit_is_its_own_refusal_for_the_piece_it_was_the_answer_for(kept, tmp_path):
     d, reads = kept
     t = tmp_path / "cut.jsonl"
     cut_transcript(d / "run-0480.jsonl.gz", t, False)
-    for piece in ("DECISIONS-L11254-11299", "DECISIONS-L10844-10943"):      # the cut answer's piece, and the older piece whose answer is whole
-        pieces_file, _ = reads[("0480", piece)]
-        with pytest.raises(schema.Refused) as e:
-            extract.take(t, pieces_file, tmp_path / "o.json")
-        assert "cut off at the output limit" in str(e.value) and "smaller pieces" in str(e.value) and "thinking" not in str(e.value)
+    pieces_file, _ = reads[("0480", "DECISIONS-L11254-11299")]          # the piece whose answer was cut
+    with pytest.raises(schema.Refused) as e:
+        extract.take(t, pieces_file, tmp_path / "o.json")
+    assert "cut off at the output limit" in str(e.value) and "smaller pieces" in str(e.value) and "thinking" not in str(e.value)
     assert not (tmp_path / "o.json").exists()
+
+
+def test_t1_a_whole_answer_for_one_piece_is_taken_whatever_became_of_the_readers_cut_off_answer_for_another_and_the_cut_one_is_named(kept, tmp_path, capsys):
+    d, reads = kept
+    t = tmp_path / "cut.jsonl"
+    cut_transcript(d / "run-0480.jsonl.gz", t, False)                   # run 480: whole answer L10844-L10943, then L11254-L11299 cut off
+    pieces_file, stored = reads[("0480", "DECISIONS-L10844-10943")]
+    got = extract.take(t, pieces_file, tmp_path / "o.json")
+    assert json.loads((tmp_path / "o.json").read_text(encoding="utf-8")) == stored
+    assert len(got.cut_off) == 1 and got.cut_off[0][1] == ["L11254-L11299"] and got.cut_off[0][0] > 0
+    capsys.readouterr()
+    assert extract.main(["take", "--transcript", str(t), "--pieces", str(pieces_file), "--out", str(tmp_path / "p.json")]) == 0
+    said = capsys.readouterr().out
+    assert "cut off at the output limit" in said and "L11254-L11299" in said

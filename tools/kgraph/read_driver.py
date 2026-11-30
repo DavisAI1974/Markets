@@ -155,12 +155,12 @@ def load_all(store: GraphStore, dirs: dict, d: Path, reads: Path) -> list[dict]:
         if not f.exists():
             lines.append({"piece": p["name"], "run": run, "state": "not loaded", "reason": "not taken (no file of its answer)"})
             continue
-        listed = [{k: v for k, v in json.loads(Path(p["pieces_file"]).read_text(encoding="utf-8"))[0].items()}]
         try:
+            listed = [{k: v for k, v in json.loads(Path(p["pieces_file"]).read_text(encoding="utf-8"))[0].items()}]
             rep = extract.load_result(store, dirs, json.loads(f.read_text(encoding="utf-8")), f"run:{run:04d}", listed)
             lines.append({"piece": p["name"], "run": run, "state": "loaded", "claims_written": rep["claims_written"], "thrown_out": rep["thrown_out"]})
-        except schema.Refused as e:
-            lines.append({"piece": p["name"], "run": run, "state": "not loaded", "reason": str(e)})
+        except Exception as e:           # a refusal or any other fault (a malformed reads file): this piece is not loaded, the next one is tried
+            lines.append({"piece": p["name"], "run": run, "state": "not loaded", "reason": f"{type(e).__name__}: {e}"[:300]})
     return lines
 
 
