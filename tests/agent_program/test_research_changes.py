@@ -102,3 +102,26 @@ def test_no_after_column_is_read_into_a_reading(got):
             used.add(part)
     assert used and not [u for u in used if u.startswith(rr.AFTER)]
     assert not [a for a in afters if a in used]
+
+
+def test_each_slides_counts_are_those_of_the_slid_results_counted_again_here(got):
+    """Breaks when a slide is counted against the real results (the slid results made but not the ones counted)."""
+    import numpy as np
+    res, _ = got
+    checked = 0
+    for g in res["groups"]:
+        members = sorted(g["went_on"] + g["ended"])
+        labels = np.array([1 if x in set(g["went_on"]) else 0 for x in members])
+        codes = np.zeros((len(g["laid"]), len(members)), dtype=np.int64)
+        for j, name in enumerate(g["laid"]):
+            seen = {}
+            for i, line in enumerate(members):
+                codes[j, i] = seen.setdefault(res["readings"][name][line - 1], len(seen))
+        says = np.array([len(set(codes[j])) > 1 for j in range(len(g["laid"]))])
+        for one in g["slides"]:
+            w = rc._wrong_side(codes, np.roll(labels, one["slide"]))
+            assert one["part"] == int(((w == 0) & says).sum()), (g["group"], one["slide"])
+            assert one["one_line_wrong"] == int(((w == 1) & says).sum())
+            assert one["two_lines_wrong"] == int(((w == 2) & says).sum())
+            checked += 1
+    assert checked > 0

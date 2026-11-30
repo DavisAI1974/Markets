@@ -77,3 +77,27 @@ def test_each_column_left_out_by_the_half_cap_is_named_with_its_reason(got):
         n = len(g["went_on"]) + len(g["ended"])
         assert all((x["readings_in_the_group"] < 2) or (x["readings_in_the_group"] > n // 2) for x in left)
         assert len(left) + g["columns_that_say_something"] == len(got["readings"])
+
+
+def test_each_slides_taking_is_that_of_the_slid_results_made_again_here(got):
+    """Breaks when the taking of a slide is made against the real results."""
+    import numpy as np
+    checked = 0
+    differs = 0
+    for g in got["groups"]:
+        members = sorted(g["went_on"] + g["ended"])
+        labels = np.array([1 if x in set(g["went_on"]) else 0 for x in members])
+        rows = []
+        for name, r in got["readings"].items():
+            seen = {}
+            code = [seen.setdefault(r[line - 1], len(seen)) for line in members]
+            if 2 <= len(seen) <= len(members) // 2:
+                rows.append(code)
+        codes = np.array(rows, dtype=np.int64)
+        real = rt._take(codes, labels)
+        for one in g["slides"]:
+            t, w = rt._take(codes, np.roll(labels, one["slide"]))
+            assert (one["columns_taken"], one["lines_left_on_the_wrong_side"]) == (len(t), w), (g["group"], one["slide"])
+            differs += (len(t), w) != (len(real[0]), real[1])
+            checked += 1
+    assert checked > 0 and differs > 0

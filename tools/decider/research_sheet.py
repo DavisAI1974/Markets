@@ -748,13 +748,26 @@ def takings_of(real):
     return {name: [cands[j][0].name for j in t["taken"]] for name, (_cell, cands, t) in real.items()}
 
 
-def together_columns(res, takings, depth, a, b):
+def takings_from_file(path):
+    """The columns another trade day's taking chose, by cell and in the order taken, and its depth, from its groups file."""
+    takings, depth = {}, 0
+    with gzip.open(path, "rt", newline="") as f:
+        for r in csv.DictReader(f):
+            if r["line_kind"] == "group":
+                names = [x[0] for x in json.loads(r["joint_json"])]
+                if len(names) > len(takings.get(r["cell"], [])):
+                    takings[r["cell"]] = names
+                depth = max(depth, int(r["depth"]))
+    return takings, depth
+
+
+def together_columns(res, takings, depth, a, b, prefix="", position=tape.ROW_POSITION):
     """P7 (a): for each cell the tick is in (by what the stored run columns and the quote hold AT the tick), its joint reading
     at each depth: the words of the columns taken, as they stand at that tick. No result, no count, nothing known only
     afterwards: the same bytes when every row after the tick is cut off, given the columns taken."""
     cols = {c.name: c for c in res["columns"]}
     m = b - a
-    out = {tape.ROW_POSITION: pa.array(res["gp"][a:b], pa.int64())}
+    out = {position: pa.array(res["gp"][a:b], pa.int64())}
     for q in QUOTES:
         dc = cols["%s.%s" % (RUN_TABLE, RUN_COLUMNS[q][0])]
         dirword = np.array(dc.words, object)[dc.codes[a:b].astype(np.int64)]
@@ -765,23 +778,32 @@ def together_columns(res, takings, depth, a, b):
             label = np.full(m, -1, np.int64)
             for ci, nm in enumerate(names):
                 label[(dirword == nm.rsplit(" | ", 1)[1]) if kind == "run" else slice(None)] = ci if nm in takings else -1
-            base = "%s_%s" % (q, kind)
+            base = "%s%s_%s" % (prefix, q, kind)
             out[base + "_cell"] = pa.DictionaryArray.from_arrays(pa.array(label, pa.int32(), mask=label < 0), pa.array(names, pa.string()))
             for d in range(depth):
                 joint = np.full(m, -1, np.int64)
-                words = []
+                found = []                          # (the tick a joint reading first stands at, its words, the cell, its place in the cell)
+                inverse = {}
                 for ci, nm in enumerate(names):
                     taken = takings.get(nm, [])
                     idx = np.nonzero(label == ci)[0]
                     if d >= len(taken) or len(idx) == 0:
                         continue
                     stack = np.stack([cols[x].codes[a:b][idx].astype(np.int64) for x in taken[:d + 1]], 1)
-                    uniq, inv = np.unique(stack, axis=0, return_inverse=True)
-                    joint[idx] = inv.reshape(-1) + len(words)
-                    words += [" ; ".join("%s = %s" % (x, cols[x].words[int(c)]) for x, c in zip(taken, row)) for row in uniq]
+                    uniq, first, inv = np.unique(stack, axis=0, return_index=True, return_inverse=True)
+                    inverse[ci] = (idx, inv.reshape(-1))
+                    for u, row in enumerate(uniq):
+                        found.append((int(idx[first[u]]), " ; ".join("%s = %s" % (x, cols[x].words[int(c)]) for x, c in zip(taken, row)),
+                                      ci, u))
+                found.sort()                        # numbered in the order each joint reading first appears: later rows change nothing
+                words = [f[1] for f in found]
+                number = {(f[2], f[3]): n for n, f in enumerate(found)}
+                for ci, (idx, inv) in inverse.items():
+                    joint[idx] = np.array([number[(ci, u)] for u in range(int(inv.max()) + 1)], np.int64)[inv]
                 out["%s_depth%d" % (base, d + 1)] = pa.DictionaryArray.from_arrays(pa.array(joint, pa.int32(), mask=joint < 0),
                                                                                     pa.array(words, pa.string()))
-    checks.need(not any(c.startswith("after.") for c in out), "a column of the together file begins `after.`")
+    checks.need(bool(prefix) == all(c.startswith("after.") for c in out) and (bool(prefix) or not any(c.startswith("after.") for c in out)),
+                "a column of the file beside the rows begins `after.`, or a column of an afterwards file does not")
     return pa.table(out)
 
 
@@ -816,6 +838,32 @@ def _write_laid(out, day, found, laid, note):
         note(p, _csv_gz(p, LAID_FIELDS, mine))
 
 
+def _write_found_on(out, day, res, lay, found, written, made):
+    """The file that may sit beside this trade day's rows: the words at each tick of the columns another trade day's taking chose.
+    Nothing of this trade day's results enters it."""
+    for path, f in zip(lay, found):
+        takings, depth = takings_from_file(path)
+        have = {c.name for c in res["columns"]}
+        usable, missing = {}, {}
+        for cell, names in takings.items():
+            ok = list(itertools.takewhile(lambda x: x in have, names))
+            usable[cell] = ok
+            if len(ok) < len(names):
+                missing[cell] = names[len(ok):]
+        for k, (pname, a, b) in enumerate(res["part_ranges"]):
+            if a == b:
+                continue
+            p = out / ("calc-research_together-found-on-%s-%s-part%03d.parquet" % (f, day, k))
+            made.append(p)
+            t = together_columns(res, usable, depth, a, b)
+            pq.write_table(t, p, compression="zstd")
+            entry = dict(path=p.name, rows=b - a, bytes=p.stat().st_size, sha256=_sha256(p), source=SOURCE, sheet_part=pname,
+                         to_be_placed="beside the rows, in the daily files", found_on_trade_day=f,
+                         why="the columns are those trade day %s's own taking chose; nothing of this trade day's results enters it" % f,
+                         columns_not_on_this_trade_day=missing)
+            written.append(entry)
+
+
 def _lay_only(res, families, lay, found, out, day, started, t_read, first_ticks):
     """P9 (b): the readings of this trade day made, the given groups files counted on it, this day's own taking not done."""
     laid = [r for x in lay for r in lay_groups(res, families, x)]
@@ -827,6 +875,7 @@ def _lay_only(res, families, lay, found, out, day, started, t_read, first_ticks)
         written.append(dict(path=path.name, rows=rows_n, bytes=path.stat().st_size, sha256=_sha256(path), source=SOURCE))
     try:
         _write_laid(out, day, found, laid, note)
+        _write_found_on(out, day, res, lay, found, written, made)
         receipt = dict(what="groups found on other trade days counted on this trade day; counts only; no rate, no score, nothing ranked",
                        trade_day=day, ticks=int(len(res["gp"])), first_ticks=first_ticks, found_on_trade_days=found,
                        larger_side_compared_on="ticks (the side with more ticks on each trade day)",
@@ -893,17 +942,21 @@ def run(day, rows_folder, after_folder, out, depth=6, slides=20, lay=None, first
         note(p, _csv_gz(p, ["cell", "column", "readings_in_the_cell", "not_taken_because"], cell_disp))
         _write_laid(out, day, found, laid, note)
         takings = takings_of(real)
+        own_why = "the columns were chosen with this trade day's own results: the words are known at the tick, the choice is not"
         for k, (name, a, b) in enumerate(res["part_ranges"]):
             if a == b:
                 continue
-            for stem, table, where in (("calc-research_together", together_columns(res, takings, depth, a, b),
-                                        "beside the rows, in the daily files"),
-                                       ("after-ticks-research", result_columns(res, families, k), "afterwards/")):
+            for stem, table, where, why in (
+                    ("after-ticks-research-own-choice", together_columns(res, takings, depth, a, b, "after.research.own_choice.",
+                                                                         "after.position_on_tape"), "afterwards/", own_why),
+                    ("after-ticks-research", result_columns(res, families, k), "afterwards/",
+                     "the results of each tick's cells: known only afterwards")):
                 p = out / ("%s-%s-part%03d.parquet" % (stem, day, k))
                 made.append(p)
                 pq.write_table(table, p, compression="zstd")
                 written.append(dict(path=p.name, rows=b - a, bytes=p.stat().st_size, sha256=_sha256(p), source=SOURCE,
-                                    sheet_part=name, to_be_placed=where))
+                                    sheet_part=name, to_be_placed=where, why=why))
+        _write_found_on(out, day, res, lay, found, written, made)
     except BaseException:
         for p in made:
             p.unlink(missing_ok=True)

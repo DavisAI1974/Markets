@@ -163,41 +163,69 @@ def test_the_groups_laid_on_their_own_trade_day_give_back_their_own_counts(made,
             assert str(r["this_" + k]) == str(r["first_" + k]), (r["cell"], r["joint_reading"], k)
 
 
-def test_the_two_added_files_are_lined_up_by_position_and_only_the_results_are_known_afterwards(made):
+def test_the_files_of_a_trade_days_own_taking_are_after_files_and_say_why(made):
     out = made["out"]
-    a = sorted(out.glob("calc-research_together-%s-part*.parquet" % DAY))
-    b = sorted(out.glob("after-ticks-research-%s-part*.parquet" % DAY))
-    assert [f.name for f in a] == ["calc-research_together-%s-part000.parquet" % DAY]
-    assert [f.name for f in b] == ["after-ticks-research-%s-part000.parquet" % DAY]
-    ta, tb = pq.read_table(a[0]), pq.read_table(b[0])
-    assert ta.num_rows == tb.num_rows == TICKS
-    assert ta.schema.names[0] == "position_on_tape" and ta.column(0).to_numpy().tolist() == made["res"]["gp"].tolist()
-    assert not [n for n in ta.schema.names if n.startswith("after.") or "result" in n]
-    assert tb.schema.names[0] == "after.position_on_tape" and tb.column(0).to_numpy().tolist() == made["res"]["gp"].tolist()
-    assert all(n.startswith("after.research.") for n in tb.schema.names[1:])
+    own = sorted(out.glob("after-ticks-research-own-choice-%s-part*.parquet" % DAY))
+    res = sorted(out.glob("after-ticks-research-%s-part*.parquet" % DAY))
+    assert [f.name for f in own] == ["after-ticks-research-own-choice-%s-part000.parquet" % DAY]
+    assert [f.name for f in res] == ["after-ticks-research-%s-part000.parquet" % DAY]
+    assert not list(out.glob("calc-research_together-%s-part*.parquet" % DAY))
+    for f in own + res:
+        t = pq.read_table(f)
+        assert t.num_rows == TICKS and t.schema.names[0] == "after.position_on_tape"
+        assert t.column(0).to_numpy().tolist() == made["res"]["gp"].tolist()
+        assert all(n.startswith("after.research.") for n in t.schema.names[1:])
+    to = pq.read_table(own[0])
     for q in rs.QUOTES:
-        assert "%s_run_depth%d" % (q, DEPTH) in ta.schema.names and "%s_whole_depth1" % q in ta.schema.names
-        assert "after.research.%s.run.result" % q in tb.schema.names and "after.research.%s.whole.result" % q in tb.schema.names
+        assert "after.research.own_choice.%s_run_depth%d" % (q, DEPTH) in to.schema.names
+        assert "after.research.%s.run.result" % q in pq.read_table(res[0]).schema.names
     receipt = json.loads((out / ("research-daily-RECEIPT-%s.json" % DAY)).read_text())
     byname = {f["path"]: f for f in receipt["files"]}
-    for f, where in ((a[0], "beside the rows"), (b[0], "afterwards/")):
-        assert byname[f.name]["rows"] == TICKS and byname[f.name]["bytes"] == f.stat().st_size and where in byname[f.name]["to_be_placed"]
+    for f in own + res:
+        assert byname[f.name]["rows"] == TICKS and byname[f.name]["bytes"] == f.stat().st_size and "afterwards/" in byname[f.name]["to_be_placed"]
+    assert "chosen with this trade day's own results" in byname[own[0].name]["why"]
     assert all(set(f) >= {"path", "rows", "bytes", "sha256", "source"} for f in receipt["files"])
     assert receipt["depth_bound"] == DEPTH and receipt["tables_lined_up"][0] == "rows"
-    assert "another trade day" in receipt["research_together_note"] and "known at the tick" in receipt["research_together_note"]
+    assert "another trade day" in receipt["research_together_note"]
 
 
-def test_the_together_file_is_the_same_bytes_when_every_row_after_the_tick_is_cut_off(made):
-    """THE GATE FOR FILE (a): with the columns taken fixed, its values on the first 2,000 ticks are the same bytes whether
-    the rows after them are there or not."""
-    takings = rs.takings_of(made["real"])
-    assert any(takings.values())
-    cut = rs.read_columns(ROWS, DAY, first_ticks=2000)
-    full = rs.together_columns(made["res"], takings, DEPTH, 0, 2000)
-    short = rs.together_columns(cut, takings, DEPTH, 0, 2000)
-    assert full.schema.names == short.schema.names and not [n for n in short.schema.names if n.startswith("after.")]
-    for n in full.schema.names:
-        assert full.column(n).to_pylist() == short.column(n).to_pylist(), n
+def _lay_only(found_file, out, ticks):
+    return rs.run(DAY, ROWS, AFTER, out, first_ticks=ticks, lay=[found_file], lay_only=True)
+
+
+def test_the_file_beside_the_rows_is_made_by_laying_another_trade_days_taking(found_on_the_third, tmp_path):
+    got = _lay_only(found_on_the_third, tmp_path / "o", TICKS)
+    f = tmp_path / "o" / ("calc-research_together-found-on-20231003-%s-part000.parquet" % DAY)
+    t = pq.read_table(f)
+    assert t.num_rows == TICKS and t.schema.names[0] == "position_on_tape"
+    assert t.column(0).to_numpy().tolist() == got["res"]["gp"].tolist()
+    assert not [n for n in t.schema.names if n.startswith("after.") or "result" in n]
+    receipt = json.loads(next((tmp_path / "o").glob("research-daily-laid-RECEIPT-*.json")).read_text())
+    entry = [x for x in receipt["files"] if x["path"] == f.name][0]
+    assert "beside the rows" in entry["to_be_placed"] and entry["found_on_trade_day"] == "20231003"
+    assert "nothing of this trade day's results enters it" in entry["why"]
+    assert not list((tmp_path / "o").glob("calc-research_together-%s-*" % DAY))
+
+
+def test_the_file_beside_the_rows_holds_the_same_stored_values_when_every_row_after_the_tick_is_cut_off(found_on_the_third, tmp_path):
+    """THE GATE. The file as a run wrote it on the first 3,000 ticks against the file a run writes when every row after
+    tick 2,000 is cut off: the same stored values (the indices and the word list's start), not only the same words. A tick
+    that takes the next row's codes, or a word list numbered over the whole part, breaks it."""
+    name = "calc-research_together-found-on-20231003-%s-part000.parquet" % DAY
+    _lay_only(found_on_the_third, tmp_path / "full", TICKS)
+    _lay_only(found_on_the_third, tmp_path / "cut", 2000)
+    full, cut = pq.read_table(tmp_path / "full" / name), pq.read_table(tmp_path / "cut" / name)
+    assert full.schema.names == cut.schema.names and cut.num_rows == 2000 and not [n for n in cut.schema.names if n.startswith("after.")]
+    seen = 0
+    for n in cut.schema.names:
+        a, b = full.column(n).combine_chunks(), cut.column(n).combine_chunks()
+        if hasattr(a, "indices"):
+            assert a.indices.to_pylist()[:2000] == b.indices.to_pylist(), n
+            assert a.dictionary.to_pylist()[:len(b.dictionary)] == b.dictionary.to_pylist(), n
+            seen += len(b.dictionary)
+        else:
+            assert a.to_pylist()[:2000] == b.to_pylist(), n
+    assert seen > 0
 
 
 def test_nothing_is_written_under_the_rows_folder_and_an_out_inside_it_is_refused(made, tmp_path):
@@ -291,4 +319,5 @@ def test_lay_only_gives_back_the_own_counts_and_two_groups_files_give_two_blocks
     assert names == ["research-daily-laid-from-%s-on-%s.csv.gz" % (d, DAY) for d in ("20231002", "20231003")]
     for n, b in kept.items():                           # nothing of the day's own run is replaced
         assert (made["out"] / n).read_bytes() == b
-    assert not any("together" in p.name and p.stat().st_mtime_ns > 0 and p.name not in kept for p in made["out"].iterdir())
+    new = [p.name for p in made["out"].iterdir() if p.name not in kept]       # only laid files, found-on files and their receipt
+    assert new and not [n for n in new if n.startswith(("research-daily-together", "research-daily-one-column", "after-ticks"))]
