@@ -9,10 +9,11 @@ import json
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
-from tools.kgraph import consolidate, extract, schema
+from tools.kgraph import consolidate, extract, resolve, schema
 from tools.kgraph.store import GraphStore
 
 from .realrecords import data_root
@@ -84,7 +85,12 @@ def test_the_parts_together_hold_exactly_the_pairs_of_the_whole_brief_each_pair_
         got += ps
         assert str(f) in printed
     assert sorted(got) == sorted(want) and len(set(got)) == len(got) == len(want) >= 100     # every pair, once
-    assert re.search(r"LEFT OUT BY THE NARROWED RULE", wtext) and "LEFT OUT BY THE NARROWED RULE" in files[-1].read_text(encoding="utf-8")
+    foot = wtext[wtext.index("## LEFT OUT BY THE NARROWED RULE"):]
+    assert all(foot in f.read_text(encoding="utf-8") for f in files)          # the same foot in every part
+    cut = json.loads((parts_dir / "brief.cut.json").read_text(encoding="utf-8"))   # the stored cut: each part's pairs, by id
+    assert cut["read"] == read and cut["max_bytes"] == N and len(cut["parts"]) == k
+    assert [(x["new"], x["old"]) for part in cut["parts"] for x in part] == [(x["new"], x["old"]) for part in cut["parts"] for x in part] and \
+        sorted(frozenset(ids) for part in cut["parts"] for ids in [(x["new"], x["old"]) for x in part]) == sorted(frozenset(ids) for _, ids in got)
 
 
 def status_line(root, g, capsys, read):
@@ -92,11 +98,11 @@ def status_line(root, g, capsys, read):
     return next(l for l in capsys.readouterr().out.splitlines() if l.startswith(read + " |"))
 
 
-def make_parts(root, g, capsys, tmp_path, read):
-    out = tmp_path / "brief.txt"
-    run_cmd(consolidate, root, g, "brief", "--read", read, "--out", str(out), "--max-bytes", str(N))
+def make_parts(root, g, capsys, tmp_path, read, n=N, name="brief.txt"):
+    out = tmp_path / name
+    run_cmd(consolidate, root, g, "brief", "--read", read, "--out", str(out), "--max-bytes", str(n))
     capsys.readouterr()
-    return len(list(tmp_path.glob("brief.part-*")))
+    return len(list(tmp_path.glob(out.stem + ".part-*"))), str(out.with_name(out.stem + ".cut.json"))
 
 
 def empty(tmp_path):
@@ -105,51 +111,53 @@ def empty(tmp_path):
     return str(f)
 
 
+def load_cut(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
 def test_the_read_is_through_the_step_only_when_every_part_has_its_answer_one_at_a_time(scratch, capsys, tmp_path):
     root, g = scratch
     read = READS[0]
-    k = make_parts(root, g, capsys, tmp_path, read)
+    k, cut = make_parts(root, g, capsys, tmp_path, read)
     assert k >= 3
     na = empty(tmp_path)
     assert "| not yet |" in status_line(root, g, capsys, read)
     for i in range(1, k):
-        assert run_cmd(consolidate, root, g, "apply", "--read", read, "--run", APPLIER, "--max-bytes", str(N), "--part", f"{i}:{na}") == 0
+        assert run_cmd(consolidate, root, g, "apply", "--read", read, "--run", APPLIER, "--cut", cut, "--part", f"{i}:{na}") == 0
         res = json.loads(capsys.readouterr().out)
         assert res["parts_answered"] == i and res["parts"] == k and res.get("task") is None
         line = status_line(root, g, capsys, read)
         assert "| not yet" in line and "through the step" not in line and f"{i} of {k} parts answered" in line
     with pytest.raises(schema.Refused, match="part 1 .* already has its answer"):
-        consolidate.apply_parts(GraphStore(root, graph_dir=g), read, {1: []}, APPLIER, N)
-    assert run_cmd(consolidate, root, g, "apply", "--read", read, "--run", APPLIER, "--max-bytes", str(N), "--part", f"{k}:{na}") == 0
+        consolidate.apply_parts(GraphStore(root, graph_dir=g), read, {1: []}, APPLIER, load_cut(cut))
+    assert run_cmd(consolidate, root, g, "apply", "--read", read, "--run", APPLIER, "--cut", cut, "--part", f"{k}:{na}") == 0
     res = json.loads(capsys.readouterr().out)
     assert res["parts_answered"] == k and res["applied"] == [] and res["refused"] == []
-    line = status_line(root, g, capsys, read)
-    assert "| through the step |" in line
+    assert "| through the step |" in status_line(root, g, capsys, read)
     store = GraphStore(root, graph_dir=g)
     task = store.node(res["task"])
     whole = consolidate.candidates(store, read)[1]
-    assert task["attrs"]["candidate_pairs"] == len(whole) >= 100 and task["attrs"]["claims"] == 137
+    assert task["attrs"]["candidate_pairs"] == len(whole) == sum(len(x) for x in load_cut(cut)["parts"]) >= 100 and task["attrs"]["claims"] == 137
     assert (task["attrs"]["pairs_applied"], task["attrs"]["pairs_refused"]) == (0, 0)
     with pytest.raises(schema.Refused, match="already been through the step"):
-        consolidate.apply_parts(store, read, {1: []}, APPLIER, N)
+        consolidate.apply_parts(store, read, {1: []}, APPLIER, load_cut(cut))
     assert store.check_all() == []
 
 
-def test_the_answers_of_all_the_parts_taken_together_give_the_same_task_as_one_at_a_time_and_as_the_whole_brief(scratch, capsys, tmp_path):
+def test_the_answers_of_all_the_parts_taken_together_give_the_same_task_as_the_whole_brief(scratch, capsys, tmp_path):
     root, g = scratch
     read = READS[0]
-    k = make_parts(root, g, capsys, tmp_path, read)
+    k, cut = make_parts(root, g, capsys, tmp_path, read)
     na = empty(tmp_path)
     g2 = tmp_path / "graph2"
     shutil.copytree(g, g2)
-    args = ["apply", "--read", read, "--run", APPLIER, "--max-bytes", str(N)]
+    args = ["apply", "--read", read, "--run", APPLIER, "--cut", cut]
     for i in range(1, k + 1):
         args += ["--part", f"{i}:{na}"]
     assert run_cmd(consolidate, root, g, *args) == 0
     res = json.loads(capsys.readouterr().out)
     assert res["parts_answered"] == k and "| through the step |" in status_line(root, g, capsys, read)
-    store = GraphStore(root, graph_dir=g)
-    parts_task = store.node(res["task"])["attrs"]
+    parts_task = GraphStore(root, graph_dir=g).node(res["task"])["attrs"]
     # the whole answer ({"pairs": []}) on the other scratch copy of the same graph, made before any part was answered
     capsys.readouterr()
     run_cmd(consolidate, root, g2, "apply", "--read", read, "--pairs", na, "--run", APPLIER)
@@ -158,27 +166,70 @@ def test_the_answers_of_all_the_parts_taken_together_give_the_same_task_as_one_a
         assert parts_task[key] == whole_task[key], key
 
 
-def test_a_part_missing_from_a_call_leaves_the_read_not_yet_and_a_part_number_outside_the_parts_is_refused(scratch, capsys, tmp_path):
+def test_a_part_missing_from_a_call_leaves_the_read_not_yet_and_a_part_outside_the_cut_or_of_another_cut_is_refused(scratch, capsys, tmp_path):
     root, g = scratch
     read = READS[0]
-    k = make_parts(root, g, capsys, tmp_path, read)
+    k, cut = make_parts(root, g, capsys, tmp_path, read)
     na = empty(tmp_path)
-    args = ["apply", "--read", read, "--run", APPLIER, "--max-bytes", str(N)]
-    assert run_cmd(consolidate, root, g, *args, *[x for i in range(2, k + 1) for x in ("--part", f"{i}:{na}")]) == 0      # all but part 1
+    assert run_cmd(consolidate, root, g, "apply", "--read", read, "--run", APPLIER, "--cut", cut,
+                   *[x for i in range(2, k + 1) for x in ("--part", f"{i}:{na}")]) == 0      # all but part 1
     json.loads(capsys.readouterr().out)
     assert "through the step" not in status_line(root, g, capsys, read)
+    store = GraphStore(root, graph_dir=g)
     with pytest.raises(schema.Refused, match=f"there are {k} parts"):
-        consolidate.apply_parts(GraphStore(root, graph_dir=g), read, {k + 1: []}, APPLIER, N)
-    with pytest.raises(schema.Refused, match="cut at"):             # the parts of this read were cut at N bytes; another N is another cut
-        consolidate.apply_parts(GraphStore(root, graph_dir=g), read, {1: []}, APPLIER, N + 1000)
+        consolidate.apply_parts(store, read, {k + 1: []}, APPLIER, load_cut(cut))
+    k2, cut2 = make_parts(root, g, capsys, tmp_path, read, N + 1000, "other.txt")      # another cut of the same read
+    with pytest.raises(schema.Refused, match="another cut"):
+        consolidate.apply_parts(store, read, {1: []}, APPLIER, load_cut(cut2))
 
 
-# ==== THE CASE THE REAL GRAPH DOES NOT HOLD (a real pair of the real brief with exactly the named thing changed) ====
+def test_r5_a_part_number_given_twice_is_refused(scratch, capsys, tmp_path):
+    root, g = scratch
+    k, cut = make_parts(root, g, capsys, tmp_path, READS[0])
+    na = empty(tmp_path)
+    with pytest.raises(SystemExit, match="a part number is given twice: 1"):
+        run_cmd(consolidate, root, g, "apply", "--read", READS[0], "--run", APPLIER, "--cut", cut, "--part", f"1:{na}", "--part", f"1:{na}")
+    assert part_count(root, g) == 0
+
+
+def part_count(root, g):
+    return len(consolidate.part_tasks(GraphStore(root, graph_dir=g), READS[0]))
+
+
+def test_r7_a_whole_brief_answer_is_refused_while_any_part_of_the_read_is_answered(scratch, capsys, tmp_path):
+    root, g = scratch
+    k, cut = make_parts(root, g, capsys, tmp_path, READS[0])
+    na = empty(tmp_path)
+    assert run_cmd(consolidate, root, g, "apply", "--read", READS[0], "--run", APPLIER, "--cut", cut, "--part", f"1:{na}") == 0
+    capsys.readouterr()
+    with pytest.raises(schema.Refused, match="parts of the brief of run:0482 have been answered"):
+        run_cmd(consolidate, root, g, "apply", "--read", READS[0], "--pairs", na, "--run", APPLIER)
+    assert GraphStore(root, graph_dir=g).node(consolidate.task_id(READS[0])) is None
+
+
+def test_r6_without_the_stored_cut_or_with_an_altered_one_apply_is_refused(scratch, capsys, tmp_path):
+    root, g = scratch
+    k, cut = make_parts(root, g, capsys, tmp_path, READS[0])
+    store = GraphStore(root, graph_dir=g)
+    with pytest.raises(schema.Refused, match="stored cut .* is missing"):
+        consolidate.apply_parts(store, READS[0], {1: []}, APPLIER, None)
+    with pytest.raises(SystemExit):                                                   # no --cut given
+        run_cmd(consolidate, root, g, "apply", "--read", READS[0], "--run", APPLIER, "--part", f"1:{empty(tmp_path)}")
+    with pytest.raises(schema.Refused, match="another read's, or altered"):
+        consolidate.apply_parts(store, READS[1], {1: []}, APPLIER, load_cut(cut))
+    altered = load_cut(cut)
+    altered["parts"][0].pop()                                                         # change: the real stored cut with one pair of part 1 taken out
+    with pytest.raises(schema.Refused, match="another read's, or altered"):
+        consolidate.apply_parts(store, READS[0], {1: []}, APPLIER, altered)
+    assert part_count(root, g) == 0
+
+
+# ==== THE CASES THE REAL GRAPH DOES NOT HOLD (a real pair of the real brief with exactly the named thing changed) ====
 
 def test_a_pair_answered_for_a_part_it_is_not_in_is_refused_printed_and_counted_never_applied(scratch, capsys, tmp_path):
     root, g = scratch
     read = READS[0]
-    k = make_parts(root, g, capsys, tmp_path, read)
+    k, cut = make_parts(root, g, capsys, tmp_path, read)
     first = pairs_of((tmp_path / f"brief.part-001-of-{k:03d}.txt").read_text(encoding="utf-8"))
     (_, (a, b)), = first[:1]
     # change: the first real pair of part 1 (as the brief prints it) is answered for part 2; the reason is this check's own words
@@ -186,7 +237,31 @@ def test_a_pair_answered_for_a_part_it_is_not_in_is_refused_printed_and_counted_
     f = tmp_path / "wrong.json"
     f.write_text(json.dumps({"pairs": [wrong]}), encoding="utf-8")
     before = len(GraphStore(root, graph_dir=g).edges("SUPERSEDES"))
-    assert run_cmd(consolidate, root, g, "apply", "--read", read, "--run", APPLIER, "--max-bytes", str(N), "--part", f"2:{f}") == 0
+    assert run_cmd(consolidate, root, g, "apply", "--read", read, "--run", APPLIER, "--cut", cut, "--part", f"2:{f}") == 0
     res = json.loads(capsys.readouterr().out)
     assert res["applied"] == [] and len(GraphStore(root, graph_dir=g).edges("SUPERSEDES")) == before
     assert len(res["refused"]) == 1 and "not a pair of part 2" in res["refused"][0]["refusal"]
+
+
+def test_r6_a_link_landing_between_two_parts_answers_does_not_move_the_cut(scratch, capsys, tmp_path):
+    root, g = scratch
+    read = READS[0]
+    k, cut = make_parts(root, g, capsys, tmp_path, read)
+    stored = Path(cut).read_bytes()
+    na = empty(tmp_path)
+    assert run_cmd(consolidate, root, g, "apply", "--read", read, "--run", APPLIER, "--cut", cut, "--part", f"1:{na}") == 0
+    capsys.readouterr()
+    store = GraphStore(root, graph_dir=g)
+    last = load_cut(cut)["parts"][-1]
+    pair = next(x for x in last if x["kind"] != "order")
+    # change: a real pair of the real last part has a link set over it between the answers (the reason is this check's own words)
+    resolve.supersede(store, pair["new"], pair["old"], "this check lands a link between two parts' answers", APPLIER, extract.repo_dirs(root, None, PLATFORM))
+    assert Path(cut).read_bytes() == stored                                          # the stored cut does not move
+    again = consolidate.brief_parts(GraphStore(root, graph_dir=g), read, N)[1]       # a cut made again now would differ from the stored one
+    assert [len(x) for x in again] != [len(x) for x in load_cut(cut)["parts"]] or sum(len(x) for x in again) < sum(len(x) for x in load_cut(cut)["parts"])
+    for i in range(2, k + 1):
+        assert run_cmd(consolidate, root, g, "apply", "--read", read, "--run", APPLIER, "--cut", cut, "--part", f"{i}:{na}") == 0
+        res = json.loads(capsys.readouterr().out)
+    task = GraphStore(root, graph_dir=g).node(res["task"])["attrs"]
+    assert task["candidate_pairs"] == sum(len(x) for x in load_cut(cut)["parts"])      # the pairs the readers were shown, none dropped
+    assert "| through the step |" in status_line(root, g, capsys, read)

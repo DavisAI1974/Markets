@@ -308,7 +308,7 @@ def brief_parts(store: GraphStore, read: str, max_bytes: int, run_hint: str = ""
             if mine:
                 body.append(f"\n## {title}\n")
                 body.extend(mine)
-        text = head + PART_LINE.format(i=i, k=k, read=read, m=len(g), n=len(pairs)) + "\n".join(body) + (foot if i == k else "")
+        text = head + PART_LINE.format(i=i, k=k, read=read, m=len(g), n=len(pairs)) + "\n".join(body) + foot
         texts.append(text)
     return texts, [[p for _, p, _ in g] for g in groups], stats
 
@@ -394,6 +394,9 @@ def apply(store: GraphStore, read: str, pairs: list, run: str, dirs: dict | None
     if store.node(tid):
         raise schema.Refused(f"{read} has already been through the step ({tid}); take a link back with "
                              "`resolve undo` rather than applying a second answer")
+    if part_tasks(store, read):
+        raise schema.Refused(f"parts of the brief of {read} have been answered: answer the rest with --cut and --part, "
+                             "not with a whole-brief --pairs")
     applied, refused, per_run = _apply_pairs(store, set(added), read, pairs, run, dirs)
     return _through_the_step(store, read, run, added, no_candidate, len(cands), applied, refused, per_run)
 
@@ -407,51 +410,58 @@ def part_tasks(store: GraphStore, read: str) -> dict:
             if n["id"].startswith(PART_TASK_PREFIX) and n["attrs"].get("read") == read}
 
 
-def apply_parts(store: GraphStore, read: str, answers: dict, run: str, max_bytes: int, dirs: dict | None = None) -> dict:
-    """The answers of one or several parts of the brief cut at `max_bytes` (`answers`: part number -> its pairs), each part's pairs
-    through resolve.supersede (a pair not in that part is refused and counted). Each part answered gets its own Task; when every
-    part of the read has one, the ONE Task that says the read has been through the step is written, with the parts' counts added."""
+def make_cut(read: str, max_bytes: int, added: list, groups: list[list[tuple]]) -> dict:
+    """The cut of a brief into parts, kept beside the parts when they are written: each part's pairs by id (later claim, earlier
+    claim, section) and the claims of the read the brief covered. `apply` answers against THIS, never against a cut made again."""
+    parts = [[{"new": p[0], "old": p[1], "kind": p[3]} for p in g] for g in groups]
+    return {"read": read, "max_bytes": max_bytes, "claims": sorted(added), "parts": parts, "cut_sha": sha([read, max_bytes, parts])}
+
+
+def apply_parts(store: GraphStore, read: str, answers: dict, run: str, cut: dict | None, dirs: dict | None = None) -> dict:
+    """The answers of one or several parts (`answers`: part number -> its pairs) of the brief whose stored cut is `cut`, each part's pairs
+    through resolve.supersede (a pair that is not in that part of the stored cut is refused and counted). Each part answered gets its
+    own Task; when every part of the stored cut has one, the ONE Task that says the read has been through the step is written, its
+    counts the cut's and the parts' added. Refused when there is no stored cut, or it is another read's, or it was altered, or the
+    parts answered so far were of another cut."""
+    if not isinstance(cut, dict) or not cut.get("parts"):
+        raise schema.Refused(f"the stored cut of the brief of {read} is missing: write the brief with --max-bytes (it writes the cut beside the parts) and give it as --cut")
+    if cut.get("read") != read or cut.get("cut_sha") != sha([cut["read"], cut["max_bytes"], cut["parts"]]):
+        raise schema.Refused(f"the stored cut is not the cut of the brief of {read} as it was written (another read's, or altered)")
     if store.node(task_id(read)):
         raise schema.Refused(f"{read} has already been through the step ({task_id(read)}); take a link back with "
                              "`resolve undo` rather than applying a second answer")
     _check_run(store, run)
     have = part_tasks(store, read)
-    ignore = {a["edge"] for t in have.values() for a in t["attrs"]["applied_pairs"]}
     for t in have.values():
-        if t["attrs"]["max_bytes"] != max_bytes:
-            raise schema.Refused(f"the parts of {read} answered so far were cut at {t['attrs']['max_bytes']} bytes, not {max_bytes}: "
-                                 "the parts of another cut are other pairs")
-    added, cands = candidates(store, read, ignore_edges=ignore)
-    if not added:
-        raise schema.Refused(f"no claim of the graph names {read} in extracted_by")
-    _, part_pairs, _ = brief_parts(store, read, max_bytes, ignore_edges=ignore)     # the same cut the brief was written with (the links of earlier parts not counted)
-    k = len(part_pairs)
+        if t["attrs"].get("cut_sha") != cut["cut_sha"]:
+            raise schema.Refused(f"the parts of {read} answered so far were of another cut than this stored cut: the parts of another cut are other pairs")
+    k, added = len(cut["parts"]), cut["claims"]
     for i in answers:
         if not (isinstance(i, int) and 1 <= i <= k):
-            raise schema.Refused(f"part {i} is not a part of the brief of {read} cut at {max_bytes} bytes: there are {k} parts")
+            raise schema.Refused(f"part {i} is not a part of the stored cut of the brief of {read}: there are {k} parts")
         if i in have:
             raise schema.Refused(f"part {i} of {read} already has its answer ({have[i]['id']}); take a link back with "
                                  "`resolve undo` rather than applying a second answer")
     for i, pairs in sorted(answers.items()):
-        allowed = {frozenset((p[0], p[1])) for p in part_pairs[i - 1]}
+        mine = cut["parts"][i - 1]
+        allowed = {frozenset((p["new"], p["old"])) for p in mine}
         applied, refused, per_run = _apply_pairs(store, set(added), read, pairs, run, dirs, allowed, i)
         tid = PART_TASK_PREFIX + sha([read, i])
         task = {"id": tid, "type": "Task", "attrs": {
-            "text": (f"Part {i} of {k} of the consolidation brief of {read} (cut at {max_bytes} bytes) has its answer: "
-                     f"{len(part_pairs[i - 1])} pairs in the part, {len(applied)} applied, {len(refused)} refused, applied by {run}."),
-            "state": "done", "read": read, "part": i, "parts": k, "max_bytes": max_bytes, "applied_by": run,
-            "pairs_in_part": len(part_pairs[i - 1]), "pairs_applied": len(applied), "pairs_refused": len(refused),
+            "text": (f"Part {i} of {k} of the consolidation brief of {read} (cut at {cut['max_bytes']} bytes) has its answer: "
+                     f"{len(mine)} pairs in the part, {len(applied)} applied, {len(refused)} refused, applied by {run}."),
+            "state": "done", "read": read, "part": i, "parts": k, "max_bytes": cut["max_bytes"], "cut_sha": cut["cut_sha"], "applied_by": run,
+            "pairs_in_part": len(mine), "pairs_applied": len(applied), "pairs_refused": len(refused),
             "applied_pairs": applied, "refused": refused, "runs": per_run}}
         store.write([task], [link("PRODUCED", run, tid)] if run.startswith("run:") else [],
                     written_by=run if run.startswith("run:") else code_stamp("tools.kgraph.consolidate"))
         have[i] = store.node(tid)
-    out = {"read": read, "parts": k, "parts_answered": len(have), "max_bytes": max_bytes}
+    out = {"read": read, "parts": k, "parts_answered": len(have), "max_bytes": cut["max_bytes"]}
     if len(have) < k:
         return {**out, "task": None, "applied": [a["edge"] for i in sorted(answers) for a in have[i]["attrs"]["applied_pairs"]],
                 "refused": [r for i in sorted(answers) for r in have[i]["attrs"]["refused"]]}
-    ignore = {a["edge"] for t in have.values() for a in t["attrs"]["applied_pairs"]}
-    _, cands = candidates(store, read, ignore_edges=ignore)
-    with_pair = {p[0] for p in cands} | {p[1] for p in cands if p[3] == "order"}
+    pairs_all = [x for part in cut["parts"] for x in part]
+    with_pair = {x["new"] for x in pairs_all} | {x["old"] for x in pairs_all if x["kind"] == "order"}
     no_candidate = sorted(c for c in added if c not in with_pair)
     applied = [a for i in sorted(have) for a in have[i]["attrs"]["applied_pairs"]]
     refused = [r for i in sorted(have) for r in have[i]["attrs"]["refused"]]
@@ -461,8 +471,8 @@ def apply_parts(store: GraphStore, read: str, answers: dict, run: str, max_bytes
             tot = per_run.setdefault(r, {"returned": 0, "applied": 0, "refused": 0, "already_standing": 0})
             for key in tot:
                 tot[key] += c[key]
-    res = _through_the_step(store, read, run, added, no_candidate, len(cands), applied, refused, per_run,
-                            {"parts": k, "max_bytes": max_bytes, "part_tasks": [have[i]["id"] for i in sorted(have)]})
+    res = _through_the_step(store, read, run, added, no_candidate, len(pairs_all), applied, refused, per_run,
+                            {"parts": k, "max_bytes": cut["max_bytes"], "cut_sha": cut["cut_sha"], "part_tasks": [have[i]["id"] for i in sorted(have)]})
     return {**out, **res}
 
 
@@ -505,7 +515,7 @@ def main(argv=None) -> int:
     p.add_argument("--read", required=True)
     p.add_argument("--pairs", help="the answer to the whole brief")
     p.add_argument("--run", required=True)
-    p.add_argument("--max-bytes", type=int, help="with --part: the --max-bytes the brief's parts were cut at")
+    p.add_argument("--cut", help="with --part: the stored cut (FILE.cut.json) that `brief --max-bytes` wrote beside the parts")
     p.add_argument("--part", action="append", default=[], metavar="N:FILE", help="the answer to part N (repeat for several parts at once)")
     sub.add_parser("status")
     a = ap.parse_args(argv)
@@ -515,6 +525,11 @@ def main(argv=None) -> int:
             raise SystemExit("--max-bytes cuts the brief of the rule in force; --wide is the whole old list")
         texts, groups, st = brief_parts(store, a.read, a.max_bytes)
         out = Path(a.out)
+        cutf = out.with_name(f"{out.stem}.cut.json")
+        if cutf.exists():
+            raise SystemExit(f"{cutf} exists: not overwriting the stored cut of another brief")
+        cutf.write_text(json.dumps(make_cut(a.read, a.max_bytes, candidates(store, a.read)[0], groups), indent=1) + "\n", encoding="utf-8")
+        print(f"{cutf}: the stored cut (apply is given it as --cut)")
         for i, (t, g) in enumerate(zip(texts, groups), 1):
             f = out.with_name(f"{out.stem}.part-{i:03d}-of-{len(texts):03d}{out.suffix}")
             f.write_text(t, encoding="utf-8")
@@ -532,15 +547,19 @@ def main(argv=None) -> int:
             lo = st["left_out"]
             print(f"{a.read}: present_rule_pairs={lo['wide']} kept={lo['kept']} left_out={lo['left_out']} only_the_word_rule={lo['only_the_word_rule']}")
     elif a.verb == "apply" and a.part:
-        if not a.max_bytes or a.pairs:
-            raise SystemExit("--part N:FILE needs the --max-bytes the parts were cut at, and is not given with --pairs")
+        if not a.cut or a.pairs:
+            raise SystemExit("--part N:FILE needs --cut (the stored cut `brief --max-bytes` wrote), and is not given with --pairs")
+        cut = json.loads(Path(a.cut).read_text(encoding="utf-8")) if Path(a.cut).exists() else None
+        nums = [x.partition(":")[0] for x in a.part]
+        if len(set(nums)) != len(nums):
+            raise SystemExit("a part number is given twice: " + ", ".join(sorted(n for n in set(nums) if nums.count(n) > 1)) + " (one answer a part)")
         answers = {}
         for x in a.part:
             n, _, f = x.partition(":")
             raw = Path(f).read_text(encoding="utf-8")
             answers[int(n)] = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])["pairs"]
         dirs = repo_dirs(store.data_root, a.markets, a.platform)
-        print(json.dumps(apply_parts(store, a.read, answers, a.run, a.max_bytes, dirs), indent=1, ensure_ascii=False))
+        print(json.dumps(apply_parts(store, a.read, answers, a.run, cut, dirs), indent=1, ensure_ascii=False))
     elif a.verb == "apply":
         if not a.pairs:
             raise SystemExit("apply needs --pairs FILE (the whole brief's answer) or --max-bytes N with --part N:FILE")

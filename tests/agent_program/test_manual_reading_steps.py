@@ -42,3 +42,8 @@ def test_every_flag_the_manual_gives_a_command_is_one_of_its_parser(capsys):
 def test_the_two_faults_and_what_catches_them_are_said_in_the_manual():
     assert "composed its JSON in its thinking" in FLAT and "no message of the transcript is claims JSON" in FLAT
     assert "wrong count" in FLAT and "extract take" in FLAT
+
+
+def test_the_manual_says_what_take_does_with_a_wrong_count_a_cut_off_answer_and_the_stored_cut():
+    assert 'the word "differs"' in FLAT and "does not refuse for that" in FLAT and "by refusing" not in FLAT.split("Two faults")[0]
+    assert "cut off at the output limit" in FLAT and "stored cut" in FLAT and "--cut" in FLAT and "refuses to overwrite" in FLAT
