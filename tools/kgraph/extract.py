@@ -190,14 +190,14 @@ def build_brief(store: GraphStore, dirs: dict[str, Path], docs: list[str],
 
 def build_briefs(store: GraphStore, dirs: dict[str, Path], docs: list[str], max_bytes: int) -> list[tuple[str, str, dict]]:
     """One brief for EACH piece of at most `max_bytes` bytes: (name, brief, the piece's listing entry), the name made from the
-    document and its lines (`<document stem>-L<first>-<last>`)."""
+    document and its lines (`<document stem>.<6 of the path's hash>-L<first>-<last>`)."""
     _, listing = build_brief(store, dirs, docs, max_bytes)
     out = []
     for l in listing:
         one = f"{l['repo']}:{l['path']}#L{l['first']}-L{l['last']}"
         brief, got = build_brief(store, dirs, [one], max_bytes)
         assert [(g["first"], g["last"]) for g in got] == [(l["first"], l["last"])], "a piece must be cut the same alone"
-        stem = Path(l["path"]).stem
+        stem = Path(l["path"]).stem + "." + sha([l["repo"], l["path"]])[:6]       # two documents with one stem are told apart by their path
         out.append((f"{stem}-L{l['first']}-{l['last']}", brief, got[0]))
     return out
 
@@ -434,40 +434,82 @@ def _claims_json_of(text: str) -> dict | None:
     return None
 
 
-def take(transcript, pieces_file, out) -> list[tuple[str, int]]:
+class Taken(list):
+    """What `take` returns: [(piece id, claims in the JSON)], with `.stated` (piece id -> the count the reader's hand-back states, or
+    None) and `.passed_over` (the newer claims-JSON messages that were not this answer: (position, [their piece ids]))."""
+    stated: dict
+    passed_over: list
+
+
+def _stated_counts(handbacks: list[str], wanted: list[str]) -> dict:
+    """The count of claims the reader's hand-backs state for each piece (the newest statement wins: a hand-back that corrects
+    an earlier count is later). A statement is the piece's line range, `L<first>-L<last>`, and the first `<n> claims` after it."""
+    out = {}
+    for w in wanted:
+        m = re.search(r"#?(L\d+-L\d+)$", w)
+        found = None
+        if m:
+            for text in handbacks:
+                for hit in re.finditer(re.escape(m.group(1)) + r"(?![\d])[^\n]{0,200}?\b(\d+) claims", text):
+                    if "Tool calls" not in hit.group(0):
+                        found = int(hit.group(1))
+        out[w] = found
+    return out
+
+
+def take(transcript, pieces_file, out) -> Taken:
     """A reader's answer, taken from its transcript: the newest plain (assistant text) message that is the claims JSON for exactly
     the pieces of `pieces_file` (the <brief>.pieces.json `prompt` wrote), written to `out`. Returns (piece id, number of claims) for
-    each piece. Refused, and nothing written, when no message of the transcript is claims JSON at all (a reader that composed its
-    answer in its thinking writes nothing), when the newest JSON names a piece the pieces file does not, or leaves one out."""
+    each piece. A newer claims JSON for other pieces (a reader answers several pieces, one message each) is passed over and named in
+    `.passed_over`, with its position. Refused, and nothing written, when: a message of the transcript was cut off at the output
+    limit and is newer than the answer (an older, smaller answer is never taken in its place); no message is claims JSON at all (a
+    reader that composed its answer in its thinking writes nothing); or no JSON names exactly the pieces (it names a piece the
+    pieces file does not, or leaves one out). `.stated` holds the count each hand-back states for each piece; a count that
+    differs from the JSON's is printed, not refused: the JSON is what is loaded."""
     import gzip
     wanted = [p["piece"] for p in json.loads(Path(pieces_file).read_text(encoding="utf-8"))]
     opener = gzip.open if str(transcript).endswith(".gz") else open
-    found = []
+    found, handbacks, pos = [], [], 0          # found: (position, "json", dict) or (position, "cut", None)
     with opener(transcript, "rt", encoding="utf-8") as fh:
         for ln in fh:
             try:
                 r = json.loads(ln)
             except ValueError:
                 continue
-            c = (r.get("message") or {}).get("content")
+            msg = r.get("message") or {}
+            c = msg.get("content")
             if r.get("type") != "assistant" or not isinstance(c, list):
                 continue
             for it in c:
-                d = _claims_json_of(it["text"]) if it.get("type") == "text" and isinstance(it.get("text"), str) else None
+                if it.get("type") == "tool_use" and it.get("name") == "SubagentHandback":
+                    handbacks.append(str((it.get("input") or {}).get("message", "")))
+                if it.get("type") != "text" or not isinstance(it.get("text"), str):
+                    continue
+                pos += 1
+                d = _claims_json_of(it["text"])
                 if d is not None:
-                    found.append(d)
+                    found.append((pos, "json", d))
+                elif msg.get("stop_reason") == "max_tokens" and '"pieces"' in it["text"]:
+                    found.append((pos, "cut", None))
     if not found:
         raise schema.Refused("no message of the transcript is claims JSON at all (a reader that composed its answer in its "
                              "thinking writes nothing): the pieces " + ", ".join(w.rsplit("#", 1)[-1] for w in wanted) + " have no answer")
-    why = None
-    for d in reversed(found):                                       # newest first
+    passed, why = [], None
+    for position, kind, d in reversed(found):                       # newest first
+        if kind == "cut":
+            raise schema.Refused(f"the reader's answer (message {position} of its plain messages) was cut off at the output limit: read the "
+                                 "piece again as smaller pieces (an older answer is not taken in its place)")
         ids = [p.get("piece") if isinstance(p, dict) else None for p in d["pieces"]]
         extra = [str(i).rsplit("#", 1)[-1] for i in ids if i not in wanted]
         gone = [w.rsplit("#", 1)[-1] for w in wanted if w not in ids]
         dup = len(set(ids)) != len(ids)
         if not extra and not gone and not dup:
             Path(out).write_text(json.dumps(d, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-            return [(p["piece"], len(p.get("claims") or [])) for p in d["pieces"]]
+            res = Taken((p["piece"], len(p.get("claims") or [])) for p in d["pieces"])
+            res.stated = _stated_counts(handbacks, [p["piece"] for p in d["pieces"]])
+            res.passed_over = passed
+            return res
+        passed.append((position, [str(i).rsplit("#", 1)[-1] for i in ids]))
         if why is None:
             why = (f"the newest claims JSON names {', '.join(extra) or 'no piece'} (not in the pieces file) and leaves out "
                    f"{', '.join(gone) or 'no piece'} (missing from it)" + ("; it names a piece twice" if dup else ""))
@@ -699,8 +741,12 @@ def main(argv=None) -> int:
     dirs = repo_dirs(store.data_root, a.markets, a.platform)
     if a.verb == "take":
         try:
-            for pid, n in take(a.transcript, a.pieces, a.out):
-                print(f"{pid}  claims {n}")
+            got = take(a.transcript, a.pieces, a.out)
+            for pid, n in got:
+                m = got.stated.get(pid)
+                print(f"{pid}  claims {n}  hand-back states " + ("no count" if m is None else f"{m}" + ("  differs: the JSON is what is loaded" if m != n else "")))
+            for position, ids in got.passed_over:
+                print(f"passed over a newer claims JSON (plain message {position}) for {', '.join(ids)}")
         except schema.Refused as e:
             print(f"REFUSED: {e}", file=sys.stderr)
             return 2
@@ -712,9 +758,15 @@ def main(argv=None) -> int:
         print(f"{sum(d['lines'] for d in docs)} lines, {sum(d['bytes'] for d in docs)} bytes in {len(docs)} documents")
     elif a.verb == "prompt" and a.max_bytes:
         d = Path(a.out)
+        made = build_briefs(store, dirs, a.doc, a.max_bytes)
+        names = [d / (name + ".txt") for name, _, _ in made]
+        have = [str(f) for f in names if f.exists() or Path(str(f) + ".pieces.json").exists()]
+        if have or len(set(names)) != len(names):
+            print("REFUSED: not overwriting " + (", ".join(have) or "two pieces with one name") + ": nothing was written", file=sys.stderr)
+            return 2
         d.mkdir(parents=True, exist_ok=True)
         done = []
-        for name, brief, l in build_briefs(store, dirs, a.doc, a.max_bytes):
+        for name, brief, l in made:
             f = d / (name + ".txt")
             f.write_text(brief, encoding="utf-8")
             Path(str(f) + ".pieces.json").write_text(json.dumps(
