@@ -96,3 +96,14 @@ def test_the_files_are_written_to_a_folder_and_one_inside_the_daily_files_is_ref
     assert made == {"research-pieces-of-the-32.csv": 96, "research-pieces-map-20231002.csv": 672, "research-pieces-trades-20231002.csv": 1794}
     with pytest.raises(checks.CheckFailed):
         rp.run(DAY, DAY / "afterwards" / "x")
+
+
+def test_the_three_headline_counts_are_fields_of_the_output_and_the_receipt_says_how_a_close_has_its_side(got):
+    _k, _m, lines, receipt = got
+    assert all(l[f] in ("yes", "no") for l in lines for f in ("entry_on_its_side_at_or_before_the_start", "hold_on_its_side_while_open",
+                                                              "exit_on_its_side_in_the_last_part_or_at_the_end_tick", "exit_on_its_side_in_any_part_or_at_the_end_tick",
+                                                              "all_three_on_its_side_headline"))
+    assert sum(l["entry_on_its_side_at_or_before_the_start"] == "yes" for l in lines) == 52 and sum(l["hold_on_its_side_while_open"] == "yes" for l in lines) == 156
+    assert sum(l["exit_on_its_side_in_the_last_part_or_at_the_end_tick"] == "yes" for l in lines) == 1128 and sum(l["all_three_on_its_side_headline"] == "yes" for l in lines) == 6
+    assert sum(l["exit_on_its_side_in_any_part_or_at_the_end_tick"] == "yes" for l in lines) > 1128
+    assert "the union of that rule's fires since its previous close" in receipt["how_a_closes_side_is_decided"] and "buy+sell" in receipt["how_a_closes_side_is_decided"]

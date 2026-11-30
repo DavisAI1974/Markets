@@ -9,13 +9,17 @@ Every entry is read at every tick and none switches another off. HOW THE DECIDER
 function `picking_as_run_9c738b13` does exactly what the run program did on run 9c738b13 (the give-back plan, 20 percent from the
 highest open profit, a rule's own close sending no order) and says so in words in every entry it returns.
 
+KINDS (ticket 50, run 489; Greg 2026-11-30: entry, hold and exit pieces): every entry says which kind or kinds of piece it is (`Option.kind`). The 13 here
+keep what they say (close, stay, no reading) and what `read_all` returns; the research pieces and the 32 rules' openings and closes are entries of the
+registers in `tools/decider/closing_pieces.py`, which say "up" or "down" (entry), "stay" (hold) or "close" or "stay" (exit), and `read_by_kind` reads them by kind.
+
 THE PLAN: tickets-44-20261124/PLAN_50_THE_CLOSING_OPTIONS_20261130.md (section 2 and section 6 hold). PROVISIONAL AND GROSS.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from tools.decider.programs import decider_v2
@@ -25,7 +29,11 @@ FACTS = "calc-move_steps-facts"
 PICKING_IN_FORCE = "the picking in force: as run 9c738b13, unchanged"
 CARRIED = ("asked of the second decider's program on the trade's own OPENING SIGNAL LINE carried to this tick (its time and, where "
            "it reads the quote, its quote are this tick's): not a line of the tape")
-SAYS = ("close", "stay", "no reading")
+SAYS = ("close", "stay", "no reading")          # what the 13 say, as read_all gives it; unchanged
+KINDS = ("entry", "hold", "exit")             # the kinds of a piece (ticket 50, run 489; Greg 2026-11-30: entry, hold and exit pieces)
+SAYS_BY_KIND = {"entry": ("up", "down", "no reading"),      # the side an entry piece speaks for, read at a tick with or without a trade open
+                "hold": ("stay", "no reading"),
+                "exit": ("close", "stay", "no reading")}
 
 
 @dataclass(frozen=True)
@@ -36,6 +44,11 @@ class Option:
     mechanism: str       # in the plan's words
     code: str            # the code it calls, file:line
     says: Callable       # AtTick -> (says, reason, reading)
+    kind: tuple = ()                 # a subset of KINDS ("entry", "hold", "exit"; two where the record says a piece serves two)
+    kind_note: str = ""              # where the kind is not one of the three: the rule file's own words for it
+    saying: str = ""                 # in words: what it says and when (entry: up or down; hold: stay; exit: close or stay)
+    columns_made_by: dict = field(default_factory=dict)    # column -> the code that makes it, file:line
+    says_as: dict = field(default_factory=dict)            # kind -> the saying function, for a piece of two kinds (`says` is the first kind's)
 
 
 REGISTER: dict = {}
@@ -48,6 +61,8 @@ def register(option: Option, into: dict | None = None) -> Option:
         raise ValueError(f"the option {option.name!r} has no name or is registered already")
     if not option.reads or not option.mechanism or not option.code:
         raise ValueError(f"the option {option.name}: it names what it reads, its mechanism and the code it calls")
+    if not set(option.kind) <= set(KINDS):
+        raise ValueError(f"the option {option.name}: its kind {option.kind} is not drawn from {KINDS}")
     late = [c for c in option.reads if c.startswith("after.") or ".after." in c]
     if late:
         raise ValueError(f"the option {option.name} reads {late[0]}: a column beginning `after.` is known only afterwards "
@@ -66,10 +81,20 @@ class AtTick:
     rule_spec: dict | None          # the rule's file (paper_platform/rules/<rule>.json)
     stretch_end_ns: int
     also_before_profit: Callable | None = None   # () -> (profit, peak, armed, closes) of the platform's _give_back_state(..., True)
+    # what the run program carries to the tick for the pieces that need it (ticket 50, run 489): None where it does not carry it
+    opened_tick: object = None          # feed_rows.Tick of the tick the trade opened at
+    opened_before_tick: object = None   # the tick before it
+    ticks_held: int | None = None       # the ticks of the walk since the opening tick
+    signals_now: list | None = None     # the journal's signal rows (kind signal) written at this tick
 
     @property
     def long(self):
         return self.question["side"] == "long"
+
+    @property
+    def side(self):
+        """"long", "short", or None where no trade is open."""
+        return self.question.get("side")
 
     def flow(self, tick, column):
         return None if tick is None else (tick.per_tick.get(RESEARCH) or [{}])[0].get(column)
@@ -286,6 +311,13 @@ def _stop(state):
     return "stay", "the stretch has not ended", reading
 
 
+KIND_OF = {"rule_close": ("exit",), "give_back": ("exit",), "give_back_also_before_profit": ("exit",),      # the inventory's kinds
+           "second_decider_ground_1_suspended_additions": ("entry",), "second_decider_ground_2_same_run": ("entry",),
+           "second_decider_ground_3_crossed_quote": ("entry",), "o3a_line20_against_the_trade": ("hold",),
+           "o3b_leader_weakening": ("hold", "exit"), "o3c_dipole_against_the_trade": ("entry", "hold"),
+           "o3d_first_level_against_the_trade": ("entry",), "o4_step_against": ("exit",), "o5_step_against_with_the_dipole": ("exit",),
+           "stop_end_of_the_stretch": ("exit",)}
+
 for _o in (
     Option("rule_close", "O1", ("rule_close.signalled", "rule_close.reason", "rule_close.received"),
            "each rule's own written ending (close_any, or directional_close; CX05 and CX06 have none; a CL rule's is written in the engine)",
@@ -326,7 +358,7 @@ for _o in (
            "what closes a trade no option closed at the end of the stretch (not trade data)",
            "paper_platform/engine.py:226-236 (stop 'trade day ended'), read here against the run's stretch end", _stop),
 ):
-    register(_o)
+    register(replace(_o, kind=KIND_OF[_o.name]))
 
 
 def read_all(state: AtTick, register_: dict | None = None) -> list:

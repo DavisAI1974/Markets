@@ -39,6 +39,17 @@ LENGTHS = (("ticks", "third_by_ticks"), ("tape_trades", "third_by_tape_trades"),
 DIPOLE = "calc-research_columns.dipole_60s | relative to the trade"
 EXHAUSTION = "calc-research_columns.exhaustion_20s | relative to the trade"
 PARTS = ("first", "middle", "last")
+WENT_ON = "the trade went on for more than its own last third after it (by construction the first part plus the middle part of the first exit piece's place)"
+TICKS_AFTER = "ticks of the trade's own that came after the first exit piece on its side, in thirds of that count (among the trades that have one)"
+HEAD = ("READ FIRST\n"
+        "A piece SPOKE ON THE TRADE'S SIDE: an entry piece at the tick before the start or at the start tick; a hold piece in any open part; an exit piece in ANY open part or at the end tick "
+        "(the headline counts of the pieces table, P5, use an exit piece in the last part or at the end tick: the two windows are told apart by the fields "
+        "`exit_on_its_side_in_the_last_part_or_at_the_end_tick` and `exit_on_its_side_in_any_part_or_at_the_end_tick` there).\n"
+        "How a close's side is decided: the union of that rule's fires since its previous close; a close with nothing fired before it has no side; a `buy+sell` word counts on both sides.\n"
+        "'" + WENT_ON + "' is, by construction, the first part plus the middle part of where the first exit piece spoke (so 1,375 + 202 and the like): it is not a second finding. "
+        "The count that is not by construction is the ticks after the first exit piece, in thirds of that count (what `" + TICKS_AFTER + "` holds).\n"
+        "A `yes` or `no` for the larger third being the same is written only where every trade day's cell holds at least as many trades as there are values (three thirds); "
+        "else `too few to say`. Counts only.\n")
 
 
 def _tokens(cells):
@@ -117,6 +128,7 @@ def joined(data, days=DAYS):
         for m, _f in LENGTHS:
             larger = [row[f"larger_third_by_{m}_{d}"] for d in days]
             row[f"larger_third_the_same_by_{m}"] = ("not on all three trade days" if any(row[f"trades_{d}"] == 0 for d in days) else
+                                                    "too few to say" if any(row[f"trades_{d}"] < len(THIRDS) for d in days) else
                                                     "yes" if len(set(larger)) == 1 and "tie" not in larger else "no")
         rows.append(row)
     return rows, trade_rows
@@ -149,6 +161,7 @@ def first_exit(data, days=DAYS):
     out = []
     for d in days:
         c = collections.Counter()
+        after = []
         for r in data[d]:
             v = r["ticks_before_its_end_of_the_first_exit_piece_on_its_side"]
             inner = int(r["open_ticks_between_start_and_end"])
@@ -161,9 +174,18 @@ def first_exit(data, days=DAYS):
             part = "end tick" if dist == 0 else "first" if p <= k else "last" if p > inner - k else "middle"
             c[("where the first exit piece on its side spoke", r["third_by_ticks"], part)] += 1
             if dist > k:
-                c[("the trade went on for more than its own last third after it", r["third_by_ticks"], "")] += 1
+                c[(WENT_ON, r["third_by_ticks"], "")] += 1
+            after.append((dist, r["third_by_ticks"]))
         for (what, third, part), n in sorted(c.items()):
             out.append(dict(trade_day=d, what=what, third_by_ticks=third, part_of_the_trade=part, trades=n))
+        order = sorted(range(len(after)), key=lambda i: after[i][0])                  # thirds by place by the count of ticks after (ties in the trades' order)
+        words = {}
+        kk = len(after) // 3
+        for place, i in enumerate(order, 1):
+            words[i] = "fewest ticks after" if place <= kk else "most ticks after" if place > len(after) - kk else "middle"
+        cc = collections.Counter((after[i][1], words[i]) for i in range(len(after)))
+        for (third, w), n in sorted(cc.items()):
+            out.append(dict(trade_day=d, what=TICKS_AFTER, third_by_ticks=third, part_of_the_trade=w, trades=n))
     return out
 
 
@@ -181,6 +203,7 @@ def run(pieces_root, rows_root, out, days=DAYS):
     out.mkdir(parents=True, exist_ok=True)
     data = load(pieces_root, rows_root, days)
     j, jt = joined(data, days)
+    (out / "research-pieces-joined-READ-FIRST.txt").write_text(HEAD)
     return {"research-pieces-joined.csv": _write(out / "research-pieces-joined.csv", j), "research-pieces-joined-trades.csv": _write(out / "research-pieces-joined-trades.csv", jt),
             "research-pieces-gaps.csv": _write(out / "research-pieces-gaps.csv", gaps(data, days)),
             "research-pieces-first-exit.csv": _write(out / "research-pieces-first-exit.csv", first_exit(data, days))}

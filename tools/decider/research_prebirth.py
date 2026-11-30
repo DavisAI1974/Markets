@@ -50,9 +50,14 @@ DAYS = ("20231002", "20231003", "20231017")
 MOMENTS = ("tick before the start", "start of the hump it began in", "start of the hump before that", "end of the trade before")
 LINES = (("dipole 60s", "lean-60s", "flow"), ("exhaustion 20s", "line-20s", "flow"), ("20s flow bought", "line-20s", "bought"), ("20s flow sold", "line-20s", "sold"),
          ("20s flow sum", "line-20s", "sum"))
-SPLITS = ("all trades", "the trade before was on the same side", "the trade before was on the other side", "there is no trade before")
 AGAINST = (("direction", "direction"), ("third by ticks", "third_by_ticks"), ("kind of ending", "kind_of_ending"))
 AMOUNT_WORDS = ("low", "middle", "high")
+AM_DAY = "amount placed among the day's trades"                 # placed among every trade of the trade day, later ones included
+AM_BEFORE = "amount placed among the trades before this one"    # placed among the trades of the direction that came before this one only
+AM_ITSELF = "amount itself"
+WHERE = ("inside the trade before", "the trade before's end tick", "in a stretch with none open")
+WHERE_SPLITS = tuple("the tick before the start is " + w for w in WHERE)
+SPLITS = ("all trades", "the trade before was on the same side", "the trade before was on the other side", "there is no trade before") + WHERE_SPLITS
 
 
 def _third(place, n):
@@ -85,6 +90,10 @@ class Reads:
     def at(self, moment):
         """The last read at or before the moment, or -1."""
         return int(np.searchsorted(self.m, moment, "right")) - 1
+
+    def at_before(self, moment, onset_ns, onset_pos):
+        """The last read at or before the moment AND strictly before the start tick (the same limit as the tick before the start)."""
+        return min(self.at(moment), self.before(onset_ns, onset_pos))
 
     def before(self, onset_ns, onset_pos):
         """The last read before the start tick: an earlier moment, or the same moment at an earlier tape position."""
@@ -147,7 +156,7 @@ def read(day_folder, rules_say=None, platform=rp.PLATFORM):
         a = arcs[t["trade"]]
         l = dict(trade_day=day, trade=t["trade"], side=t["side"], direction=a["direction"], kind_of_ending=a["kind_of_ending"],
                  length_ticks=a["length_ticks"], third_by_ticks=a["third_by_ticks"], length_tape_trades=a["length_tape_trades"], third_by_tape_trades=a["third_by_tape_trades"],
-                 length_seconds=a["length_seconds"], third_by_seconds=a["third"], onset_received_ns=full[t["trade"]]["onset_received_ns"],
+                 length_seconds=a["length_seconds"], third_by_seconds=a["third"], onset_position_on_tape=t["onset_position_on_tape"], onset_received_ns=full[t["trade"]]["onset_received_ns"],
                  hump_it_began_in="" if a["hump_frame_hump_at_start"] is None else a["hump_frame_hump_at_start"],
                  hump_before_that="" if a["hump_frame_hump_before"] is None else a["hump_frame_hump_before"])
         l["moment_hump_start_received_ns"] = began.get(a["hump_frame_hump_at_start"], "") if a["hump_frame_hump_at_start"] is not None else ""
@@ -158,20 +167,24 @@ def read(day_folder, rules_say=None, platform=rp.PLATFORM):
         # the tick of each moment, for momentum: the tick before the start; the last tick at or before the others
         ticks = [first[k] - 1 if first[k] > 0 else None]
         ticks += [None if m == "" else max(int(np.searchsorted(rec, m, "right")) - 1, 0) for m in moments[1:]]
+        ticks = [None if tk is None else min(tk, first[k] - 1) for tk in ticks] if first[k] > 0 else [None] * 4     # strictly before the start tick, as the first moment
         for fname, f, which in LINES:
             r = reads[f]
             for mi, mom in enumerate(MOMENTS):
-                i = r.before(l["onset_received_ns"], t["onset_position_on_tape"]) if mi == 0 else (-1 if moments[mi] == "" else r.at(moments[mi]))
+                i = r.before(l["onset_received_ns"], t["onset_position_on_tape"]) if mi == 0 else (-1 if moments[mi] == "" else r.at_before(moments[mi], l["onset_received_ns"], t["onset_position_on_tape"]))
                 cur = r.v[which][i] if i >= 0 else None
                 prv = r.v[which][i - 1] if i >= 1 else None
                 key = f"{fname} | {mom}"
+                l[key + " | read moment ns"] = int(r.m[i]) if i >= 0 else ""
+                l[key + " | read position"] = ("" if i < 0 or r.pos[i] < 0 else int(r.pos[i]))
                 l[key + " | value"] = cur
                 if which == "flow":
                     l[key + " | side"] = _relative(cur, t["side"])
                 l[key + " | change"] = _change(cur, prv, t["side"], which == "flow")
         for mi, mom in enumerate(MOMENTS):
             tk = ticks[mi]
-            if tk is None:
+            l[f"momentum | {mom} | tick position"] = "" if tk is None or tk < 0 else int(pos[tk])
+            if tk is None or tk < 0:
                 for name in ("bid run direction", "bid run distance", "bid run moves", "ask run direction", "ask run distance", "ask run moves", "leg direction", "leg steps"):
                     l[f"{name} | {mom} | value"] = None
                 continue
@@ -201,6 +214,8 @@ def read(day_folder, rules_say=None, platform=rp.PLATFORM):
                      gap_ticks=max(first[k] - last[k - 1], 0), gap_seconds=max(l["onset_received_ns"] - full[prev["trade"]]["end_received_ns"], 0) / 1e9,
                      gap_tape_trades=max(int(np.searchsorted(tapes, pos[first[k]], "left")) - int(np.searchsorted(tapes, pos[min(last[k - 1], first[k])], "right")), 0),
                      trade_before_side_is="the same side" if prev["side"] == t["side"] else "the other side")
+        u = first[k] - 1
+        l["tick_before_the_start_is"] = (WHERE[2] if k == 0 or u > last[k - 1] or u < first[k - 1] else WHERE[1] if u == last[k - 1] else WHERE[0])
         lines.append(l)
     _momentum_and_amounts(lines)
     _stretch_pieces(lines, table, names, first, last, rules_say, platform)
@@ -208,12 +223,24 @@ def read(day_folder, rules_say=None, platform=rp.PLATFORM):
 
 
 def _momentum_and_amounts(lines):
-    """The amounts in three groups by place by the size of the value, inside the direction, for every value that is a size."""
+    """The amounts of every value that is a size: placed among the day's trades (three groups by place by the size, inside the direction, later trades included),
+    the amount itself, and placed among the trades BEFORE this one only (the trades of the direction that came earlier; none under two of them)."""
     trades, dirs = [l["trade"] for l in lines], [l["direction"] for l in lines]
     for key in [k for k in lines[0] if k.endswith(" | value") and ("20s flow" in k or "distance" in k or "moves" in k or "steps" in k or k.startswith(("dipole", "exhaustion")))]:
-        words = _thirds([l[key] if isinstance(l[key], (int, float)) else None for l in lines], dirs, trades)
-        for l, w in zip(lines, words):
-            l[key.replace(" | value", " | amount")] = w
+        vals = [l[key] if isinstance(l[key], (int, float)) else None for l in lines]
+        words = _thirds(vals, dirs, trades)
+        earlier = {"up": [], "down": []}
+        for l, w, v in zip(lines, words, vals):
+            base = key.replace(" | value", " | ")
+            l[base + AM_DAY], l[base + AM_ITSELF] = w, (None if v is None else abs(v))
+            e = earlier[l["direction"]]
+            if v is None or len(e) < 2:
+                l[base + AM_BEFORE] = "none"
+            else:
+                place, n = bisect.bisect_left(e, abs(v)) + 1, len(e) + 1
+                l[base + AM_BEFORE] = AMOUNT_WORDS[_third(place, n)]
+            if v is not None:
+                bisect.insort(e, abs(v))
 
 
 def _stretch_pieces(lines, table, names, first, last, rules_say, platform):
@@ -250,7 +277,7 @@ def readings(l):
     for k, v in l.items():
         if " | " not in k:
             continue
-        if k.endswith((" | side", " | change", " | amount")):
+        if k.endswith((" | side", " | change", " | " + AM_DAY, " | " + AM_BEFORE)):
             out[k] = v
         elif k.endswith(" | value") and ("direction" in k) and v is not None:
             out[k] = v
@@ -268,7 +295,7 @@ def laying(lines_by_day):
     for day, lines in lines_by_day.items():
         word = [readings(l) for l in lines]
         splits = {"all trades": lambda l: True, SPLITS[1]: lambda l: l["trade_before_side_is"] == "the same side", SPLITS[2]: lambda l: l["trade_before_side_is"] == "the other side",
-                  SPLITS[3]: lambda l: l["trade_before"] == ""}
+                  SPLITS[3]: lambda l: l["trade_before"] == "", **{w_: (lambda l, w=w: l["tick_before_the_start_is"] == w[len("the tick before the start is "):]) for w_, w in zip(WHERE_SPLITS, WHERE_SPLITS)}}
         for sname, ok in splits.items():
             idx = [i for i, l in enumerate(lines) if ok(l)]
             for reading in sorted(word[0]):
@@ -297,7 +324,11 @@ def lean(rows, days):
             best = [v for v in vals if c.get(v, 0) == top and top > 0]
             row[f"larger_{d}"] = "" if not best else best[0] if len(best) == 1 else "tie"
             larger.append(row[f"larger_{d}"])
-        row["larger_the_same_on_all_three_days"] = ("not on all three trade days" if "" in larger else "no: a tie" if "tie" in larger else "yes" if len(set(larger)) == 1 else "no")
+        for d in days:
+            row[f"trades_{d}"] = sum(int(x) for x in row[f"counts_{d}"].split("|"))
+        few = any(row[f"trades_{d}"] < len(vals) for d in days)
+        row["larger_the_same_on_all_three_days"] = ("not on all three trade days" if "" in larger else "too few to say" if few else "no: a tie" if "tie" in larger
+                                                    else "yes" if len(set(larger)) == 1 else "no")
         out.append(row)
     return out
 

@@ -1,5 +1,6 @@
 """Checks of tools/decider/research_prebirth.py (run 470 P9, item 13 of FURTHER_RESEARCH_LIST.md) on the REAL stored files of trade day 2023-10-02 (and the counts of the
 laying on all three trade days where their files are stored). Plain second reads of the stored line tables, humps and rules-say table are made in the checks."""
+import collections
 import csv
 import os
 from pathlib import Path
@@ -102,3 +103,60 @@ def test_the_first_laying_counts_every_trade_once_in_each_reading_and_the_splits
     assert set(made) == {"research-prebirth-trades-20231002.csv", "research-prebirth-laid.csv", "research-prebirth-lean.csv"} and all(n > 0 for n in made.values())
     with pytest.raises(checks.CheckFailed):
         pb.run(ROWS, ROWS / "20231002" / "afterwards" / "x", days=("20231002",))
+
+
+# ---------------------------------------------------------------- run 470, reviewer 471's R1 to R4
+def test_every_pre_birth_reading_is_read_strictly_before_the_trades_start_position_for_every_trade(first):
+    """R1: all four moments, the line reads and the momentum ticks, for every trade of 2023-10-02."""
+    for l in first:
+        for mom in pb.MOMENTS:
+            for fname, _f, _w in pb.LINES:
+                m, p = l[f"{fname} | {mom} | read moment ns"], l[f"{fname} | {mom} | read position"]
+                if m == "":
+                    continue
+                assert m < l["onset_received_ns"] or (m == l["onset_received_ns"] and p != "" and p < l["onset_position_on_tape"]), (l["trade"], fname, mom)
+            tp = l[f"momentum | {mom} | tick position"]
+            assert tp == "" or tp < l["onset_position_on_tape"], (l["trade"], mom)
+    # the 1,329 trades that begin at the trade before's end moment read the end of the trade before from before their own start
+    zero = [l for l in first if l["gap_ticks"] == 0]
+    assert len(zero) == 1329 and all(l[f"momentum | {pb.MOMENTS[3]} | tick position"] != "" for l in zero[:50])
+
+
+def test_the_tick_before_the_start_says_where_it_lies_and_every_count_is_also_laid_inside_each_place(first):
+    kinds = collections.Counter(l["tick_before_the_start_is"] for l in first)
+    assert set(kinds) <= set(pb.WHERE)
+    assert kinds["inside the trade before"] >= 1300 and sum(kinds.values()) == len(first)
+    rows = pb.laying({"20231002": first})
+    for key in {(r["reading"], r["against"]) for r in rows}:
+        tot = {s_: sum(int(r["trades"]) for r in rows if (r["reading"], r["against"], r["split"]) == key + (s_,)) for s_ in pb.SPLITS}
+        assert tot["all trades"] == sum(tot[w] for w in pb.WHERE_SPLITS)
+
+
+def test_an_amount_says_it_is_placed_among_the_days_trades_and_is_also_placed_among_the_trades_before_this_one(first):
+    name = "20s flow sum | tick before the start"
+    assert all(f"{name} | amount placed among the day's trades" in l and f"{name} | amount placed among the trades before this one" in l and f"{name} | amount itself" in l for l in first)
+    assert not any(k.endswith(" | amount") for k in first[0])
+    for dr in ("up", "down"):
+        earlier = []
+        for l in (x for x in first if x["direction"] == dr):
+            v = l[f"{name} | value"]
+            w = l[f"{name} | amount placed among the trades before this one"]
+            if v is None:
+                assert w == "none"
+                continue
+            if len(earlier) < 2:
+                assert w == "none"
+            else:
+                place = sum(1 for e in earlier if e < abs(v)) + 1
+                k = (len(earlier) + 1) // 3
+                assert w == pb.AMOUNT_WORDS[0 if place <= k else 2 if place > len(earlier) + 1 - k else 1], (l["trade"], w)
+            assert l[f"{name} | amount itself"] == abs(v)
+            earlier.append(abs(v))
+
+
+def test_a_yes_in_the_lean_file_says_the_counts_and_says_too_few_to_say_where_a_cell_cannot_hold_one_trade_per_value(first):
+    rows = pb.lean([dict(trade_day=d, split="all trades", reading="r", reading_value="own", against="direction", against_value=v, trades=n)
+                    for d, v, n in (("20231002", "up", 5), ("20231002", "down", 1), ("20231003", "up", 2), ("20231003", "down", 1), ("20231017", "up", 1), ("20231017", "down", 0))],
+                   pb.DAYS)
+    # change: three real-shaped cells of two values each; the last day holds one trade, fewer than the two values
+    assert rows[0]["larger_the_same_on_all_three_days"] == "too few to say" and rows[0]["trades_20231017"] == 1

@@ -62,7 +62,7 @@ def scratch_markets_data(dest, commit, paths):
     if subprocess.run(["git", "-C", str(dest), "cat-file", "-e", commit + "^{commit}"], capture_output=True).returncode:
         pytest.skip(f"commit {commit} is not in the markets-data checkout {root}")
     subprocess.run(["git", "-C", str(dest), "update-ref", "--no-deref", "HEAD", commit], check=True)
-    r = subprocess.run(["git", "-C", str(dest), "checkout", "-q", commit, "--", *paths], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(dest), "checkout", "-q", commit, "--", "MANIFEST.json", *paths], capture_output=True, text=True)
     if r.returncode:
         pytest.skip(f"commit {commit} lacks the records this check reads: {r.stderr.strip()[:200]}")
     return dest

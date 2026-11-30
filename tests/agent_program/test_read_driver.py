@@ -1,0 +1,218 @@
+"""Ticket 28, point 6: the reading of a whole document as one kept driver (`tools/kgraph/read_driver.py`): plan-read, take-all, load-all.
+
+Real records only, read at named markets-data commits into scratch clones: the decisions file as it stood at dec328955c (the wording runs 478
+to 482 were cut from), the kept transcripts of those five reading scouts and the graph with their claims, at e987663f. Everything written goes
+to a scratch folder or a scratch copy of the graph. The one thing the real record does not hold (the deal the main session made by hand
+differs from the one `plan-read` makes) sits apart at the foot."""
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tools.kgraph import extract, ingest_agent_runs, read_driver
+from tools.kgraph.store import GraphStore
+
+from .realrecords import PAPER, WORK, data_root, scratch_markets_data
+
+CUT = "dec328955c"          # markets-data: the decisions file as runs 478 to 482 were given it (their pieces name this commit)
+AT = "e987663f"             # markets-data: their transcripts, their runs, and the graph with their claims
+DOC = f"{WORK}/root-redesign-20261116/ROOT_GAMEPLAN_DECISIONS.md"
+FIRST, LAST, N = 10627, 11345, 15500
+RUNS = (478, 479, 480, 481, 482)
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    root = data_root()
+    base = tmp_path_factory.mktemp("rd")
+    (base / "a").mkdir()
+    (base / "b").mkdir()
+    cut = scratch_markets_data(base / "a", CUT, (DOC,))
+    at = scratch_markets_data(base / "b", AT, (f"{PAPER}/agent-runs.jsonl", DOC))
+    tr = base / "transcripts"
+    tr.mkdir()
+    for r in RUNS:
+        raw = subprocess.run(["git", "-C", str(root), "show", f"{AT}:{PAPER}/transcripts/run-{r:04d}.jsonl.gz"], capture_output=True)
+        if raw.returncode:
+            pytest.skip(f"run {r}'s transcript is not at markets-data commit {AT}")
+        (tr / f"run-{r:04d}.jsonl.gz").write_bytes(raw.stdout)
+    real = subprocess.run(["git", "-C", str(root), "show", f"{AT}:graph/nodes/Claim.jsonl"], capture_output=True, text=True).stdout
+    return {"cut": cut, "at": at, "tr": tr, "claims": [json.loads(l) for l in real.splitlines() if l.strip()], "base": base}
+
+
+def planned(world, tmp_path, only_unread=False, graph=None, readers=5, rng=(FIRST, LAST)):
+    store = GraphStore(world["cut"], graph_dir=graph or tmp_path / "g")
+    dirs = extract.repo_dirs(world["cut"], None, None)
+    out = tmp_path / "deal"
+    res = read_driver.plan_read(store, dirs, f"markets-data:{DOC}#L{rng[0]}-L{rng[1]}", N, out, readers, 478, only_unread)
+    return out, res
+
+
+def test_the_deal_covers_every_line_of_the_range_once_in_order_to_the_readers(world, tmp_path, capsys):
+    out, res = planned(world, tmp_path)
+    cuts = [(p["first"], p["last"]) for p in res["pieces"]]
+    assert cuts[0][0] == FIRST and cuts[-1][1] == LAST and len(cuts) == 9                       # the nine pieces cut by hand at 15,500 bytes
+    assert all(b + 1 == a2 for (_, b), (a2, _) in zip(cuts, cuts[1:]))                           # no line lost, none twice
+    lists = {}
+    for f in sorted(out.glob("reader-run-*.json")):
+        r = json.loads(f.read_text(encoding="utf-8"))
+        assert f.name == f"reader-run-{r['run']:04d}.json"
+        assert [p["first"] for p in r["pieces"]] == sorted(p["first"] for p in r["pieces"])      # each reader's list is in the document's order
+        assert all(Path(p["brief"]).exists() and Path(p["pieces_file"]).exists() for p in r["pieces"])
+        lists[r["run"]] = [(p["first"], p["last"]) for p in r["pieces"]]
+    assert sorted(lists) == list(RUNS)
+    assert sorted(c for v in lists.values() for c in v) == cuts                                  # every piece dealt to exactly one reader
+    assert [len(v) for _, v in sorted(lists.items())] == [2, 2, 2, 2, 1]
+    assert read_driver.main(["--data", str(world["cut"]), "--graph-dir", str(tmp_path / "g2"), "plan-read", "--doc", f"markets-data:{DOC}#L{FIRST}-L{LAST}",
+                             "--max-bytes", str(N), "--out", str(tmp_path / "deal2"), "--readers", "5", "--first-run", "478"]) == 0
+    said = capsys.readouterr().out
+    assert "9 pieces" in said and f"L{FIRST}-L10740" in said and "run:0478:" in said
+    assert read_driver.main(["--data", str(world["cut"]), "--graph-dir", str(tmp_path / "g2"), "plan-read", "--doc", f"markets-data:{DOC}#L{FIRST}-L{LAST}",
+                             "--max-bytes", str(N), "--out", str(tmp_path / "deal2"), "--readers", "5", "--first-run", "478"]) == 2     # nothing is overwritten
+
+
+def real_graph_scratch(world, tmp_path):
+    """The real graph's nodes at AT, copied to a scratch folder (the claims of runs 478 to 482 are in it)."""
+    root = data_root()
+    d = tmp_path / "realgraph"
+    d.mkdir()
+    tar = subprocess.run(["git", "-C", str(root), "archive", AT, "graph"], capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", str(d)], input=tar.stdout, check=True)
+    return d / "graph"
+
+
+def test_only_unread_leaves_out_the_lines_the_graph_holds_claims_for_at_the_documents_current_commit_and_says_which(world, tmp_path, capsys):
+    g = real_graph_scratch(world, tmp_path)
+    _, res = planned(world, tmp_path, only_unread=True, graph=g)
+    assert res["pieces"] == [] and res["left_out"]                           # the real claims of runs 478 to 482 at dec328955c cite the whole range
+    assert all(x["reason"] and x["last"] - x["first"] < read_driver.GAP_LINES for x in res["left_out"])
+    # the same graph, the document as it stands at another commit (the checkout at AT): nothing is held at that commit, every line is dealt
+    store = GraphStore(world["at"], graph_dir=g)
+    dirs = extract.repo_dirs(world["at"], None, None)
+    other = read_driver.plan_read(store, dirs, f"markets-data:{DOC}#L{FIRST}-L{LAST}", N, tmp_path / "other", 5, 478, True)
+    src = extract.source_node("markets-data", dirs["markets-data"], DOC)
+    assert not src["attrs"]["commit"].startswith(CUT)                          # the document's current commit here is not the one the claims were read at
+    assert other["left_out"] == [] and len(other["pieces"]) == 9
+
+
+def test_t3_a_piece_a_reader_was_given_and_lost_is_offered_again_not_counted_read_because_it_sits_inside_the_readers_range(world, tmp_path, capsys):
+    out, _ = planned(world, tmp_path)
+    reassign(out, HAND)                              # run 479 holds L10741 and L11186, run 481 holds L10944 and L11111: both span L11028
+    reads = tmp_path / "reads"
+    read_driver.take_all(out, [str(world["tr"])], reads)
+    store = GraphStore(world["at"], graph_dir=tmp_path / "scratch-graph")
+    ingest_agent_runs.agent_runs(store)
+    dirs = extract.repo_dirs(world["at"], None, None)
+    read_driver.load_all(store, dirs, out, reads)         # the eight taken pieces; run 482's L11028-L11110 is lost
+    held = {n["attrs"]["line_start"] for n in store.nodes("Claim")}
+    assert not any(11030 <= i <= 11105 for i in held)      # nothing the graph holds stands on the lost piece
+    cut_store = GraphStore(world["cut"], graph_dir=tmp_path / "scratch-graph")
+    cut_dirs = extract.repo_dirs(world["cut"], None, None)
+    plan = read_driver.plan_read(cut_store, cut_dirs, f"markets-data:{DOC}#L{FIRST}-L{LAST}", N, tmp_path / "again", 3, 600, True)
+    lines = [(p["first"], p["last"]) for p in plan["pieces"]]
+    assert lines and min(a for a, _ in lines) <= 11030 and max(b for _, b in lines) >= 11105           # the lost piece is offered again
+    assert all(11000 <= a and b <= 11125 for a, b in lines)                                            # and nothing else is
+    assert all(x["reason"] and x["last"] - x["first"] < read_driver.GAP_LINES for x in plan["left_out"])
+    capsys.readouterr()
+    assert read_driver.main(["--data", str(world["cut"]), "--graph-dir", str(tmp_path / "scratch-graph"), "plan-read", "--doc", f"markets-data:{DOC}#L{FIRST}-L{LAST}",
+                             "--max-bytes", str(N), "--out", str(tmp_path / "again2"), "--readers", "3", "--first-run", "600", "--only-unread"]) == 0
+    said = capsys.readouterr().out
+    assert said.count("LEFT OUT L") == len(plan["left_out"]) and "uncited line" in said
+
+
+# ==== THE CASE THE REAL RECORD DOES NOT HOLD ====
+def reassign(out, runs_of_first):
+    """change: the deal as the main session made it by hand for runs 478 to 482 (L11111 to run 481, L11300 to run 482, L11028 to run 482 alone)
+    in place of the round-robin deal of plan-read; the pieces and their files are exactly the real ones"""
+    pieces = {}
+    for f in out.glob("reader-run-*.json"):
+        for p in json.loads(f.read_text(encoding="utf-8"))["pieces"]:
+            pieces[p["first"]] = p
+        f.unlink()
+    lists = {}
+    for first, p in pieces.items():
+        lists.setdefault(runs_of_first[first], []).append(p)
+    for run, ps in lists.items():
+        (out / f"reader-run-{run:04d}.json").write_text(json.dumps({"run": run, "pieces": sorted(ps, key=lambda p: p["first"])}), encoding="utf-8")
+
+
+HAND = {10627: 478, 10741: 479, 10844: 480, 10944: 481, 11028: 482, 11111: 481, 11186: 479, 11254: 480, 11300: 482}
+
+
+def test_take_all_lists_run_482s_lost_piece_as_refused_and_takes_the_rest_then_load_all_writes_the_real_claim_ids(world, tmp_path, capsys):
+    out, res = planned(world, tmp_path)
+    reassign(out, HAND)
+    reads = tmp_path / "reads"
+    taken = read_driver.take_all(out, [str(world["tr"])], reads)
+    refused = [x for x in taken if x["state"] != "taken"]
+    assert len(taken) == 9 and len(refused) == 1
+    assert refused[0]["run"] == 482 and "L11028-11110" in refused[0]["piece"] and "no message" in refused[0]["reason"]      # the lost piece
+    assert len(list(reads.glob("run-*.json"))) == 8
+    capsys.readouterr()
+    assert read_driver.main(["--data", str(world["cut"]), "--graph-dir", str(tmp_path / "gx"), "take-all", "--dir", str(out),
+                             "--transcripts", str(world["tr"]), "--out", str(tmp_path / "reads2")]) == 0           # the command line: lines, never stops
+    said = capsys.readouterr().out
+    assert said.count("TAKEN ") == 8 and said.count("REFUSED ") == 1 and "to be read again: ROOT_GAMEPLAN_DECISIONS" in said and "L11028-11110" in said
+    # load-all on a scratch graph, data root = the record at AT (the runs are recorded there)
+    gd = tmp_path / "scratch-graph"
+    store = GraphStore(world["at"], graph_dir=gd)
+    ingest_agent_runs.agent_runs(store)
+    dirs = extract.repo_dirs(world["at"], None, None)
+    lines = read_driver.load_all(store, dirs, out, reads)
+    assert [x["state"] for x in lines].count("loaded") == 8 and [x["state"] for x in lines].count("not loaded") == 1
+    assert "L11028-11110" in next(x for x in lines if x["state"] != "loaded")["piece"]
+    mine = {n["id"]: n["attrs"]["extracted_by"] for n in store.nodes("Claim")}
+    want = {}
+    for run, p in read_driver._dealt(out):
+        if p["first"] == 11028:
+            continue
+        for c in world["claims"]:
+            a = c["attrs"]
+            if (a.get("extracted_by") == f"run:{run:04d}" and str(a.get("source", "")).endswith("ROOT_GAMEPLAN_DECISIONS.md")
+                    and str(a.get("source_commit", "")).startswith(CUT) and p["first"] <= a["line_start"] and a["line_end"] <= p["last"]):
+                want[c["id"]] = a["extracted_by"]
+    extra, gone = set(mine) - set(want), set(want) - set(mine)
+    # An id is made from the document and the quoted words. The real graph also holds the claims of the piece L11028 (run 478 answered it), the
+    # piece run 482 lost; a quote that is on both that piece and another gets its plain id from whichever was loaded first. So the two sets may
+    # differ only in claims whose quote is also quoted in the lost piece, and only in which id such a claim carries.
+    norm = lambda q: " ".join(q.split())
+    lost = {norm(c["attrs"]["quote"]) for c in world["claims"] if c["attrs"].get("extracted_by") == "run:0478" and 11028 <= c["attrs"]["line_start"] <= 11110
+            and str(c["attrs"].get("source_commit", "")).startswith(CUT)}
+    byid = {c["id"]: c["attrs"] for c in world["claims"]}
+    assert len(extra) == len(gone) <= 3
+    assert all(norm(store.node(i)["attrs"]["quote"]) in lost for i in extra) and all(norm(byid[i]["quote"]) in lost for i in gone)
+    assert set(mine) - extra == set(want) - gone and len(mine) > 1000
+    assert all(mine[i] == want[i] for i in set(mine) & set(want))          # under the same runs
+    assert sum(x["claims_written"] for x in lines if x["state"] == "loaded") == len(mine)
+    assert len(mine) == 1201
+    capsys.readouterr()
+    again = read_driver.load_all(store, dirs, out, reads)         # a second load adds nothing
+    assert {n["id"] for n in store.nodes("Claim")} == set(mine)
+    assert store.check_all() == []
+
+
+def test_t2_a_piece_that_fails_with_any_error_is_listed_not_loaded_with_the_errors_words_and_the_load_goes_on(world, tmp_path, capsys):
+    out, _ = planned(world, tmp_path)
+    reassign(out, HAND)
+    reads = tmp_path / "reads"
+    read_driver.take_all(out, [str(world["tr"])], reads)
+    bad = next(reads.glob("run-0481-*L10944*.json"))
+    # change: the real taken file of run 481's piece L10944-L11027 cut off half way (a malformed reads file); the other seven are the real ones
+    bad.write_text(bad.read_text(encoding="utf-8")[:300], encoding="utf-8")
+    gd = tmp_path / "scratch-graph"
+    store = GraphStore(world["at"], graph_dir=gd)
+    ingest_agent_runs.agent_runs(store)
+    dirs = extract.repo_dirs(world["at"], None, None)
+    lines = read_driver.load_all(store, dirs, out, reads)
+    states = {x["piece"]: x for x in lines}
+    broken = next(x for x in lines if "L10944-10944" in x["piece"] or "L10944" in x["piece"])
+    assert broken["state"] == "not loaded" and "JSONDecodeError" in broken["reason"]
+    assert [x["state"] for x in lines].count("loaded") == 7 and [x["state"] for x in lines].count("not loaded") == 2      # the lost piece and this one
+    capsys.readouterr()
+    assert read_driver.main(["--data", str(world["at"]), "--graph-dir", str(tmp_path / "g3"), "load-all", "--dir", str(out), "--reads", str(reads)]) == 0
+    said = capsys.readouterr().out
+    assert "NOT LOADED" in said and "JSONDecodeError" in said and said.strip().splitlines()[-1].startswith("still not loaded: ") and "L10944" in said.strip().splitlines()[-1]

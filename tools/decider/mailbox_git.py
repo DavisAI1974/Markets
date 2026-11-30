@@ -124,7 +124,12 @@ def push_files(work, remote, branch, wanted_for, message, journal=None):
             elif there.read_bytes().startswith(mine):
                 pass                                   # the branch is ahead of this file: nothing is taken back
             else:
-                refused[JOURNAL] = "the branch holds a journal that is not the first bytes of this one: neither is rewritten"
+                # a journal that is not the first bytes of the kept one: nothing at all is pushed in this pass (not even the questions),
+                # and every later pass says the same until the file is the kept one again
+                at = next(i for i, (a, b) in enumerate(zip(mine, there.read_bytes())) if a != b)
+                refused[JOURNAL] = (f"the branch holds a journal that is not the first bytes of this one (first differing byte offset {at}): "
+                                    "nothing was pushed in this pass, and neither file is rewritten")
+                return [], refused
         if not new:
             return [], refused
         for rel, src in new.items():
@@ -161,6 +166,23 @@ def _place_all(mailbox, work, leaf, only=None, refused=None):
     return placed
 
 
+def closed_by_the_journal(journal):
+    """{sequence} of every question the run's own journal says it gave up on: a line of kind `answer`, action "none", by the mailbox,
+    for that question. A half-written last line is not read."""
+    out = set()
+    if journal is None or not Path(journal).is_file():
+        return out
+    for line in Path(journal).read_text(encoding="utf8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(row, dict) and row.get("kind") == "answer" and row.get("action") == "none" and row.get("by") == "mailbox"
+                and isinstance(row.get("asked_at_sequence"), int)):
+            out.add(row["asked_at_sequence"])
+    return out
+
+
 def runner_pass(mailbox, work, remote, branch, journal=None):
     check_branch(branch)
     questions = folder_files(mailbox, QUESTION)
@@ -171,7 +193,9 @@ def runner_pass(mailbox, work, remote, branch, journal=None):
     placed = _place_all(mailbox, work, ANSWER, only=set(questions), refused=refused)
     unanswered = sorted(n for n in folder_files(mailbox, QUESTION) if n not in folder_files(mailbox, ANSWER))
     # a question the run gave up waiting for has `closed.json` (MailboxDecider): an answer placed into it is kept and listed apart
-    late = [n for n in placed if (Path(mailbox) / f"q-{n}" / CLOSED).is_file()]
+    # it is also closed when the run's journal says it gave up (closed.json could not be written), or when closed.json is there as anything
+    given_up = closed_by_the_journal(journal)
+    late = [n for n in placed if (Path(mailbox) / f"q-{n}" / CLOSED).exists() or n in given_up]
     return dict(side="runner", branch=branch, questions_pushed=sorted(int(r.split("/")[0][2:]) for r in pushed if r.startswith("q-")),
                 answers_placed=[n for n in placed if n not in late], placed_after_the_question_was_closed=late,
                 waiting_for_an_answer=unanswered, refused=refused,

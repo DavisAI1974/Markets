@@ -47,3 +47,14 @@ def test_the_two_faults_and_what_catches_them_are_said_in_the_manual():
 def test_the_manual_says_what_take_does_with_a_wrong_count_a_cut_off_answer_and_the_stored_cut():
     assert 'the word "differs"' in FLAT and "does not refuse for that" in FLAT and "by refusing" not in FLAT.split("Two faults")[0]
     assert "cut off at the output limit" in FLAT and "stored cut" in FLAT and "--cut" in FLAT and "refuses to overwrite" in FLAT
+
+
+def test_the_manual_names_the_three_driver_commands_and_their_flags(capsys):
+    text = TEXT.split("## A whole document in three commands", 1)[1].split("\n## ", 1)[0]
+    flat = re.sub(r"\s+", " ", text)
+    for verb in ("plan-read", "take-all", "load-all"):
+        assert f"read_driver {verb}" in flat
+    for verb, flags in (("plan-read", ("--doc", "--max-bytes", "--out", "--readers", "--first-run", "--only-unread")),
+                        ("take-all", ("--dir", "--transcripts", "--out")), ("load-all", ("--dir", "--reads"))):
+        helped = help_of("read_driver", verb, capsys)
+        assert all(f in flat and f in helped for f in flags), verb

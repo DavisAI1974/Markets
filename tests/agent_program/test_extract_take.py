@@ -178,13 +178,131 @@ def cut_transcript(src, dest, keep_last_json_whole):
     dest.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
 
-def test_r2_a_message_cut_off_at_the_output_limit_is_its_own_refusal_and_an_older_answer_is_not_taken_in_its_place(kept, tmp_path):
+def test_r2_a_message_cut_off_at_the_output_limit_is_its_own_refusal_for_the_piece_it_was_the_answer_for(kept, tmp_path):
     d, reads = kept
     t = tmp_path / "cut.jsonl"
     cut_transcript(d / "run-0480.jsonl.gz", t, False)
-    for piece in ("DECISIONS-L11254-11299", "DECISIONS-L10844-10943"):      # the cut answer's piece, and the older piece whose answer is whole
-        pieces_file, _ = reads[("0480", piece)]
-        with pytest.raises(schema.Refused) as e:
-            extract.take(t, pieces_file, tmp_path / "o.json")
-        assert "cut off at the output limit" in str(e.value) and "smaller pieces" in str(e.value) and "thinking" not in str(e.value)
+    pieces_file, _ = reads[("0480", "DECISIONS-L11254-11299")]          # the piece whose answer was cut
+    with pytest.raises(schema.Refused) as e:
+        extract.take(t, pieces_file, tmp_path / "o.json")
+    assert "cut off at the output limit" in str(e.value) and "smaller pieces" in str(e.value) and "thinking" not in str(e.value)
     assert not (tmp_path / "o.json").exists()
+
+
+def test_t1_a_whole_answer_for_one_piece_is_taken_whatever_became_of_the_readers_cut_off_answer_for_another_and_the_cut_one_is_named(kept, tmp_path, capsys):
+    d, reads = kept
+    t = tmp_path / "cut.jsonl"
+    cut_transcript(d / "run-0480.jsonl.gz", t, False)                   # run 480: whole answer L10844-L10943, then L11254-L11299 cut off
+    pieces_file, stored = reads[("0480", "DECISIONS-L10844-10943")]
+    got = extract.take(t, pieces_file, tmp_path / "o.json")
+    assert json.loads((tmp_path / "o.json").read_text(encoding="utf-8")) == stored
+    assert len(got.cut_off) == 1 and got.cut_off[0][1] == ["L11254-L11299"] and got.cut_off[0][0] > 0
+    capsys.readouterr()
+    assert extract.main(["take", "--transcript", str(t), "--pieces", str(pieces_file), "--out", str(tmp_path / "p.json")]) == 0
+    said = capsys.readouterr().out
+    assert "cut off at the output limit" in said and "L11254-L11299" in said
+
+
+# ---- T6: the count stated against EACH line range of a hand-back (the real figures of run 479's hand-back, written the other way round) ----
+def handback_of(path):
+    out = []
+    for ln in gzip.open(path, "rt", encoding="utf-8"):
+        r = json.loads(ln)
+        c = (r.get("message") or {}).get("content")
+        if r.get("type") == "assistant" and isinstance(c, list):
+            out += [str((x.get("input") or {}).get("message", "")) for x in c if x.get("type") == "tool_use" and x.get("name") == "SubagentHandback"]
+    return out
+
+
+def test_t6_a_hand_back_that_states_two_ranges_and_two_counts_gives_each_piece_its_own_count_and_where_it_cannot_tell_nothing_is_stated(kept):
+    d, reads = kept
+    real = handback_of(d / "run-0479.jsonl.gz")
+    assert real and "L10741-L10843" in real[-1] and "L11186-L11253" in real[-1]               # the real hand-back names both pieces
+    wanted = [p["piece"] for k in (("0479", "DECISIONS-L10741-10843"), ("0479", "DECISIONS-L11186-11253")) for p in json.loads(reads[k][0].read_text())]
+    assert extract._stated_counts(real, wanted) == {wanted[0]: 157, wanted[1]: 146}              # as it stands: the figures of STATED
+    # change: the same two figures written as one statement over both ranges ("... and ...: 157 and 146 claims"), and with one count only
+    together = ["Pieces L10741-L10843 and L11186-L11253: 157 and 146 claims. Tool calls: 12."]
+    assert extract._stated_counts(together, wanted) == {wanted[0]: 157, wanted[1]: 146}
+    assert extract._stated_counts(["L10741-L10843 and L11186-L11253: 157 claims"], wanted) == {wanted[0]: None, wanted[1]: None}
+    assert extract._stated_counts(["L10741-L10843: no figure here; L11186-L11253: 146 claims"], wanted) == {wanted[0]: None, wanted[1]: 146}
+
+
+def test_t7_run_482_answered_its_piece_twice_a_cut_off_newer_answer_never_lets_the_older_one_be_taken_in_its_place(kept, tmp_path):
+    d, reads = kept
+    pieces_file, stored = reads[("0482", "DECISIONS-L11300-11345")]
+    rows = [json.loads(ln) for ln in gzip.open(d / "run-0482.jsonl.gz", "rt", encoding="utf-8")]
+    texts = [i for i, r in enumerate(rows) if r.get("type") == "assistant" and any(x.get("type") == "text" and '"pieces"' in x["text"] for x in r["message"]["content"])]
+    assert len(texts) == 2                                            # the real transcript holds an older and a newer answer for the same piece
+    got = extract.take(d / "run-0482.jsonl.gz", pieces_file, tmp_path / "whole.json")
+    assert json.loads((tmp_path / "whole.json").read_text(encoding="utf-8")) == stored and len(got.passed_over) == 0
+    t = tmp_path / "cut.jsonl"
+    cut_transcript(d / "run-0482.jsonl.gz", t, False)                  # change: the NEWER of the two answers cut in half and stopped at the output limit
+    assert json.loads(t.read_text().splitlines()[texts[1]])["message"]["stop_reason"] == "max_tokens"
+    with pytest.raises(schema.Refused) as e:
+        extract.take(t, pieces_file, tmp_path / "o.json")
+    assert "cut off at the output limit" in str(e.value) and not (tmp_path / "o.json").exists()      # the older, whole answer is not taken in its place
+
+
+# ---- T9: scout 503 answered its two pieces in ONE JSON message (run 503's real transcript, markets-data c4162ae1) ----
+C503 = "c4162ae1"
+
+
+def test_t9_one_whole_message_holding_entries_for_two_pieces_gives_each_piece_its_own_entry_and_names_the_other(tmp_path, capsys):
+    root = data_root()
+    r = subprocess.run(["git", "-C", str(root), "show", f"{C503}:{PAPER}/transcripts/run-0503.jsonl.gz"], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"run 503's transcript is not at markets-data commit {C503}")
+    t = tmp_path / "run-0503.jsonl.gz"
+    t.write_bytes(r.stdout)
+    whole = None
+    for ln in gzip.open(t, "rt", encoding="utf-8"):
+        row = json.loads(ln)
+        c = (row.get("message") or {}).get("content")
+        if row.get("type") == "assistant" and isinstance(c, list):
+            for x in c:
+                d = extract._claims_json_of(x["text"]) if x.get("type") == "text" else None
+                if d and len(d["pieces"]) == 2:
+                    whole = d
+    assert whole is not None                                            # the real message: two pieces in ONE JSON
+    ids = [p["piece"] for p in whole["pieces"]]
+    for i, p in enumerate(whole["pieces"]):
+        # change: the pieces file holds only the piece id (all `take` reads of it); the real pieces files were written by `prompt` outside git
+        pf = tmp_path / f"p{i}.pieces.json"
+        pf.write_text(json.dumps([{"piece": p["piece"]}]), encoding="utf-8")
+        out = tmp_path / f"o{i}.json"
+        got = extract.take(t, pf, out)
+        taken = json.loads(out.read_text(encoding="utf-8"))
+        assert [q["piece"] for q in taken["pieces"]] == [p["piece"]] and taken["pieces"][0]["claims"] == p["claims"]     # its own claims, none of the other's
+        assert list(got) == [(p["piece"], len(p["claims"]))] and len(p["claims"]) > 0
+        assert got.also_held == [ids[1 - i].rsplit("#", 1)[-1]]
+        capsys.readouterr()
+        assert extract.main(["take", "--transcript", str(t), "--pieces", str(pf), "--out", str(tmp_path / f"c{i}.json")]) == 0
+        said = capsys.readouterr().out
+        assert "the same message also held" in said and ids[1 - i].rsplit("#", 1)[-1] in said
+    # the refusals that stay: the asked piece has no entry; the message is cut off; the same piece twice in the message
+    other = tmp_path / "none.pieces.json"
+    other.write_text(json.dumps([{"piece": ids[0].replace("#L", "#L9") }]), encoding="utf-8")         # change: a piece id the message holds no entry for
+    with pytest.raises(schema.Refused):
+        extract.take(t, other, tmp_path / "x.json")
+    rows = [json.loads(ln) for ln in gzip.open(t, "rt", encoding="utf-8")]
+    last = max(i for i, row in enumerate(rows) if row.get("type") == "assistant" and any(x.get("type") == "text" and '"pieces"' in x["text"] for x in row["message"]["content"]))
+    dup = tmp_path / "dup.jsonl"
+    cutt = tmp_path / "cut.jsonl"
+    twice = json.loads(json.dumps(rows))
+    for x in twice[last]["message"]["content"]:
+        if x.get("type") == "text" and '"pieces"' in x["text"]:
+            d = extract._claims_json_of(x["text"])
+            d["pieces"].append(d["pieces"][0])                             # change: the first piece's entry written twice in the message
+            x["text"] = json.dumps(d)
+    dup.write_text("\n".join(json.dumps(r_) for r_ in twice) + "\n", encoding="utf-8")
+    pf0 = tmp_path / "p0.pieces.json"
+    with pytest.raises(schema.Refused):
+        extract.take(dup, pf0, tmp_path / "y.json")
+    for x in rows[last]["message"]["content"]:
+        if x.get("type") == "text" and '"pieces"' in x["text"]:
+            x["text"] = x["text"][:len(x["text"]) // 2]
+    rows[last]["message"]["stop_reason"] = "max_tokens"                    # change: the message cut in half and stopped at the output limit
+    cutt.write_text("\n".join(json.dumps(r_) for r_ in rows) + "\n", encoding="utf-8")
+    with pytest.raises(schema.Refused) as e:
+        extract.take(cutt, pf0, tmp_path / "z.json")
+    assert "cut off" in str(e.value)
