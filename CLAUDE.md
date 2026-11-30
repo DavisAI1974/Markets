@@ -30,6 +30,25 @@ The main session does not grep or bulk-read files itself when the scout can. Int
 results stays in the main session and with Greg. Codex review and Greg's merge authority are
 unchanged.
 
+## Standing rules of the research (Greg, 2026-11-30, thirty-sixth session; the record: markets-data `ROOT_GAMEPLAN_DECISIONS.md`, "## Thirty-sixth session")
+
+- **TWO NAMES, NEVER ONE FOR THE OTHER.** THE DAILY FILES are the stored files of a trade day on its `root-rows-<trade day>` branch of markets-data (one row a
+  tick, every MBO message, the full book, every calculation's columns beside the rows). THE DAILY EXCEL SHEETS are real Excel files. Never write "the sheet" for
+  the daily files. The daily files are the one record; research is added to them; Excel only at a slow time and only for a reason.
+- **A COLUMN LIVES BY WHEN ITS VALUE IS KNOWN.** Beside the rows: what is known at its tick. In the subfolder `afterwards/` of a trade day's daily files: only
+  what needs something later than its tick. The test's feed never reads `afterwards/`.
+- **IN RESEARCH NOTHING IS OFF LIMITS FOR BEING KNOWN LATER** (work back from results, look at everything made). The guard against knowing ahead holds only
+  where a real trading environment is simulated or run (a test, a paper run, what a decider is handed). Trade day 2023-10-18 stays unseen until he says.
+- **REFINE, DO NOT TUNE: what is found on one trade day is counted on the others.** FINDINGS ARE COMBINED (a finding's exceptions are taken out and what explains
+  them is joined to it as one fuller strategy). The aim is none left unexplained; a piece is kept only where it leans the same way on other trade days. NO ONE
+  MEASUREMENT FOR EVERYTHING (seconds, tape trades and ticks side by side; a side, an amount, a change).
+- **RESEARCH FIRST. NOTHING IS CODED FROM A FINDING UNTIL HE SAYS.** The 32 starting rules are things to build from; a half answer is not coded beside the full
+  answer that uses it. NO RUN (of the rules, the stretch, with deciders, on paper) until the strategies and the engine have been updated. The order of the work:
+  the research on what we already have, taken as far as it goes; then what it leaves uncovered decides the paused tickets.
+- **THE LOOP** (keep-if-better) is how a strategy is improved once the platform is in use, not the research: it works on a negative trade (a wrong decision),
+  an undecided trade, and a trade skipped for want of a confident strategy for its type; one trade first, then whether the fix carries to other trades of its
+  type and other trade days; judged on the type of trade it was made for. The skip criteria are worked out after the research.
+
 ## The agent program (built 2026-11-24, twenty-first session; on the session's branch, not on the trunk)
 
 Stages 2 to 8 of the graph adoption plan are built in `tools/` (`exp_dag.py`, `kgraph/`, `ratchet/`,
@@ -215,6 +234,10 @@ Team: **Greg Davis** (founder, sets direction, owns the weather forecaster spec)
   exhaustion and dipole to put on excel sheets"). No figure of Claude's goes into a sheet under those names or
   beside them. What was left out of the crypto work on his word stays out: winner and loser, the
   average line, the short or long split.
+  AMENDED 2026-11-30 (Greg: "I would group trades in one if 4 categories up-short (duration), up-long, down-short and
+  down-long ... I would take the extreme of each and look at the shape"; "No win/lose distinction. That was mislabeled"):
+  for the RESEARCH on the run of a historic trade the short and the long are looked at again, taken from the extremes and
+  as three equal groups by place, no line drawn between them by a figure. Winner and loser and the average line stay out.
 
 - **THE NATURAL GAS DIPOLE AND EXHAUSTION ARE USED FOR STRATEGY. CRYPTO DATA IS NOT IN OUR ANALYSIS OR ON THE EXCEL
   SHEETS (Greg, 2026-11-23: "The crypto data is not to be in our analysis or on excel sheets. The ng version of
