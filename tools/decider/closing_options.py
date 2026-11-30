@@ -1,0 +1,382 @@
+"""THE CLOSING OPTIONS (ticket 50, run 464): one register, one entry for each way of closing.
+
+At every tick of an open trade the decider answers STAY or CLOSE from a SET OF OPTIONS. Each option is ONE ENTRY of `REGISTER`:
+its name, the columns it reads, its mechanism in the plan's words, the code it calls, and one function from what stands at the
+tick (`AtTick`) to its SAYING (close, stay, or no reading), with the reading it rests on. Adding an option is adding an entry
+(`register`). An entry that names a column beginning `after.` (known only afterwards) is refused when it is registered.
+
+Every entry is read at every tick and none switches another off. HOW THE DECIDER PICKS is Greg's and is not decided: the one
+function `picking_as_run_9c738b13` does exactly what the run program did on run 9c738b13 (the give-back plan, 20 percent from the
+highest open profit, a rule's own close sending no order) and says so in words in every entry it returns.
+
+THE PLAN: tickets-44-20261124/PLAN_50_THE_CLOSING_OPTIONS_20261130.md (section 2 and section 6 hold). PROVISIONAL AND GROSS.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Callable
+
+from tools.decider.programs import decider_v2
+
+RESEARCH = "calc-research_columns"
+FACTS = "calc-move_steps-facts"
+PICKING_IN_FORCE = "the picking in force: as run 9c738b13, unchanged"
+CARRIED = ("asked of the second decider's program on the trade's own OPENING SIGNAL LINE carried to this tick (its time and, where "
+           "it reads the quote, its quote are this tick's): not a line of the tape")
+SAYS = ("close", "stay", "no reading")
+
+
+@dataclass(frozen=True)
+class Option:
+    name: str            # the name the seam's answer carries
+    label: str           # the plan's label (O1, O2, O3a ...)
+    reads: tuple         # the columns (layer.column) or question fields it reads
+    mechanism: str       # in the plan's words
+    code: str            # the code it calls, file:line
+    says: Callable       # AtTick -> (says, reason, reading)
+
+
+REGISTER: dict = {}
+
+
+def register(option: Option, into: dict | None = None) -> Option:
+    """Add one entry. Refused: a name given twice, no reads, or any column beginning `after.` (known only afterwards)."""
+    into = REGISTER if into is None else into
+    if not option.name or option.name in into:
+        raise ValueError(f"the option {option.name!r} has no name or is registered already")
+    if not option.reads or not option.mechanism or not option.code:
+        raise ValueError(f"the option {option.name}: it names what it reads, its mechanism and the code it calls")
+    late = [c for c in option.reads if c.startswith("after.") or ".after." in c]
+    if late:
+        raise ValueError(f"the option {option.name} reads {late[0]}: a column beginning `after.` is known only afterwards "
+                         "and is never handed to a decider")
+    into[option.name] = option
+    return option
+
+
+# ----------------------------------------------------------------------------------------------- what stands at the tick
+@dataclass
+class AtTick:
+    question: dict                  # the platform's hold-call question (rule_close and give_back readings, quote, side)
+    tick: object                    # feed_rows.Tick of this tick (None: no tick of the rows gate at this message)
+    before_tick: object             # the tick before it
+    lines: list | None              # row_deciders.build_packet's lines for the trade's opening signal; None: no opening signal
+    rule_spec: dict | None          # the rule's file (paper_platform/rules/<rule>.json)
+    stretch_end_ns: int
+    also_before_profit: Callable | None = None   # () -> (profit, peak, armed, closes) of the platform's _give_back_state(..., True)
+
+    @property
+    def long(self):
+        return self.question["side"] == "long"
+
+    def flow(self, tick, column):
+        return None if tick is None else (tick.per_tick.get(RESEARCH) or [{}])[0].get(column)
+
+    @property
+    def signal_line(self):
+        return next((l for l in self.lines or [] if l.get("section") == "signal"), None)
+
+    @property
+    def prior_lines(self):
+        return [l for l in self.lines or [] if l.get("section") in ("same_rule", "other_rules")]
+
+    @property
+    def state_lines(self):
+        return {l["source"]: l for l in self.lines or [] if l.get("row_kind") == "state"}
+
+
+def _edit_fields(text, drop=(), put=None):
+    """A packet line's text with named `name=value` pairs dropped or given a new value (the rest byte for byte)."""
+    head, sep, body = text.partition(" | ")
+    marks = list(decider_v2._FIELD.finditer(body))
+    out, put = [], dict(put or {})
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(body)
+        seg, name = body[m.start():end], m.group(1)
+        if name in drop:
+            continue
+        if name in put:
+            seg = f"{'; ' if seg.startswith('; ') else ''}{name}={put.pop(name)}"
+        out.append(seg)
+    new = "".join(out)
+    return head + sep + (new[2:] if new.startswith("; ") else new)
+
+
+def _carried_signal(state, drop=(), quote=False):
+    sig = state.signal_line
+    put = {}
+    if quote:
+        for field_, key in (("bid", "best_bid"), ("ask", "best_offer")):
+            if state.question.get(key) is not None:
+                put[field_] = json.dumps(state.question[key])
+            else:
+                drop = tuple(drop) + (field_,)
+    return dict(sig, known_at_ns=state.tick.received_ns, text=_edit_fields(sig["text"], drop, put),
+                carried="the opening signal line carried to this tick")
+
+
+def whole_packet(state):
+    """The packet the second decider is asked at an opening signal, made at THIS tick: the carried signal line (time and quote this
+    tick's), every earlier journal line and every state line of the tick. For the check of the entries against `decide`."""
+    return dict(lines=[_carried_signal(state, quote=True)] + state.prior_lines + list(state.state_lines.values()),
+                rule=state.question["rule"])
+
+
+def _ground(state, tag, *, drop=(), quote=False, prior="none", state_sources=()):
+    """Ask decide() once, on the lines this ground reads, and say close when its own tag comes back."""
+    lines = [_carried_signal(state, drop, quote)]
+    if prior == "all":
+        lines += state.prior_lines
+    elif prior == "not_suspend":
+        lines += [l for l in state.prior_lines if decider_v2._fields(l["text"]).get("action") != "suspend additions"]
+    lines += [state.state_lines[s] for s in state_sources if s in state.state_lines]
+    result = decider_v2.decide(dict(lines=lines, rule=state.question["rule"]))
+    close = result["action"] == "skip" and result["why"].startswith(tag)
+    return ("close" if close else "stay"), result
+
+
+def _no_opening(state):
+    return ("no reading", f"the trade has no opening signal line of its own to ask with ({CARRIED})", {})
+
+
+# ----------------------------------------------------------------------------------------------- the entries
+def _o1(state):
+    spec, rc = state.rule_spec or {}, state.question["rule_close"]
+    if "close_any" in spec and not spec["close_any"] and not spec.get("directional_close"):
+        return "no reading", "no reading: the rule has no written close", dict(written="none")
+    kind = ("directional_close" if spec.get("directional_close") else "close_any" if spec.get("close_any")
+            else "the engine (a CL rule's close is written in its specification and made by paper_platform/engine.py:96-120)")
+    reading = dict(written=kind, signalled=rc["signalled"], reason=rc["reason"], received=rc["received"])
+    if rc["signalled"]:
+        return "close", f"the rule's own written close has been signalled: {rc['reason']}", reading
+    return "stay", "the rule's own written close has not been signalled", reading
+
+
+def _o2(state):
+    g = state.question["give_back"]
+    reading = dict(g)
+    if g["would_close"]:
+        return "close", (f"gave back a fifth or more of its highest open profit: open profit {g['open_profit']}, highest "
+                         f"{g['highest_open_profit']}, fraction {g['fraction']}"), reading
+    if not g["armed"]:
+        return "stay", "not armed: the highest open profit is not above zero, and this form never closes a trade never in profit", reading
+    return "stay", f"open profit {g['open_profit']} is within the give-back of its highest {g['highest_open_profit']}", reading
+
+
+def _o2b(state):
+    if state.also_before_profit is None:
+        return "no reading", "no venue position to read the give-back from", {}
+    profit, peak, armed, closes = state.also_before_profit()
+    reading = dict(open_profit=profit, highest_open_profit=peak, armed=armed, would_close=closes, also_before_profit=True)
+    if closes:
+        return "close", f"fell a fifth or more below its best open result, whatever its sign: {profit} against {peak}", reading
+    return "stay", f"open profit {profit} is within the give-back of its best open result {peak}", reading
+
+
+def _flow_ground(state, tag, column, sources, eligible_in, not_read=()):
+    rule = state.question["rule"]
+    if state.lines is None or state.signal_line is None:
+        return _no_opening(state)
+    reading = dict(rule=rule)
+    if rule not in eligible_in or rule in not_read:
+        return "no reading", f"the second decider reads this ground only for its listed rules, not {rule} ({CARRIED})", reading
+    values = {c: state.flow(state.tick, c) for c in column if c != "exhaustion_before"}
+    if "exhaustion_before" in column:
+        values["exhaustion_before"] = state.flow(state.before_tick, "exhaustion_20s")
+    reading.update(values)
+    if any(v is None for v in values.values()):
+        return "no reading", f"a value this ground reads is empty at this tick ({CARRIED})", reading
+    says, result = _ground(state, tag, drop=("bid", "ask", "conditions"), state_sources=sources)
+    reading["program_why"] = result["why"]
+    return says, (result["why"] if says == "close" else f"the ground does not hold at this tick ({CARRIED})"), reading
+
+
+def _o3a(s):
+    return _flow_ground(s, "[divergence-at-tick]", ("exhaustion_20s",), ("state:exhaustion",), decider_v2.WITH_THE_MOVE)
+
+
+def _o3b(s):
+    return _flow_ground(s, "[leader-weakening]", ("exhaustion_20s", "exhaustion_before"), ("state:exhaustion", "state:before"),
+                        decider_v2.WITH_THE_MOVE)
+
+
+def _o3c(s):
+    return _flow_ground(s, "[dipole-against]", ("dipole_60s",), ("state:dipole",), decider_v2.WITH_THE_MOVE,
+                        decider_v2.NOT_READ_ON_THE_DIPOLE)
+
+
+def _o3d(s):
+    if s.lines is None or s.signal_line is None:
+        return _no_opening(s)
+    rule = s.question["rule"]
+    sizes = {side: s.tick.row.get(f"best_{side}_size") for side in ("bid", "ask")}
+    if rule not in decider_v2.WITH_THE_MOVE:
+        return "no reading", f"the second decider reads this ground only for its listed rules, not {rule} ({CARRIED})", sizes
+    if any(v is None for v in sizes.values()):
+        return "no reading", f"a size of the first level is empty at this tick ({CARRIED})", sizes
+    says, result = _ground(s, "[book-against]", drop=("bid", "ask", "conditions"), state_sources=("state:book:bid:1", "state:book:ask:1"))
+    return says, (result["why"] if says == "close" else f"the first level does not lean against the trade ({CARRIED})"), dict(sizes, program_why=result["why"])
+
+
+def _g1(s):
+    if s.lines is None or s.signal_line is None:
+        return _no_opening(s)
+    says, result = _ground(s, "[suspended-additions]", drop=("bid", "ask", "conditions"), prior="all")
+    return says, (result["why"] if says == "close" else f"no standing warning against adding on this side ({CARRIED})"), dict(program_why=result["why"])
+
+
+def _g2(s):
+    if s.lines is None or s.signal_line is None:
+        return _no_opening(s)
+    says, result = _ground(s, "[same-run]", drop=("bid", "ask"), prior="not_suspend")
+    return says, (result["why"] if says == "close" else f"no second opening of the same run ({CARRIED})"), dict(program_why=result["why"])
+
+
+def _g3(s):
+    if s.lines is None or s.signal_line is None:
+        return _no_opening(s)
+    q = dict(bid=s.question["best_bid"], ask=s.question["best_offer"])
+    if None in q.values():
+        return "no reading", f"no quote on one side at this tick ({CARRIED})", q
+    says, result = _ground(s, "[crossed-quote]", drop=("conditions",), quote=True)
+    return says, (result["why"] if says == "close" else f"the quote is not crossed or locked at this tick ({CARRIED})"), dict(q, program_why=result["why"])
+
+
+def _step_against(state):
+    """The move-steps facts first known at this tick: a step of the run of the quote the trade is closed at, against the trade
+    (a long closes at the best bid: a step DOWN of the best bid; a short at the best ask: a step UP of the best ask)."""
+    move, direction = ("run of the best bid", "down") if state.long else ("run of the best ask", "up")
+    return [dict(move=r.get("move"), direction=r.get("direction"), step=r.get("step"), price=r.get("price"))
+            for layer, r in state.tick.facts if layer == FACTS and r.get("fact") == "step" and r.get("move") == move
+            and r.get("direction") == direction]
+
+
+def _o4(state):
+    if state.tick is None:
+        return "no reading", "no tick of the rows gate at this message", {}
+    steps = _step_against(state)
+    if steps:
+        return "close", f"the run of the quote the trade closes at took a step against it at this tick (step {steps[0]['step']})", dict(steps=steps)
+    return "stay", "no step against the trade is first known at this tick", dict(steps=[])
+
+
+def _o5(state):
+    if state.tick is None:
+        return "no reading", "no tick of the rows gate at this message", {}
+    dip = state.flow(state.tick, "dipole_60s")
+    steps = _step_against(state)
+    reading = dict(steps=steps, dipole_60s=dip)
+    if not steps:
+        return "stay", "no step against the trade is first known at this tick", reading
+    if dip is None:
+        return "no reading", "a step against, and the 60-second dipole is empty at this tick", reading
+    if (dip < 0) if state.long else (dip > 0):
+        return "close", f"a step against with the 60-second dipole ({dip}) on its side of zero (below zero for a long, above for a short)", reading
+    return "stay", f"a step against, with the 60-second dipole ({dip}) not on its side of zero", reading
+
+
+def _stop(state):
+    if state.tick is None:
+        return "no reading", "no tick of the rows gate at this message", {}
+    reading = dict(received_ns=state.tick.received_ns, stretch_end_ns=state.stretch_end_ns)
+    if state.tick.received_ns >= state.stretch_end_ns:
+        return "close", "the end of the stretch: what closes a trade no option closed", reading
+    return "stay", "the stretch has not ended", reading
+
+
+for _o in (
+    Option("rule_close", "O1", ("rule_close.signalled", "rule_close.reason", "rule_close.received"),
+           "each rule's own written ending (close_any, or directional_close; CX05 and CX06 have none; a CL rule's is written in the engine)",
+           "paper_platform/paper_execution.py:446-456 (the signal kept, line 454) from paper_platform/rulebook.py:73-85 (management); rule files' close_any, directional_close",
+           _o1),
+    Option("give_back", "O2", ("give_back.open_profit", "give_back.highest_open_profit", "give_back.armed", "give_back.would_close"),
+           "none of the market's: a money rule, a fifth off the highest open profit, armed once the highest is above zero",
+           "paper_platform/paper_execution.py:304-310 (_give_back_state) read at paper_execution.py:384-386", _o2),
+    Option("give_back_also_before_profit", "O2 (also_before_profit)", ("give_back.open_profit", "give_back.highest_open_profit"),
+           "the same give-back, also before the trade has been in profit: a fifth below its best open result whatever its sign",
+           "paper_platform/paper_execution.py:304-310 (_give_back_state with also_before_profit True), as exit_on_give_back uses it at paper_execution.py:431",
+           _o2b),
+    Option("second_decider_ground_1_suspended_additions", "second decider ground 1", ("journal.signal.action", "journal.signal.side", "journal.signal.trade_id"),
+           "a standing warning against adding on this side (CX13, CX14: suspend additions)", "tools/decider/programs/decider_v2.py:125-132 via decide()", _g1),
+    Option("second_decider_ground_2_same_run", "second decider ground 2", ("journal.signal.conditions", "journal.signal.rule"),
+           "a second opening of the same run of the quote by the same rule (CL16)", "tools/decider/programs/decider_v2.py:134-144 via decide()", _g2),
+    Option("second_decider_ground_3_crossed_quote", "second decider ground 3", ("rows.best_bid", "rows.best_ask"),
+           "a quote that is crossed or locked (CL06)", "tools/decider/programs/decider_v2.py:146-150 via decide()", _g3),
+    Option("o3a_line20_against_the_trade", "O3a", (RESEARCH + ".exhaustion_20s",),
+           "the opening question asked again: the 20-second line on the other side of zero from the trade (divergence read)",
+           "tools/decider/programs/decider_v2.py:198-202 via decide()", _o3a),
+    Option("o3b_leader_weakening", "O3b", (RESEARCH + ".exhaustion_20s", RESEARCH + ".exhaustion_20s (the tick before)"),
+           "the opening question asked again: the leader weakening, the 20-second line moved toward balance on the trade's own side",
+           "tools/decider/programs/decider_v2.py:209-214 via decide()", _o3b),
+    Option("o3c_dipole_against_the_trade", "O3c", (RESEARCH + ".dipole_60s",),
+           "the opening question asked again: the 60-second dipole on the other side of zero from the trade",
+           "tools/decider/programs/decider_v2.py:222-227 via decide()", _o3c),
+    Option("o3d_first_level_against_the_trade", "O3d", ("rows.best_bid_size", "rows.best_ask_size"),
+           "the opening question asked again: the first level of the book leans against the trade",
+           "tools/decider/programs/decider_v2.py:234-245 via decide()", _o3d),
+    Option("o4_step_against", "O4", (FACTS + ".move", FACTS + ".fact", FACTS + ".direction", FACTS + ".step"),
+           "the research's TIMING (the fine price reversal): a step of the quote the trade is closed at, against the trade",
+           "tools/kgraph/known_at.py:79 (the layer's known-at placing) read from tick.facts", _o4),
+    Option("o5_step_against_with_the_dipole", "O5", (FACTS + ".move", FACTS + ".fact", FACTS + ".direction", RESEARCH + ".dipole_60s"),
+           "the research's divergence read: a step against with the 60-second dipole on its side of zero",
+           "tools/kgraph/known_at.py:79 and root/research_columns.py:44-51 (dipole_60s)", _o5),
+    Option("stop_end_of_the_stretch", "the stop", ("tick.received_ns", "run.stretch_end_ns"),
+           "what closes a trade no option closed at the end of the stretch (not trade data)",
+           "paper_platform/engine.py:226-236 (stop 'trade day ended'), read here against the run's stretch end", _stop),
+):
+    register(_o)
+
+
+def read_all(state: AtTick, register_: dict | None = None) -> list:
+    """Every entry's saying at this tick, in register order: [dict(name, label, says, reason, read, reading)]."""
+    out = []
+    for o in (REGISTER if register_ is None else register_).values():
+        says, reason, reading = o.says(state)
+        assert says in SAYS and reason, (o.name, says)
+        out.append(dict(name=o.name, label=o.label, says=says, reason=reason, read=list(o.reads), reading=reading))
+    return out
+
+
+PROGRAM_ORDER = ("second_decider_ground_1_suspended_additions", "second_decider_ground_2_same_run",
+                 "second_decider_ground_3_crossed_quote", "o3a_line20_against_the_trade", "o3b_leader_weakening",
+                 "o3c_dipole_against_the_trade", "o3d_first_level_against_the_trade")   # decide()'s own order of conditions 1 to 7
+TAG_OF = {PROGRAM_ORDER[0]: "[suspended-additions]", PROGRAM_ORDER[1]: "[same-run]", PROGRAM_ORDER[2]: "[crossed-quote]",
+          PROGRAM_ORDER[3]: "[divergence-at-tick]", PROGRAM_ORDER[4]: "[leader-weakening]", PROGRAM_ORDER[5]: "[dipole-against]",
+          PROGRAM_ORDER[6]: "[book-against]"}
+
+
+def compare_with_whole(state, entries):
+    """The entries' sayings taken together against decide()'s own answer on the whole packet at this tick: the first entry (in
+    decide()'s order) that says close gives the tag decide() would answer with. Returns the record; `differs` is True where they
+    do not agree, and nothing is hidden: both are in the record."""
+    whole = decider_v2.decide(whole_packet(state))
+    said = {e["name"]: e["says"] for e in entries}
+    first = next((n for n in PROGRAM_ORDER if said.get(n) == "close"), None)
+    why = whole["why"] if whole["action"] == "skip" else ""
+    whole_tag = why.split("]")[0] + "]" if why.startswith("[") else None
+    combined_tag = TAG_OF.get(first)
+    return dict(program_order=list(PROGRAM_ORDER), combined_first_close=first, combined_tag=combined_tag,
+                whole=dict(action=whole["action"], why=whole["why"]), whole_tag=whole_tag, differs=whole_tag != combined_tag)
+
+
+# ----------------------------------------------------------------------------------------------- how the decider picks
+def picking_as_run_9c738b13(entries):
+    """HOW THE DECIDER PICKS: Greg's, not decided. This function does exactly what the run program did on run 9c738b13 (the plain
+    give-back plan): close when, and only when, the give-back says close; no other option closes, and a rule's own close sends no
+    order. Returns (action, picked name or None, the entries with `disposition` and `picking` written in)."""
+    gb = next(e for e in entries if e["name"] == "give_back")
+    close = gb["says"] == "close"
+    out = []
+    for e in entries:
+        e = dict(e, picking=PICKING_IN_FORCE)
+        if close and e["name"] == "give_back":
+            e["disposition"] = "picked"
+        elif e["name"] == "give_back":
+            e["disposition"] = f"not picked: it says {e['says']}"
+        else:
+            e["disposition"] = (f"not picked: the picking in force closes on the give-back alone; this option says {e['says']}"
+                                + ("" if close else " and the give-back says " + gb["says"]))
+        out.append(e)
+    return ("close" if close else "stay"), ("give_back" if close else None), out
