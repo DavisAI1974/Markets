@@ -49,6 +49,10 @@ GROUPS = ("all trades", "a hold piece of the 32 on its side", "no hold piece of 
           "no hold piece of the 32, the line with the trade", "no hold piece of the 32, the line not with the trade")
 QW = ("with", "against", "none")
 BY_CONSTRUCTION = "by construction: the parts are thirds of the trade's own ticks, so a trade with a next part is open through it"
+CIRCLE = ("THE CIRCLE: the stored program ends its trades on turns of this same 20-second line, so `the line against the trade, fewer still open` may be the program's own ending read back; "
+          "the count that is not circular is the quote's next change (`research-exhaustion-quote.csv`, and by mark `research-exhaustion-quote-by-mark.csv`).")
+PARTS_NOTE = ("the parts of a trade (first, middle, last third of its own ticks, its end tick) are known only afterwards: a trade's length is known only at its end; "
+              "what is known at the tick is the state at a mark (50, 100, 200, 400, 800 ticks after the start)")
 FROM = "found by the research"
 FROM_32 = "one of the 32"
 
@@ -218,7 +222,7 @@ def run(rows_root, out, days=DAYS, platform=rp.PLATFORM):
         by_day[day]["n_trades"] = len(d["trades"])
         del d
     made = {"research-exhaustion-pieces-table.csv": _write(out / "research-exhaustion-pieces-table.csv", pieces_table(platform))}
-    rows = [dict(trade_day=day, where_it_comes_from=FROM, trade_group=sp, part_of_the_trade=p, state=s, ticks=by_day[day]["ticks"][(sp, p, s, "ticks")],
+    rows = [dict(trade_day=day, where_it_comes_from=FROM, parts_are_known_only_afterwards="yes", trade_group=sp, part_of_the_trade=p, state=s, ticks=by_day[day]["ticks"][(sp, p, s, "ticks")],
                  trades=by_day[day]["ticks"][(sp, p, s, "trades")]) for day in days for sp in SPLITS for p in PARTS for s in STATES]
     made["research-exhaustion-states.csv"] = _write(out / "research-exhaustion-states.csv", rows)
     rows = [dict(trade_day=day, where_it_comes_from=FROM, group=g, mark=m, state=s, **{w: by_day[day]["marks"][(g, m, s, w)] for w in
@@ -231,15 +235,20 @@ def run(rows_root, out, days=DAYS, platform=rp.PLATFORM):
                  of_them_open_through_the_next_part_not_in=by_day[day]["parts"][(sp, p, s, "not in the state", "open through the next part")], note=BY_CONSTRUCTION)
             for day in days for sp in SPLITS for p in ("first", "middle", "last") for s in STATES]
     made["research-exhaustion-hold-parts.csv"] = _write(out / "research-exhaustion-hold-parts.csv", rows)
-    rows = [dict(trade_day=day, where_it_comes_from=FROM, trade_group=sp, state=s, what=w, where_or_third=x, trades=n)
+    rows = [dict(trade_day=day, where_it_comes_from=FROM, parts_are_known_only_afterwards="yes", trade_group=sp, state=s, what=w, where_or_third=x, trades=n)
             for day in days for (sp, s, w, x), n in sorted(by_day[day]["exit"].items())]
     made["research-exhaustion-exit.csv"] = _write(out / "research-exhaustion-exit.csv", rows)
-    rows = [dict(trade_day=day, where_it_comes_from=FROM, trade_group=sp, part_of_the_trade=p, state=s, **{f"ticks_quote_next_change_{w}": by_day[day]["quote"][(sp, p, s, w)] for w in QW})
+    rows = [dict(trade_day=day, where_it_comes_from=FROM, parts_are_known_only_afterwards="yes", trade_group=sp, part_of_the_trade=p, state=s, **{f"ticks_quote_next_change_{w}": by_day[day]["quote"][(sp, p, s, w)] for w in QW})
             for day in days for sp in SPLITS for p in PARTS for s in STATES]
     made["research-exhaustion-quote.csv"] = _write(out / "research-exhaustion-quote.csv", rows)
+    rows = [dict(trade_day=day, where_it_comes_from=FROM, group=g, mark=m, state=s, known_at_the_tick="yes: the state at the mark and the quote's next change from that tick",
+                 **{f"trades_quote_next_change_{w}": by_day[day]["marks"][(g, m, s, "quote next change " + w)] for w in QW})
+            for day in days for g in GROUPS for m in MARKS for s in STATES]
+    made["research-exhaustion-quote-by-mark.csv"] = _write(out / "research-exhaustion-quote-by-mark.csv", rows)
+    (out / "research-exhaustion-READ-FIRST.txt").write_text("READ FIRST\n1. " + CIRCLE + "\n2. " + PARTS_NOTE + " (the files that count by part: states, hold-parts, exit, quote).\n3. " + tr.FLOOR_NOTE + ".\nCounts only; PROVISIONAL AND GROSS; nothing is coded as a rule or option.\n")
     made["research-exhaustion-lean.csv"] = _write(out / "research-exhaustion-lean.csv", lean_marks(by_day, days))
     receipt = dict(what="the exhaustion line and the dipole as hold pieces and exit pieces; counts only; PROVISIONAL AND GROSS", days=list(days), marks=list(MARKS), states=list(STATES),
-                   trades={d: by_day[d]["n_trades"] for d in days}, files=made, hold_parts_note=BY_CONSTRUCTION)
+                   trades={d: by_day[d]["n_trades"] for d in days}, files=made, hold_parts_note=BY_CONSTRUCTION, the_circle=CIRCLE, parts_known_only_afterwards=PARTS_NOTE)
     (out / "research-exhaustion-RECEIPT.json").write_text(json.dumps(receipt, indent=1))
     return dict(files=made, by_day=by_day)
 

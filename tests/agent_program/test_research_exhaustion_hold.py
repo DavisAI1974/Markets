@@ -114,3 +114,35 @@ def test_the_lean_says_too_few_to_say_for_a_small_cell_and_the_table_names_where
 def test_the_output_is_refused_inside_the_daily_files():
     with pytest.raises(checks.CheckFailed):
         eh.run(ROWS, ROWS / "20231002" / "afterwards" / "x")
+
+
+def test_the_circle_and_the_parts_are_said_where_a_reader_meets_them_and_the_quote_by_mark_equals_a_plain_read(made):
+    txt = (made["out"] / "research-exhaustion-READ-FIRST.txt").read_text()
+    assert "THE CIRCLE" in txt and "known only afterwards" in txt and "research-exhaustion-quote-by-mark.csv" in txt
+    import json
+    rec = json.loads((made["out"] / "research-exhaustion-RECEIPT.json").read_text())
+    assert rec["the_circle"].startswith("THE CIRCLE") and "known only afterwards" in rec["parts_known_only_afterwards"]
+    for f in ("states", "exit", "quote"):
+        assert all(r["parts_are_known_only_afterwards"] == "yes" for r in made["rd"](f"research-exhaustion-{f}.csv"))
+    day = "20231002"
+    pos, _val, trades = plain_states(day)
+    after = {}
+    for f in sorted(glob.glob(str(ROWS / day / "afterwards" / "research-after" / f"after-ticks-{day}-part*.parquet"))):
+        t = pq.read_table(f, columns=["after.position_on_tape", "after.best_bid.next_change_direction", "after.best_ask.next_change_direction"]).to_pydict()
+        after.update({p: (b, a) for p, b, a in zip(t["after.position_on_tape"], t["after.best_bid.next_change_direction"], t["after.best_ask.next_change_direction"])})
+    plain = collections.Counter()
+    for t in trades:
+        if t["end_position_on_tape"] is None:
+            continue
+        a, b = int(np.searchsorted(pos, t["onset_position_on_tape"])), int(np.searchsorted(pos, t["end_position_on_tape"]))
+        if b > a + 100:
+            v = after[int(pos[a + 100])][0 if t["side"] == "buy" else 1]
+            plain["none" if v not in ("up", "down") else "with" if (v == "up") == (t["side"] == "buy") else "against"] += 1
+    mine = collections.Counter()
+    for r in made["rd"]("research-exhaustion-quote-by-mark.csv"):
+        if r["trade_day"] == day and r["group"] == "all trades" and r["mark"] == "100":
+            for w in ("with", "against", "none"):
+                mine[w] += int(r[f"trades_quote_next_change_{w}"])
+    for w in ("with", "against", "none"):
+        assert mine[w] >= plain[w]
+    assert sum(mine.values()) - sum(plain.values()) <= sum(1 for t in trades if t["end_position_on_tape"] is None)
