@@ -294,7 +294,7 @@ def test_a_term_mapped_to_a_reading_gives_the_platforms_yes_or_no_on_ten_real_ti
     assert checked >= 100
     for t in range(0, 10):                                # and the whole condition: the platform's own function, called
         for rid, words in r32.conditions_at(BASE / "rows" / "20231002", "20231002", [pairs[t]]).items():
-            assert words[0] in ("buy", "sell", "not", "cannot")
+            assert words[0] in ("buy", "sell", "not")                  # `cannot` is read as `not` here (run 470, P2)
 
 
 # ---------------------------------------------------------------- P14: the readings made while a trade is open
@@ -442,3 +442,60 @@ def test_the_receipt_says_what_the_thirds_and_the_twenty_and_the_ticks_are(first
     r = first["got"]["receipt"]
     assert "up to rounding" in r["thirds"] and "n // 3" in r["thirds"]
     assert "bound on the laying" in r["first_twenty_is"] and "not a finding" in r["first_twenty_is"]
+
+
+# ---------------------------------------------------------------- run 470, P2: a rule reading says whether the rule holds
+def test_a_rule_reading_has_only_buy_sell_and_not_and_a_missing_field_is_its_own_named_reading_of_the_tick_pair(first):
+    from tools.decider import research_rules32 as r32
+    p = first["got"]["pieces"]
+    cx = [i for i in r32.rule_ids() if i.startswith("CX")]
+    for rid in cx:
+        words = p[r32.RULE_READING.format(id=rid)]
+        assert set(words) <= {"buy", "sell", "not"}, rid
+        miss = p[r32.MISSING_READING.format(id=rid)]
+        assert len(miss) == len(words)
+        assert all(m == r32.NONE_MISSING or "." in m for m in miss)           # a field's name: `p.dipole`, `q.best_bid`
+        assert all(m == r32.NONE_MISSING for w, m in zip(words, miss) if w in ("buy", "sell"))
+    disp = {d["reading"]: d for d in csv.DictReader(open(first["out"] / "research-combine-dispositions-20231002.csv"))}
+    assert all(r32.MISSING_READING.format(id=i) in disp for i in cx)
+    assert "cannot" not in disp[r32.RULE_READING.format(id="CX13")]["read_as"]
+
+
+def test_the_missing_field_reading_equals_a_plain_second_read_of_the_platforms_confirmation_on_real_tick_pairs(first):
+    from tools.decider import research_rules32 as r32
+    rows = BASE / "rows" / "20231002"
+    pairs = first["got"]["pairs"]
+    assert pairs
+    said, miss = r32.conditions_with_missing_at(rows, "20231002", pairs)
+    rb = r32.rulebook()
+    raw = r32.raw_rows(rows, "20231002", [x for pr in pairs for x in pr])
+    for rid in said:
+        for k, (a, b) in enumerate(pairs):
+            side, gaps = rb.confirmation(rb.catalogue()[rid], raw[a], raw[b])
+            assert said[rid][k] == (side if side else "not")
+            assert miss[rid][k] == (gaps[0] if not side and gaps else r32.NONE_MISSING)
+    assert any(m != r32.NONE_MISSING for v in miss.values() for m in v)         # the real pairs hold at least one missing field
+
+
+def test_a_rule_that_holds_at_no_trades_start_is_listed_with_the_words_and_has_no_place_in_the_order(first):
+    from tools.decider import research_combine as rc
+    from tools.decider import research_rules32 as r32
+    p = first["got"]["pieces"]
+    never = [i for i in r32.rule_ids() if i.startswith("CX") and not {"buy", "sell"} & set(p[r32.RULE_READING.format(id=i)])]
+    assert never                                                               # the brief: CX13 and CX14 hold at no trade's start
+    order = first["got"]["order"]
+    for measure, _k in rc.MEASURES:
+        for d in ("up", "down"):
+            o = order[d][measure]
+            listed = {r["reading"]: r["why"] for r in o["not_ordered"]}
+            placed = {r["reading"] for r in o["ordered"]}
+            for rid in never:
+                nm = r32.RULE_READING.format(id=rid)
+                assert listed[nm] == listed[nm + rc.REL] == r32.NEVER_HOLDS and not {nm, nm + rc.REL} & placed
+            for rid in set(r32.rule_ids()) - set(never):                       # a rule that does hold keeps its place
+                if rid.startswith("CX"):
+                    assert r32.RULE_READING.format(id=rid) not in listed
+    files = sorted(first["out"].glob("research-combine-order-*-20231002.csv"))
+    assert files
+    rows = list(csv.DictReader(open(files[0])))
+    assert any(r["listed_without_a_place_because"] == r32.NEVER_HOLDS and r["place_overall"] == "" for r in rows)
