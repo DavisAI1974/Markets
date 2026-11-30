@@ -118,64 +118,133 @@ def test_p3_every_call_is_journaled_a_stay_included_and_a_close_rests_on_the_giv
         assert all(e["disposition"].startswith("not picked: ") for e in c["options"] if e["name"] != "give_back" or c["outcome"] == "stay")
 
 
+# THE NAMED, EXPLAINED LIST of ticks where the entries taken together and decide()'s whole answer disagree: {(trade_id, position): why}.
+# Empty: on the first 50 rows no such tick has appeared. A tick that appears and is not written here, with its why, fails the check.
+EXPLAINED_DIFFERENCES: dict = {}
+
+
+def _disagreements(records):
+    """Recomputed from the entries and decide()'s own why, NOT read from the record's `differs`: [(trade_id, position, whole_tag, combined_tag)]."""
+    from tools.decider import closing_options as co
+    out = []
+    for h in records:
+        if not h["compared"]:
+            continue
+        said = {e["name"]: e["says"] for e in h["entries"]}
+        first = next((n for n in co.PROGRAM_ORDER if said.get(n) == "close"), None)
+        why = h["whole"]["why"] if h["whole"]["action"] == "skip" else ""
+        whole_tag = why.split("]")[0] + "]" if why.startswith("[") else None
+        if whole_tag != co.TAG_OF.get(first):
+            out.append((h["trade_id"], h["position"], whole_tag, co.TAG_OF.get(first)))
+    return out
+
+
+def _fails_on_unexplained(records):
+    listed = _disagreements(records)
+    unexplained = [d for d in listed if (d[0], d[1]) not in EXPLAINED_DIFFERENCES]
+    assert not unexplained, f"ticks where the entries together and decide()'s whole answer disagree, not in the explained list: {unexplained}"
+    return listed
+
+
 def test_p3_the_sayings_taken_together_against_the_second_deciders_answer_on_the_whole_packet(run):
-    """Every tick where they differ is listed with both; none is hidden: the count printed is the count of the lines flagged."""
     _, _, holds, _ = run
     assert [h for h in holds if h["compared"]], "no trade held at these ticks had an opening signal line of its own"
-    listed = []
-    for h in [h for h in holds if h["compared"]]:
-        closes = [e["name"] for e in h["entries"] if e["says"] == "close" and e["name"] in h["program_order"]]
-        first = next((n for n in h["program_order"] if n in closes), None)
-        assert h["combined_first_close"] == first
-        assert h["differs"] == (h["whole_tag"] != h["combined_tag"])
-        if h["differs"]:
-            listed.append((h["position"], h["whole"], h["entries"]))
-    print("TICKS WHERE THE ENTRIES AND THE WHOLE PACKET DIFFER:", len(listed), "OF", len([h for h in holds if h["compared"]]), "COMPARED;", len([h for h in holds if not h["compared"]]), "calls of managers' trades not compared")
-    for item in listed:
-        print(json.dumps(item))
+    listed = _fails_on_unexplained(holds)
+    print("TICKS WHERE THE ENTRIES AND THE WHOLE PACKET DIFFER:", len(listed), "OF", len([h for h in holds if h["compared"]]),
+          "COMPARED;", len([h for h in holds if not h["compared"]]), "calls of managers' trades not compared;", listed)
 
 
-# ------------------------------------------------------------------------------------------------ SEPARATED: a trade held
-# change: the real opening signals of the first 50 rows (the journal rows of the run above) are carried to each LATER real tick
-# of the 50 rows, as if the trade they opened were held there. The ONLY stand-in is the platform's question: its quote is the
-# tick's own real best bid and best offer, the trade is one contract held on the signal's side, and its give-back and rule-close
-# readings are blank (no open profit, no signal), because those two readings are the platform's and not what is laid here. The
-# 50 rows hold the opening signals of CX01, CL09, CL10 and CL11; of these only CL10 is a rule the second decider's grounds 4 to 6
-# read, and the check lays every entry on each of them.
-def test_p3_the_second_deciders_entries_against_the_whole_packet_on_real_ticks_with_real_opening_signals(run, folder):
-    from tools.decider import closing_options as co, feed_rows as fr, row_deciders as rd
-    folder_run, rows, _, _ = run
+def test_p3_the_check_above_fails_on_a_tick_where_they_disagree(run):
+    # change: one real compared record of the run, with ONE entry's saying changed (the first entry of decide()'s order that said
+    # stay is made to say close): the entries taken together then name a ground decide() did not answer with.
+    from tools.decider import closing_options as co
+    _, _, holds, _ = run
+    real = next(h for h in holds if h["compared"])
+    entries = [dict(e) for e in real["entries"]]
+    target = next(e for e in entries if e["name"] == co.PROGRAM_ORDER[0])
+    assert target["says"] != "close"
+    target["says"] = "close"
+    changed = dict(real, entries=entries)
+    assert _disagreements([real]) == []
+    with pytest.raises(AssertionError, match="not in the explained list"):
+        _fails_on_unexplained([changed])
+
+
+def _ticks_and_signals(folder, rows):
+    from tools.decider import feed_rows as fr
     to_ns = fr.end_of_first(folder, base.DAY, base.FROM_NS, base.TO_NS, base.FIRST)
     w = fr.walk(folder, base.DAY, base.FROM_NS, to_ns)
     try:
         ticks = list(w)
     finally:
         w.close()
-    signals = [r for r in rows if r["kind"] == "signal" and r.get("action") == "open"]
-    assert {s["rule"] for s in signals} >= {"CL10"}
-    differ, said, n = [], {}, 0
-    for sig in signals:
-        for i, t in enumerate(ticks):
-            if t.received_ns < sig["received"]:
-                continue
-            q = dict(rule=sig["rule"], trade_id=sig["trade_id"], side="long" if sig["side"] == "buy" else "short", contracts=1,
-                     received=t.received_ns, best_bid=t.row["best_bid"], best_offer=t.row["best_ask"],
-                     rule_close=dict(signalled=False, reason=None, received=None),
-                     give_back=dict(fraction="1/5", open_profit=0, highest_open_profit=0, armed=False, would_close=False))
-            lines = rd.build_packet(sig, rows, sig["run"], t, ticks[i - 1] if i else None, None)["lines"]
-            st = co.AtTick(question=q, tick=t, before_tick=ticks[i - 1] if i else None, lines=lines, rule_spec=None, stretch_end_ns=to_ns)
-            entries = co.read_all(st)
-            cmp = co.compare_with_whole(st, entries)
-            n += 1
-            for e in entries:
-                said[(sig["rule"], e["name"], e["says"])] = said.get((sig["rule"], e["name"], e["says"]), 0) + 1
-            if cmp["differs"]:
-                differ.append((sig["rule"], t.position, cmp, [(e["name"], e["says"]) for e in entries]))
-    assert n > 50
-    print("ENTRIES AGAINST THE WHOLE PACKET, REAL TICKS AFTER REAL OPENING SIGNALS:", n, "asked;", len(differ), "differ")
-    for d in differ:
-        print(json.dumps(d))
-    for k in sorted(said):
-        if k[1].startswith(("o3", "second")):
-            print(k, said[k])
-    assert not differ or all(d[2]["whole_tag"] != d[2]["combined_tag"] for d in differ)
+    return to_ns, ticks, [r for r in rows if r["kind"] == "signal" and r.get("action") == "open"]
+
+
+def _lay(rows, ticks, to_ns, sig, call_question):
+    from tools.decider import closing_options as co, row_deciders as rd
+    i = next(k for k, t in enumerate(ticks) if t.received_ns == call_question["received"])
+    before = ticks[i - 1] if i else None
+    lines = rd.build_packet(sig, rows, sig["run"], ticks[i], before, None)["lines"]
+    st = co.AtTick(question=call_question, tick=ticks[i], before_tick=before, lines=lines, rule_spec=None, stretch_end_ns=to_ns)
+    entries = co.read_all(st)
+    return entries, co.compare_with_whole(st, entries)
+
+
+def test_p3_real_hold_call_questions_of_a_trade_with_an_opening_signal_of_its_own_laid_against_the_whole_packet(run, folder):
+    """THE REAL RECORD, NOTHING CHANGED: each real hold-call question the run wrote (events.jsonl) for a trade that has its own
+    opening signal line is laid on its own real tick. On the first 50 rows no hold call was made for a trade of CX01, CL09 or CL10
+    (their followers' trades were held, which have no signal line of their own): the trades that do exist are CL11's."""
+    _, rows, holds, _ = run
+    to_ns, ticks, signals = _ticks_and_signals(folder, rows)
+    by_trade = {s["trade_id"]: s for s in signals}
+    calls = [r for r in rows if r["kind"] == "hold call" and r["trade_id"] in by_trade]
+    assert calls and {c["rule"] for c in calls} == {"CL11"}
+    listed = []
+    for c in calls:
+        entries, cmp = _lay(rows, ticks, to_ns, by_trade[c["trade_id"]], c["question"])
+        # as the journal says, but for the entry that needs the venue's own position (give_back_also_before_profit: not laid here)
+        assert [(e["name"], e["says"]) for e in entries if e["name"] != "give_back_also_before_profit"] == \
+            [(e["name"], e["says"]) for e in c["options"] if e["name"] != "give_back_also_before_profit"]
+        if cmp["differs"]:
+            listed.append((c["trade_id"], c["received"], cmp))
+    assert not [d for d in listed if (d[0], d[1]) not in EXPLAINED_DIFFERENCES], listed
+    print("REAL CALLS LAID:", len(calls), "DIFFER:", len(listed))
+
+
+# ------------------------------------------------------------------------------------------------ SEPARATED: a real record changed
+def test_p3_a_real_hold_call_question_with_the_trade_changed_to_a_trade_the_second_decider_reads_on_the_grounds_4_to_6(run, folder):
+    # change: a real hold-call question of CL11's trade (real quote, real give-back and rule-close readings, real tick), with
+    # EXACTLY THREE fields changed: `rule` (CL11 -> CL10), `trade_id` (-> the trade id of CL10's own real opening signal of the same
+    # 50 rows) and `side` (-> the side of that signal). Laid only on the real calls at or after that signal's received time. CL10 is the
+    # one rule of the 50 rows the grounds 4 to 6 read (decider_v2.WITH_THE_MOVE); no hold call was made for it in the real run.
+    _, rows, _, _ = run
+    to_ns, ticks, signals = _ticks_and_signals(folder, rows)
+    sig = next(s for s in signals if s["rule"] == "CL10")
+    real = [r for r in rows if r["kind"] == "hold call" and r["rule"] == "CL11" and r["trade_id"] in {s["trade_id"] for s in signals}
+            and r["received"] >= sig["received"]]
+    if not real:
+        pytest.skip("no real hold call of CL11's trade at or after CL10's opening signal in these rows")
+    seen, listed = {}, []
+    for c in real:
+        q = dict(c["question"], rule="CL10", trade_id=sig["trade_id"], side="long" if sig["side"] == "buy" else "short")
+        entries, cmp = _lay(rows, ticks, to_ns, sig, q)
+        for e in entries:
+            seen[(e["name"], e["says"])] = seen.get((e["name"], e["says"]), 0) + 1
+        if cmp["differs"]:
+            listed.append((q["trade_id"], q["received"], cmp))
+    assert not [d for d in listed if (d[0], d[1]) not in EXPLAINED_DIFFERENCES], listed
+    print("CHANGED-TRADE CALLS LAID:", len(real), "DIFFER:", len(listed), sorted(k for k in seen if k[0].startswith("o3")))
+
+
+def test_p4_the_journal_line_of_a_real_call_holds_every_entry_with_its_reading_and_its_disposition(run):
+    folder_run, rows, holds, _ = run
+    calls = [r for r in rows if r["kind"] == "hold call"]
+    assert calls and len(holds) == len(calls)
+    keys = {"name", "label", "says", "reason", "read", "reading", "disposition", "picking"}
+    for c, h in zip(calls, holds):
+        assert [e["name"] for e in h["entries"]] == EXPECTED
+        for e in h["entries"]:
+            assert keys <= set(e) and isinstance(e["reading"], dict) and e["disposition"]
+        # the two journals agree entry for entry (the platform's hold-call row and the run program's holds.jsonl)
+        assert h["entries"] == c["options"]

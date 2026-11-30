@@ -315,7 +315,7 @@ class Driver:
         entries = co.read_all(state)
         action, picked, options = co.picking_as_run_9c738b13(entries)
         record = dict(trade_id=key, rule=rule, position=None if tick is None else tick.position,
-                      received=question["received"], entries=[dict(name=e["name"], says=e["says"]) for e in entries],
+                      received=question["received"], entries=options,   # every entry with its saying, reason, columns read, reading and disposition: the platform's own journal line holds the same
                       picking=co.PICKING_IN_FORCE, compared=lines is not None)
         if lines is not None:
             record.update(co.compare_with_whole(state, entries))
