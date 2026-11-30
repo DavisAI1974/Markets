@@ -355,7 +355,7 @@ def _apply_pairs(store: GraphStore, own: set, read: str, pairs: list, run: str, 
                 t["already_standing"] += 1
                 continue                                      # counted, not written again
             applied.append({"new": p["new"], "old": p["old"], "run": who,
-                            "edge": resolve.supersede(store, p["new"], p["old"], p.get("why", ""), who, dirs)})
+                            "edge": resolve.supersede(store, p["new"], p["old"], p.get("why", ""), who, dirs, kind=p.get("kind"))})
             standing.add((p["new"], p["old"]))
             t["applied"] += 1
         except (schema.Refused, KeyError, TypeError) as e:

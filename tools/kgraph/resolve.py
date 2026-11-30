@@ -290,10 +290,15 @@ def _when(store: GraphStore, claim: dict, dirs: dict | None) -> tuple:
     return (day, stamp, repo)
 
 
-def supersede(store: GraphStore, new_id: str, old_id: str, why: str, run: str, dirs: dict | None = None) -> str:
+def supersede(store: GraphStore, new_id: str, old_id: str, why: str, run: str, dirs: dict | None = None, kind: str | None = None) -> str:
     """Set a later claim over an earlier one (a SUPERSEDES link). NOTHING IS REPLACED: the earlier claim
     stays in the graph and in reach; the session context marks it "a later claim says otherwise" and
-    calls it last, and the grounding check says so. The link can be taken back like any other."""
+    calls it last, and the grounding check says so. The link can be taken back like any other.
+    `kind` (Greg, 2026-11-30: when a finding was written does not rank it): "state" (a statement about the state of the build overtaken
+    by a later one: the date refusal below stands) or "correction" (one claim says the other is wrong, withdrawn or corrected: the
+    correcting claim may carry the earlier date, and the refusal by date is lifted). The link records the kind. None: as before."""
+    if kind not in (None, "state", "correction"):
+        raise schema.Refused(f"the kind of a pair is \"state\" or \"correction\", not {kind!r}")
     new, old = store.node(new_id), store.node(old_id)
     if not new or not old or new["type"] != "Claim" or old["type"] != "Claim":
         raise schema.Refused("both ends of a SUPERSEDES link are claims of the graph")
@@ -307,6 +312,10 @@ def supersede(store: GraphStore, new_id: str, old_id: str, why: str, run: str, d
             raise schema.Refused(f"{old_id} already stands over {new_id} by the link {standing['id']}: a pair and its reverse are "
                                  "never both applied (take that link back with `resolve undo` first)")
     a, b = _when(store, new, dirs), _when(store, old, dirs)
+    if kind == "correction":
+        e = link("SUPERSEDES", new_id, old_id, why=why, made_by=run, kind=kind)
+        store.write([], [e], written_by=run if run.startswith("run:") else code_stamp("tools.kgraph.resolve"))
+        return e["id"]
     if a[0] and a[0] == b[0]:                       # the same date: the commit time says which is later, so it must be readable
         for cid, w in ((new_id, a), (old_id, b)):
             if w[1] is None:
@@ -317,7 +326,7 @@ def supersede(store: GraphStore, new_id: str, old_id: str, why: str, run: str, d
     if a[0] and b[0] and a < b:
         raise schema.Refused(f"{new_id} was made earlier than {old_id} ({a[0]} against {b[0]}): only a later claim takes "
                              "the place of an earlier one")
-    e = link("SUPERSEDES", new_id, old_id, why=why, made_by=run)
+    e = link("SUPERSEDES", new_id, old_id, why=why, made_by=run, **({"kind": kind} if kind else {}))
     store.write([], [e], written_by=run if run.startswith("run:") else code_stamp("tools.kgraph.resolve"))
     return e["id"]
 

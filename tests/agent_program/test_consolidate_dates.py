@@ -58,3 +58,37 @@ def test_d3_the_brief_prints_those_pairs_in_their_own_section_and_its_head_says_
     assert "PAIRS OF ONE FILE AND ONE DATE WHERE THE READ'S CLAIM STANDS AT THE LOWER LINE" in text
     head = text.split("\n## ", 1)[0]
     assert "the higher line is the later" in head and "25 of one file" in head
+
+
+def _earlier_and_later_claim(store):
+    """Two real claims of the graph, the first dated before the second, not linked to each other."""
+    dated = [(resolve._when(store, n, None)[0], n["id"]) for n in store.nodes("Claim")]
+    dated = sorted(x for x in dated if x[0])
+    linked = {(e["src"], e["dst"]) for e in store.edges("SUPERSEDES")}
+    a, b = dated[0], dated[-1]
+    assert a[0] < b[0] and (a[1], b[1]) not in linked and (b[1], a[1]) not in linked
+    return a[1], b[1]
+
+
+def test_d2_a_correction_may_carry_the_earlier_date_a_state_pair_may_not_and_the_link_records_the_kind(scratch):
+    _, _, store = scratch
+    early, late = _earlier_and_later_claim(store)                           # `early` is dated before `late`
+    run = "run:0096"
+    for kind in (None, "state"):
+        with pytest.raises(schema.Refused, match="only a later claim"):
+            resolve.supersede(store, early, late, "the early claim corrects the late one", run, None, kind=kind)
+    with pytest.raises(schema.Refused, match="kind"):
+        resolve.supersede(store, early, late, "x", run, None, kind="neither")
+    edge = resolve.supersede(store, early, late, "the early claim corrects the late one", run, None, kind="correction")
+    e = next(x for x in store.edges("SUPERSEDES") if x["id"] == edge)
+    assert e["src"] == early and e["dst"] == late and e["attrs"]["kind"] == "correction"
+    # the reverse of a standing link is still refused, whatever its kind
+    with pytest.raises(schema.Refused, match="never both applied"):
+        resolve.supersede(store, late, early, "the reverse", run, None, kind="correction")
+
+
+def test_d2_a_state_pair_in_the_right_order_is_linked_with_its_kind_and_a_link_without_one_is_as_before(scratch):
+    _, _, store = scratch
+    early, late = _earlier_and_later_claim(store)
+    edge = resolve.supersede(store, late, early, "the later statement overtakes the earlier", "run:0096", None, kind="state")
+    assert next(x for x in store.edges("SUPERSEDES") if x["id"] == edge)["attrs"]["kind"] == "state"
