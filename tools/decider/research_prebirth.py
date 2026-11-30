@@ -259,11 +259,13 @@ def _stretch_pieces(lines, table, names, first, last, rules_say, platform):
         for kind in groups:
             for word in ("on_its_side", "against_it"):
                 l[f"stretch_{kind}_{word.replace('_', '_', 1)}"] = ""
+        l["stretch_first_tick_index"] = l["stretch_last_tick_index"] = ""
         if k == 0 or l["gap_ticks"] == 0:
             continue
         lo, hi = last[k - 1] + 1, first[k]
         if hi <= lo:
             continue
+        l["stretch_first_tick_index"], l["stretch_last_tick_index"] = int(lo), int(hi - 1)      # the stretch ends at the tick before the start
         mine, other = (1, 2) if l["side"] == "buy" else (2, 1)
         for kind, group in groups.items():
             for which, word in ((mine, "on_its_side"), (other, "against_it")):

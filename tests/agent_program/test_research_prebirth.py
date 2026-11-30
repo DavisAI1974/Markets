@@ -174,3 +174,21 @@ def test_the_amount_placed_among_the_days_trades_is_named_known_only_afterwards_
     allr, before = pb.readings(first[0]), pb.readings(first[0], before_only=True)
     assert any(k.endswith(pb.AM_DAY) for k in allr) and not any(k.endswith(pb.AM_DAY) for k in before)
     assert any(k.endswith(pb.AM_BEFORE) for k in before)
+
+
+def test_the_stretch_before_a_start_ends_at_the_tick_before_the_start_for_every_trade(first):
+    import glob
+    pos = np.concatenate([pq.read_table(f, columns=["position_on_tape"]).column(0).to_numpy()
+                          for f in sorted(glob.glob(str(DAY / "afterwards" / "rules-say" / "**" / "calc-rules_say-20231002-part*.parquet"), recursive=True))])
+    prog = {x["trade"]: x for x in pq.read_table(DAY / "crypto-ng-tick" / "crypto-ng-tick-program-trades-20231002.parquet",
+                                                 columns=["trade", "onset_position_on_tape"]).to_pylist()}
+    with_a_stretch = 0
+    for l in first:
+        start = int(np.searchsorted(pos, prog[l["trade"]]["onset_position_on_tape"]))
+        if l["stretch_last_tick_index"] == "":
+            continue
+        with_a_stretch += 1
+        assert l["stretch_last_tick_index"] == start - 1, l["trade"]
+        assert pos[l["stretch_last_tick_index"]] < prog[l["trade"]]["onset_position_on_tape"], l["trade"]
+        assert l["stretch_first_tick_index"] <= l["stretch_last_tick_index"]
+    assert with_a_stretch > 50
