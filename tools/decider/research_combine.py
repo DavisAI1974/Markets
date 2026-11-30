@@ -655,6 +655,7 @@ def main(argv=None):
     ap.add_argument("--arcs", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--base")
+    ap.add_argument("--rules-say", type=Path, help="the stored rules-say table of the trade day (default: afterwards/rules-say beside the daily files, if stored)")
     ap.add_argument("--lay-order", type=Path, nargs="+", default=[])
     ap.add_argument("--early-reads", type=int, default=10, help="the line's reads after the start that the early movement is made over")
     ap.add_argument("--after", type=Path, help="the after-ticks folder of the trade day (needed with --marks)")
@@ -666,7 +667,7 @@ def main(argv=None):
         r = run_marks(a.trade_day, a.rows, a.arcs, a.after, a.out, tuple(int(x) for x in a.marks.split(",")), a.depth, a.mark_base, a.lay_order)["receipt"]
         print(json.dumps({k: r[k] for k in ("trade_day", "marks", "rows_by_mark", "bases", "seconds", "peak_memory_mb")}, indent=1))
         return
-    r = run(a.trade_day, a.rows, a.arcs, a.out, a.base, a.lay_order, early_reads=a.early_reads)["receipt"]
+    r = run(a.trade_day, a.rows, a.arcs, a.out, a.base, a.lay_order, early_reads=a.early_reads, rules_say=a.rules_say)["receipt"]
     print(json.dumps({k: r[k] for k in ("trade_day", "trades", "readings", "base_parts", "exceptions", "dipole_place",
                                         "unexplained_after_the_best_second_piece", "seconds", "peak_memory_mb")}, indent=1))
 
