@@ -51,6 +51,7 @@ import pyarrow.parquet as pq
 from root import checks, tape
 from root.calendar import parse_trade_day
 from tools.decider import research_read as rr
+from tools.decider import research_rules32 as r32
 from tools.decider import research_sheet as rs
 
 EXHAUSTION = "calc-research_columns.exhaustion_20s"
@@ -212,6 +213,19 @@ def pieces_at_the_starts(rows_folder, day, arcs_folder, early_reads=10):
             where[c.name]["relative_to_the_trade"] = "said as other, own or none; own: %s for a buy, %s for a sell" % rel
             dispositions.append(dict(reading=c.name + REL, table=c.table, kind="relative", disposition="laid", read_as="other, own or none",
                                      distinct_readings=len(set(pieces[c.name + REL])), why="", relative_to_the_trade=""))
+    prev = np.where(idx > 0, res["gp"][np.maximum(idx - 1, 0)], res["gp"][idx])
+    res["pairs"] = list(zip(prev.tolist(), res["gp"][idx].tolist()))
+    said = r32.conditions_at(rows_folder, day, list(zip(prev.tolist(), res["gp"][idx].tolist())))
+    for rid, words in said.items():                     # P13f: each CX rule's whole condition, by the platform's own function
+        name = r32.RULE_READING.format(id=rid)
+        pieces[name] = words
+        pieces[name + REL] = [("own" if (w == "buy") == (s == "buy") and w in ("buy", "sell") else "other" if w in ("buy", "sell") else "none")
+                              for w, s in zip(words, side)]
+        for nm in (name, name + REL):
+            dispositions.append(dict(reading=nm, table="paper_platform/rules", kind="the 32 list", disposition="laid",
+                                     read_as="buy, sell, not or cannot (a field is missing)" if nm == name else "other, own or none",
+                                     distinct_readings=len(set(pieces[nm])), why="the platform's rulebook.confirmation on the tick and the tick before it",
+                                     relative_to_the_trade=""))
     for name, values in after_the_start(rows_folder, day, trades, early_reads).items():
         pieces[name] = values
         if name.endswith(FIGURE):
@@ -275,7 +289,7 @@ def base_findings(pieces, parts, third_key="third"):
     return value, third, counts, lean, exceptions, single_rule
 
 
-def second_pieces(pieces, parts, value, third, exceptions, direction):
+def second_pieces(pieces, parts, value, third, exceptions, direction, list32=frozenset()):
     """P13c for one direction: every other reading with the base, the joint counts, and the readings in order."""
     n = len(pieces["trade"])
     mine = np.array([t for t in range(n) if pieces["direction"][t] == direction], np.int64)
@@ -299,12 +313,14 @@ def second_pieces(pieces, parts, value, third, exceptions, direction):
         s_other = cell[key, 0] - (th == 0)
         l_other = cell[key, 2] - (th == 2)
         moved = int((is_ex & (((th == 0) & (s_other > l_other)) | ((th == 2) & (l_other > s_other)))).sum())
-        ordered.append(dict(reading=name, moved=moved, exceptions=int(is_ex.sum()), values=len(words)))
+        ordered.append(dict(reading=name, moved=moved, exceptions=int(is_ex.sum()), values=len(words), in_the_32_list=name in list32))
     ordered = sorted(ordered, key=lambda r: -r["moved"])                                  # a stable sort: ties stay in the readings' order
     cells = lambda name: [r[2:] for r in rows if r[1] == name]
     first_twenty = [dict(r, cells=[[b, v, s, m, l] for b, v, s, m, l in cells(r["reading"])]) for r in ordered[:LISTED]]
     place = lambda nm: next((i + 1 for i, r in enumerate(ordered) if r["reading"] == nm), None)
-    return rows, dict(ordered=ordered, first_twenty=first_twenty, dipole_place=place(DIPOLE + REL), dipole_raw_place=place(DIPOLE),
+    block32 = [dict(r, cells=[[b, v, s, m, l] for b, v, s, m, l in cells(r["reading"])]) for r in ordered if r["in_the_32_list"]]
+    other20 = [dict(r, cells=[[b, v, s, m, l] for b, v, s, m, l in cells(r["reading"])]) for r in ordered if not r["in_the_32_list"]][:LISTED]
+    return rows, dict(block_32=block32, block_other_first_twenty=other20, ordered=ordered, first_twenty=first_twenty, dipole_place=place(DIPOLE + REL), dipole_raw_place=place(DIPOLE),
                       exceptions=int(is_ex.sum()), unexplained_after_the_best=int(is_ex.sum()) - (ordered[0]["moved"] if ordered else 0))
 
 
@@ -321,7 +337,9 @@ def lay_order(pieces, parts, value, thirds, folder, tag):
     out = []
     for (measure, key), d in ((m, d) for m in MEASURES for d in ("up", "down")):
         mine = [t for t in range(n) if pieces["direction"][t] == d]
-        for rank, item in enumerate(found["order"][d][measure]["first_twenty"], 1):
+        listed = [("first twenty overall", i) for i in found["order"][d][measure]["first_twenty"]] + [
+            ("the 32 list", i) for i in found["order"][d][measure].get("block_32", [])]
+        for rank, (block, item) in enumerate(listed, 1):
             name = item["reading"]
             for b, v, s, m, l in item["cells"]:
                 here = [0, 0, 0]
@@ -334,9 +352,27 @@ def lay_order(pieces, parts, value, thirds, folder, tag):
                         "no trades with this value on this trade day" if sum(here) == 0 else
                         "no lean on one or both days" if fl is None or hl is None else
                         "the same way" if fl == hl else "the other way")
-                out.append(dict(found_on=found["trade_day"], length_measure=measure, direction=d, rank_found=rank, reading=name, base_value=b, reading_value=v,
+                out.append(dict(found_on=found["trade_day"], length_measure=measure, block=block, direction=d, rank_found=rank, reading=name, base_value=b, reading_value=v,
                                 found_counts=[s, m, l], here_counts=here, found_lean=fl, here_lean=hl, word=word))
     return out
+
+
+def _write_pieces_table(out, day, note):
+    """`pieces-<day>.csv`: each reading that explained exceptions of any base, with every base, direction and length it served and its
+    counts there, so one piece can be seen serving several combinations (read from the order files of this folder)."""
+    rows = []
+    for f in sorted(Path(out).glob(f"research-combine-order-*-{day}.json")):
+        j = json.loads(f.read_text())
+        tag = f.name[len("research-combine-order-"):-len(f"-{day}.json")]
+        for d, by in j["order"].items():
+            for m, o in by.items():
+                for blk, items in (("32 list", o.get("block_32", [])), ("other", o.get("block_other_first_twenty", []))):
+                    for r in items:
+                        if r["moved"] > 0:
+                            rows.append([r["reading"], tag, d, m, blk, r["moved"], r["exceptions"], json.dumps(r["cells"])])
+    rows.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
+    p = Path(out) / f"pieces-{day}.csv"
+    note(p, _csv(p, ["reading", "base", "direction", "length_measure", "block", "exceptions_moved", "exceptions", "cells_shortest_middle_longest"], rows))
 
 
 def _sha(path):
@@ -365,13 +401,14 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
     parts = parse_base(base, set(pieces), early_reads)
     tag = tag_of(parts)
     value = [" & ".join(pieces[p][t] for p in parts) for t in range(len(pieces["trade"]))]
+    list32 = (r32.readings_named() | {r32.RULE_READING.format(id=i) + x for i in r32.rule_ids() if i.startswith("CX") for x in ("", REL)}) & set(pieces)
     found, second, order, counts, lean, exceptions, thirds = {}, {}, {}, {}, {}, {}, {}
     single_rule = False
     for measure, key in MEASURES:                       # every count by both lengths: in seconds, and in tape trades
         value, thirds[measure], counts[measure], lean[measure], exceptions[measure], single_rule = base_findings(pieces, parts, key)
         second[measure], order[measure] = {}, {}
         for d in ("up", "down"):
-            second[measure][d], order[measure][d] = second_pieces(pieces, parts, value, thirds[measure], exceptions[measure], d)
+            second[measure][d], order[measure][d] = second_pieces(pieces, parts, value, thirds[measure], exceptions[measure], d, list32)
     laid = [r for f in lay_folders for r in lay_order_rows(pieces, parts, value, thirds, f, tag)]
     ex_rows = [dict({k: pieces[k][t] for k in pieces if not k.endswith(FIGURE)}, base_value=value[t], length_measure=m)
                for m, _k in MEASURES for d in ("up", "down") for t in exceptions[m][d]]
@@ -410,15 +447,27 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
         note(p, _csv(p, ["direction", "reading", "base_value", "reading_value"] + head,
                      [list(k) + [x for m, _k in MEASURES for x in v[m]] for k, v in merged.items()], gz=True))
         p = out / f"research-combine-order-{tag}-{day}.csv"
-        note(p, _csv(p, ["length_measure", "direction", "place", "reading", "exceptions_moved", "exceptions", "values_of_the_reading",
-                         "listed_first_twenty"],
-                     [[m, d, i, r["reading"], r["moved"], r["exceptions"], r["values"], "yes" if i <= LISTED else ""]
+        rank = {}
+        for m, _k in MEASURES:
+            for d in ("up", "down"):
+                for blk in (True, False):
+                    for j, r in enumerate((x for x in order[m][d]["ordered"] if x["in_the_32_list"] == blk), 1):
+                        rank[(m, d, r["reading"])] = j
+        note(p, _csv(p, ["length_measure", "direction", "block", "place_in_block", "place_overall", "reading", "exceptions_moved", "exceptions",
+                         "values_of_the_reading", "listed_first_twenty_overall"],
+                     [[m, d, "1: the 32 list" if r["in_the_32_list"] else "2: every other reading", rank[(m, d, r["reading"])], i, r["reading"],
+                       r["moved"], r["exceptions"], r["values"], "yes" if i <= LISTED else ""]
                       for m, _k in MEASURES for d in ("up", "down") for i, r in enumerate(order[m][d]["ordered"], 1)]))
+        p = out / "the-32-list-readings.csv"
+        lst = r32.list_rows()
+        note(p, _csv(p, list(lst[0]), [list(x.values()) for x in lst]))
         p = out / f"research-combine-order-{tag}-{day}.json"
         p.write_text(json.dumps(dict(trade_day=day, base=parts, the_order_is=ORDER_ONLY, order={d: {m: dict(
-            first_twenty=order[m][d]["first_twenty"], dipole_place=order[m][d]["dipole_place"]) for m, _k in MEASURES}
+            first_twenty=order[m][d]["first_twenty"], block_32=order[m][d]["block_32"],
+            block_other_first_twenty=order[m][d]["block_other_first_twenty"], dipole_place=order[m][d]["dipole_place"]) for m, _k in MEASURES}
             for d in ("up", "down")}), indent=1))
         note(p, LISTED * 2 * len(MEASURES))
+        _write_pieces_table(out, day, note)
         for f in sorted({r["found_on"] for r in laid}):
             p = out / f"research-combine-laid-{tag}-from-{f}-on-{day}.csv"
             mine = [r for r in laid if r["found_on"] == f]
@@ -445,7 +494,7 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
         files=written, seconds=round(time.monotonic() - started, 1),
         peak_memory_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1))
     (out / f"research-combine-RECEIPT-{tag}-{day}.json").write_text(json.dumps(receipt, indent=1, default=str))
-    return dict(receipt=receipt, pieces=pieces, dispositions=dispositions, exceptions={d: [r for r in ex_rows] for d in ("up", "down")},
+    return dict(receipt=receipt, pieces=pieces, dispositions=dispositions, pairs=res["pairs"], exceptions={d: [r for r in ex_rows] for d in ("up", "down")},
                 order={d: dict(order["seconds"][d], **{m: order[m][d] for m, _k in MEASURES}) for d in ("up", "down")},
                 laid=laid,
                 base_counts={d: {k: {m: counts[m][d][k] for m, _k in MEASURES} for k in counts["seconds"][d]}

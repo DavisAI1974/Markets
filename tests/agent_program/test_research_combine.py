@@ -220,3 +220,76 @@ def test_the_length_in_ticks_of_the_daily_file_comes_out_as_the_scratch_figures_
         assert p["length_ticks"][t] == len(mine), p["trade"][t]
     row = got["base_counts"]["up"]["other"]
     assert set(row) == {"ticks", "seconds", "trades"} and {r["length_measure"] for d in got["exceptions"] for r in got["exceptions"][d]} == {"ticks", "seconds", "trades"}
+
+
+def test_every_one_of_the_32_rules_is_on_the_list_and_every_term_without_a_reading_says_why(first):
+    from tools.decider import research_rules32 as r32
+    ids = r32.rule_ids()
+    assert len(ids) == 32 and ids[0] == "CL01" and "CX15" in ids
+    rows = r32.list_rows()
+    assert {r["rule"] for r in rows} == set(ids)
+    assert all(r["why"] for r in rows if r["status"] == "no stored reading")
+    assert all(r["research_reading"] for r in rows if r["status"] == "stored reading")
+    written = list(csv.DictReader(open(first["out"] / "the-32-list-readings.csv")))
+    assert {r["rule"] for r in written} == set(ids) and len(written) == len(rows)
+
+
+def _by_mapped_reading(row, term_rows, pieces, t):
+    """A condition worked out from the research reading the list names for its terms, at trade t's start tick."""
+    left, op, right = row["condition"].split()
+    word = lambda name: pieces[name][t]
+    mine = [r for r in term_rows if r["condition"] == row["condition"] and r["rule"] == row["rule"]]
+    if any(r["status"] != "stored reading" for r in mine):
+        return None
+    if right == "0":                                    # a line against zero
+        side = word(mine[0]["research_reading"])
+        if side == "(none)":
+            return None
+        return {">": side == "above zero", "<": side == "below zero", ">=": side != "below zero", "<=": side != "above zero",
+                "==": side == "zero", "!=": side != "zero"}[op]
+    change = word(mine[0]["research_reading"])           # a quote or the event against the same at the tick before
+    if change in ("(none)", "(the first tick)"):
+        return None
+    if left.endswith("event") or right.endswith("event"):
+        return {"!=": change != "the same", "==": change == "the same"}[op]
+    return {">": change == "rose", "<": change == "fell", ">=": change != "fell", "<=": change != "rose", "==": change == "the same",
+            "!=": change != "the same"}[op]
+
+
+def test_a_term_mapped_to_a_reading_gives_the_platforms_yes_or_no_on_ten_real_ticks(first):
+    from tools.decider import research_rules32 as r32
+    from tools.decider import research_sheet as rs
+    got = first["got"]
+    rb = r32.rulebook()
+    daily = pq.read_table(BASE / "rows" / "20231002" / "rows-20231002-part000.parquet", columns=["position_on_tape", "best_bid", "best_ask"])
+    pos, bid, ask = daily.column(0).to_numpy(), daily.column(1).to_pylist(), daily.column(2).to_pylist()
+    rows_ = range(1000, 20000)
+    moved_bid = [int(pos[i]) for i in rows_ if bid[i] != bid[i - 1]][:4]            # ten named real ticks: four where the bid moved,
+    moved_ask = [int(pos[i]) for i in rows_ if ask[i] != ask[i - 1] and int(pos[i]) not in moved_bid][:4]   # four where the offer moved,
+    named = moved_bid + moved_ask + [int(pos[1000]), int(pos[5000])]                # and two where neither need have
+    assert len(named) == 10
+    res = rs.read_columns(BASE / "rows" / "20231002", "20231002", positions=named)
+    gp = res["gp"]
+    index = {c.name: c for c in res["columns"]}
+    idx = np.searchsorted(gp, np.array(named))
+    pieces = {n: [c.words[int(c.codes[i])] for i in idx] for n, c in index.items()}
+    pairs = [(int(gp[i - 1]) if i else int(gp[0]), int(gp[i])) for i in idx]
+    rows = r32.raw_rows(BASE / "rows" / "20231002", "20231002", [x for pr in pairs for x in pr])
+    term_rows = [r for r in r32.list_rows() if r["condition"] and r["status"] == "stored reading" and r["term"].startswith("q.")]
+    checked = 0
+    for t, (pp, qq) in enumerate(pairs):
+        for r in term_rows:
+            if r["research_reading"].startswith("rows.action"):
+                continue                                   # the print's side is two words: not laid as one reading
+            mine = _by_mapped_reading(r, [x for x in r32.list_rows() if x["rule"] == r["rule"]], pieces, t)
+            if mine is None:
+                continue
+            ok, missing = rb.evaluate([r["condition"]], {"p": rows[pp], "q": rows[qq], "t": rows[qq]}, conjunction=True)
+            if missing:
+                continue
+            assert mine == ok, (named[t], r["rule"], r["condition"])
+            checked += 1
+    assert checked >= 100
+    for t in range(0, 10):                                # and the whole condition: the platform's own function, called
+        for rid, words in r32.conditions_at(BASE / "rows" / "20231002", "20231002", [pairs[t]]).items():
+            assert words[0] in ("buy", "sell", "not", "cannot")
