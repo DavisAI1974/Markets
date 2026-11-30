@@ -55,7 +55,7 @@ AMOUNT_WORDS = ("low", "middle", "high")
 FLOOR = 5
 FLOOR_NOTE = ("the floor of five: `too few to say` stands where any trade day's cell holds fewer than five trades for each of its values (two values need ten trades, three fifteen); "
               "the floor is a choice of ours (reviewer 471), not a figure of Greg's")
-AM_DAY = "amount placed among the day's trades"                 # placed among every trade of the trade day, later ones included
+AM_DAY = "amount placed among the day's trades, known only afterwards"          # placed among every trade of the trade day, later ones included
 AM_BEFORE = "amount placed among the trades before this one"    # placed among the trades of the direction that came before this one only
 AM_ITSELF = "amount itself"
 WHERE = ("inside the trade before", "the trade before's end tick", "in a stretch with none open")
@@ -274,12 +274,14 @@ def _stretch_pieces(lines, table, names, first, last, rules_say, platform):
             l["stretch_%s_against_it" % kind] = l.get("stretch_%s_against_it" % kind, "")
 
 
-def readings(l):
+def readings(l, before_only=False):
     """The pre-birth readings of a line that are words: name -> word (the amounts, sides and changes; the momentum's directions and amounts)."""
     out = {}
     for k, v in l.items():
         if " | " not in k:
             continue
+        if k.endswith(" | " + AM_DAY) and before_only:
+            continue                    # placed among the whole trade day, later trades included: known only afterwards, never a reading of what stood before the start
         if k.endswith((" | side", " | change", " | " + AM_DAY, " | " + AM_BEFORE)):
             out[k] = v
         elif k.endswith(" | value") and ("direction" in k) and v is not None:

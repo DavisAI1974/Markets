@@ -54,9 +54,7 @@ def build_pieces(lines):
         for d in ("up", "down"):
             for r, i in enumerate(sorted((i for i in range(n) if lines[i]["direction"] == d), key=lambda i: (lines[i][field], lines[i]["trade"])), 1):
                 P[place][i] = r
-    for l, w in zip(lines, [pb.readings(l) for l in lines]):
-        pass
-    words = [pb.readings(l) for l in lines]
+    words = [pb.readings(l, before_only=True) for l in lines]
     for k in words[0]:
         P[k] = [w[k] for w in words]
     trades, dirs = P["trade"], P["direction"]
@@ -195,7 +193,7 @@ def run(rows_root, out, days=DAYS):
     lines = {d: pb.read(rows_root / d) for d in days}
     for d in days:                                      # the base is a reading of the line at the tick before the start
         for l in lines[d]:
-            l[BASE] = pb.readings(l)[BASE]
+            l[BASE] = pb.readings(l, before_only=True)[BASE]
     pieces = {d: build_pieces(lines[d]) for d in days}
     an = {d: analyse(pieces[d], [BASE]) for d in days}
     folders = {d: out / d for d in days}

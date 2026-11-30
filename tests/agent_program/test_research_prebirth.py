@@ -134,7 +134,7 @@ def test_the_tick_before_the_start_says_where_it_lies_and_every_count_is_also_la
 
 def test_an_amount_says_it_is_placed_among_the_days_trades_and_is_also_placed_among_the_trades_before_this_one(first):
     name = "20s flow sum | tick before the start"
-    assert all(f"{name} | amount placed among the day's trades" in l and f"{name} | amount placed among the trades before this one" in l and f"{name} | amount itself" in l for l in first)
+    assert all(f"{name} | amount placed among the day's trades, known only afterwards" in l and f"{name} | amount placed among the trades before this one" in l and f"{name} | amount itself" in l for l in first)
     assert not any(k.endswith(" | amount") for k in first[0])
     for dr in ("up", "down"):
         earlier = []
@@ -167,3 +167,10 @@ def test_a_yes_in_the_lean_file_says_the_counts_and_says_too_few_to_say_where_a_
                    for d in pb.DAYS for v, n in (("up", 10), ("down", 0))], pb.DAYS)
     assert nine[0]["larger_the_same_on_all_three_days"] == "too few to say" and ten[0]["larger_the_same_on_all_three_days"] == "yes"
     assert "floor of five" in pb.FLOOR_NOTE
+
+
+def test_the_amount_placed_among_the_days_trades_is_named_known_only_afterwards_and_is_left_out_of_the_before_the_start_readings(first):
+    assert "known only afterwards" in pb.AM_DAY and pb.AM_DAY != pb.AM_BEFORE
+    allr, before = pb.readings(first[0]), pb.readings(first[0], before_only=True)
+    assert any(k.endswith(pb.AM_DAY) for k in allr) and not any(k.endswith(pb.AM_DAY) for k in before)
+    assert any(k.endswith(pb.AM_BEFORE) for k in before)
