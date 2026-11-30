@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.kgraph import extract, rule_ties
+from tools.kgraph import extract, rule_ties, sources
 from tools.kgraph.store import GraphStore
 
 GRAPH_AT = "94d4f788"      # the markets-data commit whose graph (the second write: the fourteen reads, no tie, no revision 2) is read
@@ -483,6 +483,29 @@ def test_08_3_register_takes_the_revised_file_as_revision_2_with_the_claim_groun
     assert ties == {"claim:846735cb6005", "claim:ad245738bc92", "claim:a7602c88940d"}
     assert after.history(CID)[0]["attrs"]["hypothesis"] == n["attrs"]["hypothesis"]       # revision 1 is kept, same words
 
+
+def test_08_3_grounding_a_claim_that_is_not_an_inference_does_not_walk_its_derived_from_ties(scratch, tmp_path):
+    # Put back after 8b2f66b deleted the whole check (it stood on the claim line that names [figure deleted]). Now it stands
+    # on claims of the real graph at markets-data 7a076b93 that are not inferences and whose quotes stand in CLAUDE.md.
+    store, d, graph = scratch
+    dst = tmp_path / "graph"
+    shutil.copytree(graph, dst)
+    s = GraphStore(d["markets-data"], graph_dir=dst)
+    subject, ground = "claim:a7602c88940d", "claim:846735cb6005"
+    for cid in (subject, ground):
+        assert s.node(cid)["attrs"]["inference"] is False                        # claims that are not inferences
+    before = grounding.check_claim(s, subject, d)
+    assert before["decision"] in (None, "unread") and before["supporting_paths"]  # a path is shown: the SUPPORTS link from CLAUDE.md
+    s.write(edges=[sources.link("DERIVED_FROM", subject, ground, what="a tie added by the check, in its own copy")],
+            written_by="code:tests.agent_program.test_rule_ties")
+    after_store = GraphStore(d["markets-data"], graph_dir=dst)
+    assert any(e["src"] == subject and e["dst"] == ground for e in after_store.edges("DERIVED_FROM"))   # the new tie is in the graph
+    after = grounding.check_claim(after_store, subject, d)
+    assert after["decision"] in (None, "unread") and after["supporting_paths"]
+    # What grounding does NOT do (characterised, so that it trips the day grounding follows a claim's DERIVED_FROM to
+    # claims for a claim that is not an inference): the path it shows is the one it showed before, the SUPPORTS link from
+    # CLAUDE.md; the new tie is in the graph but is not walked for a non-inference claim.
+    assert after["supporting_paths"] == before["supporting_paths"]
 
 # ---- review points ---------------------------------------------------------------------------------------------------
 
