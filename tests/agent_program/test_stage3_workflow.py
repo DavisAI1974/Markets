@@ -1,0 +1,141 @@
+"""Ticket 24: the workflow file that starts one loop of the stage 3 harness on a runner, BUILT AND NOT DISPATCHED.
+
+What is read: the workflow file itself (text and YAML), the real control files in tools/ratchet/programs/, the
+workflow files already in this checkout, and the harness's own ready check run on a real control file. Nothing is
+started, no GitHub API is called, no model, no run of any engine.
+
+The ready check says "repository is complete (not shallow)" is not ready on a shallow checkout. The machines the
+builders work on are shallow; the workflow checks out the whole history (`fetch-depth: 0`, asserted below), so the
+one entry that may be not ready here is that one, and only when this checkout is shallow.
+"""
+
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tools.ratchet import ready
+from tools.ratchet.program import load
+
+from .realrecords import data_root
+
+REPO = Path(__file__).resolve().parents[2]
+WORKFLOWS = REPO / ".github" / "workflows"
+FILE = WORKFLOWS / "ratchet_loop_dispatch.yml"
+PROGRAMS = REPO / "tools" / "ratchet" / "programs"
+SHALLOW_ENTRY = "repository is complete (not shallow)"
+
+
+def _doc():
+    return yaml.safe_load(FILE.read_text(encoding="utf8"))
+
+
+def _triggers(doc):
+    return doc.get("on", doc.get(True))           # YAML 1.1 reads a bare `on` as true
+
+
+def _secrets(text):
+    return set(re.findall(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)", text))
+
+
+def _allowed_secrets():
+    """The secrets that other workflow files of this checkout name (in use on the branch the workflow files are on)."""
+    out = set()
+    for p in WORKFLOWS.glob("*.yml"):
+        if p != FILE:
+            out |= _secrets(p.read_text(encoding="utf8"))
+    return out
+
+
+def test_the_file_exists_and_parses():
+    assert FILE.is_file(), f"{FILE} is not there"
+    assert isinstance(_doc(), dict)
+
+
+def test_no_trigger_but_a_hand_dispatch():
+    trig = _triggers(_doc())
+    assert isinstance(trig, dict) and set(trig) == {"workflow_dispatch"}, f"triggers: {trig}"
+    text = FILE.read_text(encoding="utf8")
+    for word in ("schedule:", "cron:", "push:", "pull_request", "workflow_run", "repository_dispatch", "workflow_call"):
+        assert word not in re.sub(r"(?m)#.*$", "", text), word
+
+
+def test_the_loops_name_is_an_input_with_no_default():
+    inputs = _triggers(_doc())["workflow_dispatch"]["inputs"]
+    assert "loop" in inputs
+    assert inputs["loop"].get("required") is True
+    for name, spec in inputs.items():
+        assert "default" not in spec, f"input {name} has a default"
+
+
+def test_no_secret_outside_the_allowed_list():
+    used = _secrets(FILE.read_text(encoding="utf8"))
+    allowed = _allowed_secrets()
+    assert allowed, "no other workflow of this checkout names a secret: the allowed list is empty"
+    assert used <= allowed, f"secrets named that no other workflow uses: {sorted(used - allowed)}"
+    assert used == set(), f"this workflow needs none and names: {sorted(used)}"
+    text = FILE.read_text(encoding="utf8").lower()
+    for word in ("boto3", "aws ", "s3://", "ssm", "bedrock", "anthropic", "openai"):
+        assert word not in text, word
+
+
+def test_inputs_reach_the_shell_only_through_env():
+    for job in _doc()["jobs"].values():
+        for step in job["steps"]:
+            assert "${{ inputs." not in step.get("run", ""), step.get("name")
+            assert "github.event.inputs" not in step.get("run", ""), step.get("name")
+
+
+def test_the_job_is_guarded_and_checks_out_the_whole_history():
+    doc = _doc()
+    assert doc["permissions"] == {"contents": "read"}
+    (job,) = doc["jobs"].values()
+    assert job["if"] == "github.repository == 'DavisAI1974/Markets'"
+    assert job["runs-on"] == "ubuntu-24.04"
+    checkouts = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
+    assert checkouts and checkouts[0]["with"]["fetch-depth"] == 0
+    assert "persist-credentials" in checkouts[0]["with"] and checkouts[0]["with"]["persist-credentials"] is False
+
+
+def test_the_job_runs_ready_then_the_loop_with_the_control_files_own_budget():
+    (job,) = _doc()["jobs"].values()
+    runs = "\n".join(s.get("run", "") for s in job["steps"])
+    i_ready, i_loop = runs.find("tools.ratchet.ready"), runs.find("tools.ratchet.loop")
+    assert 0 <= i_ready < i_loop, "the ready check must come before the loop"
+    assert "--replay" in runs and "--mailbox" not in runs.replace("# --mailbox", "")
+    for flag in ("--max-trials", "--budget", "--max-wall-clock", "--max_trials"):
+        assert flag not in runs, f"{flag}: the budget is the control file's, not the workflow's"
+    assert "gh workflow" not in runs and "gh api" not in runs and "curl" not in runs
+
+
+def test_the_markets_data_step_fails_closed_without_a_token():
+    (job,) = _doc()["jobs"].values()
+    step = next(s for s in job["steps"] if "markets-data" in s.get("run", ""))
+    assert "exit 1" in step["run"]
+    assert "token" in FILE.read_text(encoding="utf8").lower()       # the comment that says why
+
+
+def test_a_loop_name_finds_its_control_file(tmp_path):
+    from tools.ratchet.by_name import control_file, NoSuchLoop
+    for p in sorted(PROGRAMS.glob("*.md")):
+        assert control_file(load(p).loop, PROGRAMS) == p
+    for bad in ("", "nothing-of-the-kind", "../../x", "packet-graph-v1 ", "PACKET-GRAPH-V1"):
+        with pytest.raises(NoSuchLoop):
+            control_file(bad, PROGRAMS)
+
+
+def test_the_ready_check_on_the_control_file_the_workflow_points_at():
+    data = data_root()
+    path = PROGRAMS / "packet_graph_v1.md"
+    runs = "\n".join(s.get("run", "") for s in next(iter(_doc()["jobs"].values()))["steps"])
+    assert "tools/ratchet/programs" in runs                         # the folder the workflow finds control files in
+    rep = ready.check(path, str(data))
+    shallow = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--is-shallow-repository"],
+                             capture_output=True, text=True).stdout.strip() == "true"
+    allowed = [SHALLOW_ENTRY] if shallow else []
+    assert rep["not_ready"] == allowed, json.dumps(rep["not_ready"])
+    if not shallow:
+        assert rep["ready"] is True
