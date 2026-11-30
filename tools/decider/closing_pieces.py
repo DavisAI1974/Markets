@@ -571,13 +571,21 @@ for _n, _what in (
 
 # ----------------------------------------------------------------------------------------------- the claims
 def _rule_quote(platform, rule):
+    """Words of the rule's own file for the claim's ground: its title, or where that is under six words, the first line of its text that has six
+    (up to twelve words, one line of the specification, no quotation mark or escape in them)."""
     import json
-    spec = json.load(open(Path(platform) / "paper_platform" / "rules" / f"{rule}.json"))["specification"].split("\n")[0].lstrip("# ")
+    import re
+    spec = json.load(open(Path(platform) / "paper_platform" / "rules" / f"{rule}.json"))["specification"].split("\n")
+    title = spec[0].lstrip("# ")
     for sep in (" · ", ". "):
-        if sep in spec:
-            spec = spec.split(sep, 1)[1]
+        if sep in title:
+            title = title.split(sep, 1)[1]
             break
-    return spec.strip()
+    for text in [title] + [re.sub(r"^[-*\s]+", "", x) for x in spec[1:]]:
+        words = text.strip().split()
+        if len(words) >= 6 and not re.search(r"[\"\\]", " ".join(words[:12])):
+            return " ".join(words[:12])
+    raise ValueError(f"{rule}: no line of its specification holds six plain words")
 
 
 def claims(platform=PLATFORM, code_commit="", artifact_sha256="", rule_commit="", run=489):
