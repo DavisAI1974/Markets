@@ -1,9 +1,13 @@
 """Ticket 28, point 2: `extract prompt --max-bytes N` writes one brief file and one pieces file for EACH piece of at most N bytes of the
 document (or of the line range given), whole entries only, named by the document and its lines, and prints the list.
 
-Real records only: the real ROOT_GAMEPLAN_DECISIONS.md of markets-data at commit e987663f (a scratch clone with that one file checked
-out at it), and the nine pieces the main session cut by hand at 15,500 bytes over lines 10627 to 11345 (their pieces files under
-graph/reads/, read at the same commit)."""
+Real records only: the real ROOT_GAMEPLAN_DECISIONS.md of markets-data at commit dec328955c (a scratch clone with that file and the
+checkout's MANIFEST.json checked out at it: the wording the nine hand cuts were made from, which their pieces name as `@dec328955c`; the
+file has been added to since, so its line numbers at any later commit are not theirs), and the nine pieces the main session cut by hand
+at 15,500 bytes over lines 10627 to 11345 (their pieces files under graph/reads/, read at e987663f).
+
+What failed before: the scratch clone held the one file but no MANIFEST.json, so `markets_data_root` passed over it and the command read
+the LIVE markets-data checkout, whose decisions file has been added to (its pieces ran to 11352 and began at 10616)."""
 
 import json
 import re
@@ -17,7 +21,8 @@ from tools.kgraph.store import GraphStore
 
 from .realrecords import WORK, data_root
 
-COMMIT = "e987663f"
+COMMIT = "e987663f"          # the pieces files of the hand cuts are read here
+DOC_AT = "dec328955c"        # the decisions file as the hand cuts were made from it
 DOC = f"{WORK}/root-redesign-20261116/ROOT_GAMEPLAN_DECISIONS.md"
 FIRST, LAST, N = 10627, 11345, 15500
 
@@ -34,8 +39,8 @@ def clone(tmp_path_factory):
     root = data_root()
     c = tmp_path_factory.mktemp("md") / "markets-data"
     git("clone", "-q", "-n", "--shared", str(root), str(c))
-    git("update-ref", "--no-deref", "HEAD", COMMIT, cwd=c)
-    git("checkout", "-q", COMMIT, "--", DOC, cwd=c)
+    git("update-ref", "--no-deref", "HEAD", DOC_AT, cwd=c)
+    git("checkout", "-q", DOC_AT, "--", "MANIFEST.json", DOC, cwd=c)
     return root, c
 
 
