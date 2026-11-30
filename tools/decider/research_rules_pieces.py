@@ -49,6 +49,12 @@ NOT_SAID = "not said in its file"
 ENTRY, HOLD, EXIT = "entry", "hold", "exit"
 PARTS = ("tick before the start", "start tick", "open, first part", "open, middle part", "open, last part", "end tick")
 NONE_OPEN = "no historic trade open"
+CLOSE_SIDE_NOTE = ("a close has no word of its own: its side is the union of that rule's fires since its previous close (the sides of its own fires) (every fire starts a notional idea, the "
+                   "first close ends them all; closes come before fires at the same tick); a close with nothing fired before it has no side (`no side`); a `buy+sell` word counts on both sides; "
+                   "the headline counts are an entry piece on its side at or before the start, a hold piece on its side while open, and an exit piece on its side in the last part or at the end "
+                   "tick (the fields `entry_on_its_side_at_or_before_the_start`, `hold_on_its_side_while_open`, `exit_on_its_side_in_the_last_part_or_at_the_end_tick`, "
+                   "`all_three_on_its_side_headline`); the wider window of research_pieces_joined counts an exit piece in ANY part or at the end tick "
+                   "(`exit_on_its_side_in_any_part_or_at_the_end_tick`)")
 OPEN_NOTE = ("a historic trade is open from the tick of its start position to the tick of its stored end position, both counted (a trade ended by the wait: "
              "to the last tick at or before its end moment); a tick where one trade ends and the next starts is the end tick of the one and the start tick of "
              "the next, and each counts it in its own part; a tick is `no historic trade open` where no trade's start tick to end tick holds it")
@@ -210,7 +216,7 @@ def read(day_folder, rules_say=None, platform=PLATFORM):
         map_rows.append(dict(trade_day=day, piece=info["piece"], rule=rule, table_column=col, kind=info["kind"], part=NONE_OPEN, speaks=c[0],
                              on_the_trades_side="", against_the_trades_side="", no_side=c[3], buy_word=c[1], sell_word=c[2]))
     lines = trade_lines(day, trades, stored, bounds, first, last, names, cum, kind_of)
-    receipt = dict(trade_day=day, ticks=int(n), trades=len(trades), how_a_trade_is_open=OPEN_NOTE,
+    receipt = dict(trade_day=day, ticks=int(n), trades=len(trades), how_a_trade_is_open=OPEN_NOTE, how_a_closes_side_is_decided=CLOSE_SIDE_NOTE,
                    trades_ending_at_the_tick_the_next_starts=int(sum(1 for k in range(len(trades) - 1) if last[k] == first[k + 1])),
                    ticks_with_no_trade_open=int(none_open.sum()), platform=str(platform), rules_say_folder=str(rules_say or Path(day_folder) / "afterwards" / "rules-say"))
     return kinds, map_rows, lines, receipt
@@ -252,6 +258,14 @@ def trade_lines(day, trades, stored, bounds, first, last, names, cum, kind_of):
                 d = int(b - i)
                 best = d if best == "" else max(best, d)
         line["ticks_before_its_end_of_the_first_exit_piece_on_its_side"] = best
+        yn = lambda x: "yes" if x else "no"
+        e_ = line["entry_pieces_on_its_side_at_or_before_the_start"]
+        h_ = any(line[f"hold_pieces_on_its_side_open_{p_}_part"] for p_ in ("first", "middle", "last"))
+        x_last = line["exit_pieces_on_its_side_open_last_part"] or line["exit_pieces_on_its_side_end_tick"]
+        x_any = x_last or line["exit_pieces_on_its_side_open_first_part"] or line["exit_pieces_on_its_side_open_middle_part"]
+        line["entry_on_its_side_at_or_before_the_start"], line["hold_on_its_side_while_open"] = yn(e_), yn(h_)
+        line["exit_on_its_side_in_the_last_part_or_at_the_end_tick"], line["exit_on_its_side_in_any_part_or_at_the_end_tick"] = yn(x_last), yn(x_any)
+        line["all_three_on_its_side_headline"] = yn(e_ and h_ and x_last)
         out.append(line)
     return out
 

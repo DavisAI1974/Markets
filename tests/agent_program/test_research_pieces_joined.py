@@ -75,6 +75,7 @@ def test_the_combination_table_has_the_thirds_by_all_three_lengths_the_endings_a
         for m in ("ticks", "tape_trades", "seconds"):
             larger = [r[f"larger_third_by_{m}_{d}"] for d in DAYS]
             want = ("not on all three trade days" if any(int(r[f"trades_{d}"]) == 0 for d in DAYS) else
+                    "too few to say" if any(int(r[f"trades_{d}"]) < 3 for d in DAYS) else
                     "yes" if len(set(larger)) == 1 and "tie" not in larger else "no")
             assert r[f"larger_third_the_same_by_{m}"] == want
 
@@ -104,4 +105,26 @@ def test_the_first_exit_on_its_side_is_counted_in_the_trades_own_thirds_and_ever
         assert sum(int(r["trades"]) for r in mine if r["what"] == "no exit piece on its side after the start tick") == len(made["tr"][d]) - with_one
         more = sum(1 for r in made["tr"][d] if r["ticks_before_its_end_of_the_first_exit_piece_on_its_side"] != ""
                    and int(r["ticks_before_its_end_of_the_first_exit_piece_on_its_side"]) > int(r["open_ticks_between_start_and_end"]) // 3)
-        assert sum(int(r["trades"]) for r in mine if r["what"] == "the trade went on for more than its own last third after it") == more
+        assert sum(int(r["trades"]) for r in mine if r["what"] == pj.WENT_ON) == more
+
+
+# ---------------------------------------------------------------- run 470, reviewer 471's R4 and R5
+def test_a_larger_third_is_said_too_few_to_say_where_a_trade_day_holds_fewer_trades_than_the_three_thirds(made):
+    r = [x for x in made["joined"] if all(int(x[f"trades_{d}"]) > 0 for d in DAYS) and any(int(x[f"trades_{d}"]) < 3 for d in DAYS)]
+    assert r and all(x[f"larger_third_the_same_by_{m}"] == "too few to say" for x in r for m in ("ticks", "tape_trades", "seconds"))
+    big = [x for x in made["joined"] if all(int(x[f"trades_{d}"]) >= 3 for d in DAYS)]
+    assert big and all(x["larger_third_the_same_by_ticks"] in ("yes", "no") for x in big)
+
+
+def test_the_first_exit_is_counted_by_the_ticks_that_came_after_it_in_thirds_of_that_count(made):
+    for d in DAYS:
+        mine = [r for r in made["first"] if r["trade_day"] == d and r["what"] == pj.TICKS_AFTER]
+        with_one = sum(1 for r in made["tr"][d] if r["ticks_before_its_end_of_the_first_exit_piece_on_its_side"] != "")
+        assert sum(int(r["trades"]) for r in mine) == with_one and {r["part_of_the_trade"] for r in mine} <= {"fewest ticks after", "middle", "most ticks after"}
+        k = with_one // 3
+        by = collections.Counter()
+        for r in mine:
+            by[r["part_of_the_trade"]] += int(r["trades"])
+        assert by["fewest ticks after"] == k and by["most ticks after"] == k
+    head = (made["out"] / "research-pieces-joined-READ-FIRST.txt").read_text()
+    assert "the union of that rule's fires since its previous close" in head and "by construction" in head and "last part or at the end tick" in head
