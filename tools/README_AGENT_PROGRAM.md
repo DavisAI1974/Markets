@@ -106,7 +106,7 @@ document's order and says which pieces of the deal are still not loaded.
    reason, and writes nothing: when no message of the transcript is claims JSON at all (a reader that composed its JSON in its thinking
    and wrote nothing, its hand-back still stating a count); when the answer FOR THIS PIECE was cut off at the output limit (read the piece again
    as smaller pieces; an older answer for it is never taken in its place; a cut-off answer for another piece blocks nothing and is printed); when no JSON names exactly the pieces of the pieces file. A newer JSON
-   for other pieces (a reader that answers several pieces, a message each) is passed over and printed, with its position.
+   for other pieces (a reader that answers several pieces, a message each) is passed over and printed, with its position. A whole message that holds one entry for each piece asked for beside entries for other pieces (a reader that answered two pieces in one JSON) gives only the asked pieces' entries and prints which others the message held; it is refused where the asked piece has no entry, has two, or the message was cut off.
 4. Add the run to `paper-trading-20261123/agent-runs.jsonl`, commit the JSON kept under `graph/reads/`.
 5. `python3 -m tools.kgraph.ingest_agent_runs`, then
    `python3 -m tools.kgraph.extract load --result graph/reads/<file> --run run:00NN --pieces <brief>.txt.pieces.json`
