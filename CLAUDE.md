@@ -39,7 +39,9 @@ unchanged.
   what needs something later than its tick. The test's feed never reads `afterwards/`.
 - **IN RESEARCH NOTHING IS OFF LIMITS FOR BEING KNOWN LATER** (work back from results, look at everything made). The guard against knowing ahead holds only
   where a real trading environment is simulated or run (a test, a paper run, what a decider is handed). Trade day 2023-10-18 stays unseen until he says.
-- **REFINE, DO NOT TUNE: what is found on one trade day is counted on the others.** FINDINGS ARE COMBINED (a finding's exceptions are taken out and what explains
+- **REFINE, DO NOT TUNE: what is found on one trade day is counted on the others, TO SEE WHETHER IT CARRIES, NEVER TO DISQUALIFY IT** (Greg, 2026-11-30: "keep those findings
+  for when it does make the trades better. We aren't trying them on other days to disqualify, we just doing it to see if they do and we should figure out why they don't when
+  they don't"): a finding is kept for where it makes the trades better; where it does not carry, what differs between those trade days is looked for and joined to it. FINDINGS ARE COMBINED (a finding's exceptions are taken out and what explains
   them is joined to it as one fuller strategy). THE PROCESS, STEP BY STEP, SAVED ON HIS WORD OF 2026-11-30: markets-data
   `tasks/family-research-20261022/research-union-current/THE_RESEARCH_PROCESS_COMBINING_20261130.md` (read it before any research; it is also how two claims that differ are
   handled: neither is set aside, the other pieces are laid on them to find what explains each). The aim is none left unexplained; a piece is kept only where it leans the same way on other trade days. NO ONE
