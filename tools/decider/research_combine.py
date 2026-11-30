@@ -40,6 +40,7 @@ import gzip
 import hashlib
 import io
 import json
+import re
 import resource
 import time
 from pathlib import Path
@@ -84,6 +85,15 @@ def early_name(k: int) -> str:
 
 def seconds_name(k: int) -> str:
     return f"seconds the first {k} reads took"
+
+
+SET_ASIDE = re.compile(r"^rows\.x\d\d_")
+SET_ASIDE_WHY = ("an outside column (rows.x01_ to rows.x13_) whose value stands unchanged over long stretches names the time, not the tape: "
+                 "it is set aside from the ordering and the taking as it stands, and laid only as its change since the tick before")
+
+
+def set_aside(name: str) -> bool:
+    return bool(SET_ASIDE.match(name))
 
 
 def third_of(place: int, n: int) -> str:
@@ -184,15 +194,12 @@ def after_the_start(rows_folder: Path, day: str, trades: list, k: int) -> dict:
             TAPE_SPEED: value_thirds(trades, speed, SPEED_WORDS), TAPE_SPEED + FIGURE: speed}
 
 
-def pieces_at_the_starts(rows_folder, day, arcs_folder, early_reads=10):
-    """P13a. Returns (pieces: name -> list of words, one per trade; dispositions; the ticks read)."""
-    trades = _trades(rows_folder, day, arcs_folder)
-    res = rs.read_columns(rows_folder, day, positions=[t["onset_position_on_tape"] for t in trades])
+def readings_at(res, idx, side, rows_folder, day):
+    """Every reading research_sheet lays at the ticks `idx` of `res`, each with its relative-to-the-trade form where it has a side, the
+    32 list's whole conditions (the platform's own function on the tick and the tick before it), and the dispositions."""
     disp = rs.dispositions(res)
-    idx = np.searchsorted(res["gp"], np.array([t["onset_position_on_tape"] for t in trades], np.int64))
-    pieces = {k: [t[k] for t in trades] for k in TRADE_FIELDS}
+    pieces = {}
     sided = {c.name for c in res["columns"] if c.kind == "base" and c.laid and c.read_as == "a sign" and c.ever_below}
-    side = [t["side"] for t in trades]
     dispositions = [dict(reading=d["column"], table=d["table"], kind=d["kind"], disposition=d["disposition"], read_as=d["read_as"],
                          distinct_readings=d["distinct_readings"], why=d["why"], relative_to_the_trade="") for d in disp]
     where = {d["reading"]: d for d in dispositions}
@@ -226,6 +233,18 @@ def pieces_at_the_starts(rows_folder, day, arcs_folder, early_reads=10):
                                      read_as="buy, sell, not or cannot (a field is missing)" if nm == name else "other, own or none",
                                      distinct_readings=len(set(pieces[nm])), why="the platform's rulebook.confirmation on the tick and the tick before it",
                                      relative_to_the_trade=""))
+    return pieces, dispositions
+
+
+def pieces_at_the_starts(rows_folder, day, arcs_folder, early_reads=10):
+    """P13a. Returns (pieces: name -> list of words, one per trade; dispositions; the ticks read)."""
+    trades = _trades(rows_folder, day, arcs_folder)
+    res = rs.read_columns(rows_folder, day, positions=[t["onset_position_on_tape"] for t in trades])
+    idx = np.searchsorted(res["gp"], np.array([t["onset_position_on_tape"] for t in trades], np.int64))
+    side = [t["side"] for t in trades]
+    pieces = {k: [t[k] for t in trades] for k in TRADE_FIELDS}
+    read, dispositions = readings_at(res, idx, side, rows_folder, day)
+    pieces.update(read)
     for name, values in after_the_start(rows_folder, day, trades, early_reads).items():
         pieces[name] = values
         if name.endswith(FIGURE):
@@ -274,7 +293,7 @@ def base_findings(pieces, parts, third_key="third"):
     value = [" & ".join(pieces[p][t] for p in parts) for t in range(n)]
     direction = np.array(pieces["direction"], object)
     third = np.array([THIRDS.index(x) for x in pieces[third_key]], np.int64)
-    counts, exceptions, lean = {}, {}, {}
+    counts, exceptions, lean, contradicted = {}, {}, {}, []
     single_rule = len(parts) == 1 and set(value) <= {"other", "own", "none"}
     for d in ("up", "down"):
         mine = np.nonzero(direction == d)[0]
@@ -282,10 +301,15 @@ def base_findings(pieces, parts, third_key="third"):
         for t in mine:
             c[value[t]][third[t]] += 1
         counts[d] = {k: v for k, v in sorted(c.items())}
-        lean[d] = {k: (LEAN_RULE.get(k) if single_rule else ("longest" if v[2] > v[0] else "shortest" if v[0] > v[2] else None))
-                   for k, v in counts[d].items()}
+        counted = {k: ("longest" if v[2] > v[0] else "shortest" if v[0] > v[2] else None) for k, v in counts[d].items()}
+        lean[d] = {k: (LEAN_RULE.get(k) if single_rule else counted[k]) for k in counts[d]}
+        for k in counts[d]:                             # a stated lean that is not in the counts has no exceptions to explain
+            if single_rule and lean[d][k] is not None and counted[k] != lean[d][k]:
+                contradicted.append(f"{d}: the stated lean of `{k}` ({lean[d][k]}) is not in the counts {counts[d][k]}: no exceptions are listed for it")
+                lean[d][k] = None
         exceptions[d] = [int(t) for t in mine if (lean[d][value[t]] == "longest" and third[t] == 0)
                          or (lean[d][value[t]] == "shortest" and third[t] == 2)]
+    base_findings.contradicted = contradicted
     return value, third, counts, lean, exceptions, single_rule
 
 
@@ -300,7 +324,7 @@ def second_pieces(pieces, parts, value, third, exceptions, direction, list32=fro
     is_ex = np.array([int(t) in ex for t in mine], bool)
     rows, ordered = [], []
     for k, name in enumerate(n_ for n_ in pieces if n_ not in TRADE_FIELDS and not n_.endswith(FIGURE)):
-        if sources(name) & base_sources:
+        if sources(name) & base_sources or set_aside(name):
             continue
         codes, words = _factor([pieces[name][t] for t in mine])
         key = bcodes * len(words) + codes
@@ -370,9 +394,18 @@ def _write_pieces_table(out, day, note):
                     for r in items:
                         if r["moved"] > 0:
                             rows.append([r["reading"], tag, d, m, blk, r["moved"], r["exceptions"], json.dumps(r["cells"])])
-    rows.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
+    rows = [r + ["", ""] for r in rows]
+    f = Path(out) / f"research-combine-take-{day}.json"
+    if f.exists():
+        for t in json.loads(f.read_text())["takes"]:
+            for dep in t["depths"][1:]:
+                if dep["block"]:
+                    rows.append([dep["piece"], t["base_text"], t["direction"], "ticks (the mark)", dep["block"], dep["right"], dep["wrong"],
+                                 json.dumps(dep["cells"]), t["mark"], t["result"] + f" (depth {dep['depth']}: right, wrong)"])
+    rows.sort(key=lambda r: (r[0], r[1], r[2], r[3], str(r[8])))
     p = Path(out) / f"pieces-{day}.csv"
-    note(p, _csv(p, ["reading", "base", "direction", "length_measure", "block", "exceptions_moved", "exceptions", "cells_shortest_middle_longest"], rows))
+    note(p, _csv(p, ["reading", "base", "direction", "length_measure", "block", "exceptions_moved_or_right", "exceptions_or_wrong",
+                     "cells", "mark_ticks", "result"], rows))
 
 
 def _sha(path):
@@ -402,10 +435,11 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
     tag = tag_of(parts)
     value = [" & ".join(pieces[p][t] for p in parts) for t in range(len(pieces["trade"]))]
     list32 = (r32.readings_named() | {r32.RULE_READING.format(id=i) + x for i in r32.rule_ids() if i.startswith("CX") for x in ("", REL)}) & set(pieces)
-    found, second, order, counts, lean, exceptions, thirds = {}, {}, {}, {}, {}, {}, {}
+    found, second, order, counts, lean, exceptions, thirds, contra = {}, {}, {}, {}, {}, {}, {}, {}
     single_rule = False
     for measure, key in MEASURES:                       # every count by both lengths: in seconds, and in tape trades
         value, thirds[measure], counts[measure], lean[measure], exceptions[measure], single_rule = base_findings(pieces, parts, key)
+        contra[measure] = list(base_findings.contradicted)
         second[measure], order[measure] = {}, {}
         for d in ("up", "down"):
             second[measure][d], order[measure][d] = second_pieces(pieces, parts, value, thirds[measure], exceptions[measure], d, list32)
@@ -425,6 +459,8 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
         note(p, len(pieces["trade"]))
         p = out / f"research-combine-dispositions-{day}.csv"
         note(p, _csv(p, list(dispositions[0]), [list(d.values()) for d in dispositions]))
+        p = out / f"research-combine-set-aside-{day}.csv"
+        note(p, _csv(p, ["reading", "why"], [[n, SET_ASIDE_WHY] for n in pieces if set_aside(n)]))
         p = out / f"research-combine-base-{tag}-{day}.csv"
         rule = ("the stated rule (other goes with a long trade, own with a short one)" if single_rule
                 else "the side with more trades on this trade day, by each length")
@@ -490,6 +526,8 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
         unexplained_after_the_best_second_piece=both(lambda m: {d: order[m][d]["unexplained_after_the_best"] for d in order[m]}),
         best_second_piece=both(lambda m: {d: (order[m][d]["ordered"][0] if order[m][d]["ordered"] else None) for d in order[m]}),
         first_twenty=both(lambda m: {d: [r["reading"] for r in order[m][d]["first_twenty"]] for d in order[m]}),
+        no_exceptions_because=contra,
+        set_aside_readings=[n for n in pieces if set_aside(n)], set_aside_why=SET_ASIDE_WHY,
         thirds="by place by length in the direction (1 = the shortest): the n // 3 shortest, the n // 3 longest, the rest the middle",
         files=written, seconds=round(time.monotonic() - started, 1),
         peak_memory_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1))
@@ -513,10 +551,395 @@ def main(argv=None):
     ap.add_argument("--base")
     ap.add_argument("--lay-order", type=Path, nargs="+", default=[])
     ap.add_argument("--early-reads", type=int, default=10, help="the line's reads after the start that the early movement is made over")
+    ap.add_argument("--after", type=Path, help="the after-ticks folder of the trade day (needed with --marks)")
+    ap.add_argument("--marks", help="P14: counts of ticks after the start, e.g. 50,100,200,400,800")
+    ap.add_argument("--depth", type=int, default=6, help="P14: pieces taken after the base (a bound on the work)")
+    ap.add_argument("--mark-base", action="append", help="P14: a base, readings joined by ' & ' (default: the nine of the first brief)")
     a = ap.parse_args(argv)
+    if a.marks:
+        r = run_marks(a.trade_day, a.rows, a.arcs, a.after, a.out, tuple(int(x) for x in a.marks.split(",")), a.depth, a.mark_base, a.lay_order)["receipt"]
+        print(json.dumps({k: r[k] for k in ("trade_day", "marks", "rows_by_mark", "bases", "seconds", "peak_memory_mb")}, indent=1))
+        return
     r = run(a.trade_day, a.rows, a.arcs, a.out, a.base, a.lay_order, early_reads=a.early_reads)["receipt"]
     print(json.dumps({k: r[k] for k in ("trade_day", "trades", "readings", "base_parts", "exceptions", "dipole_place",
                                         "unexplained_after_the_best_second_piece", "seconds", "peak_memory_mb")}, indent=1))
+
+
+
+# ======================================================================================================================
+# P14: THE READINGS MADE WHILE A TRADE IS OPEN, laid against the program's result AND the quote's own; the combining carried on
+# ======================================================================================================================
+MARKS = (50, 100, 200, 400, 800)
+DEFAULT_MARK_BASES = ["dipole", "dipole & bid run", "dipole & ask run", "dipole & CX03", "dipole & CX04", "dipole & bid run & CX03",
+                      "dipole & bid run & CX04", "dipole & ask run & CX03", "dipole & ask run & CX04"]
+BID_RUN, ASK_RUN = "calc-quote_runs.bid_run_direction", "calc-quote_runs.ask_run_direction"
+PROGRAM_RESULT = "result: the program's, ended by twice the mark or still open"
+QUOTE_RESULT = "result: the quote's own next change, with the trade or against it"
+RUN_RESULT = "result: the quote's own run in progress, its next line a step on or its end"
+RESULTS = ((PROGRAM_RESULT, ("ended", "open")), (QUOTE_RESULT, ("with", "against")), (RUN_RESULT, ("step", "ended")))
+SECONDS_AT = "seconds the ticks to the mark took"
+TAPE_SO_FAR = "tape trades from the start to the mark"
+MOVE = {"exhaustion": ("the 20-second line", "exhaustion_20s"), "dipole": ("the 60-second dipole", "dipole_60s")}
+WHY_TWO_RESULTS = ("there are two results because the program ends a trade by its own rule on turns of the same line and by a wait counted in "
+                   "seconds, so its result is partly that rule; the quote's result is the market's, taken from the columns added to the daily files")
+MARK_WORDS = {"seconds": ("fast", "middle", "slow"), "tape": ("few", "middle", "many"), "amount": ("small", "middle", "large")}
+
+
+def _daily_rows(rows_folder, day):
+    pos, at = [], []
+    for path in tape.stored_row_files(Path(rows_folder), parse_trade_day(day)):
+        t = pq.read_table(path, columns=[tape.ROW_POSITION, "received_time_ns"])
+        pos.append(t.column(0).to_numpy())
+        at.append(t.column(1).to_numpy())
+    return np.concatenate(pos), np.concatenate(at)
+
+
+def after_values(after_folder, day, positions) -> dict:
+    """The columns added to the daily files (known only afterwards) at the given positions: position -> {column: value}."""
+    want = np.unique(np.asarray(positions, np.int64))
+    out = {}
+    for path in sorted(Path(after_folder).glob(f"after-ticks-{day}-part*.parquet")):
+        t = pq.read_table(path)
+        pos = t.column("after.position_on_tape").to_numpy()
+        hit = np.nonzero(np.isin(pos, want))[0]
+        if not len(hit):
+            continue
+        sub = t.take(pa.array(hit)).to_pylist()
+        for r in sub:
+            out[int(r["after.position_on_tape"])] = r
+    return out
+
+
+def _thirds_by_value(values: list, directions: list, trades: list, words: tuple) -> list:
+    out = ["none"] * len(values)
+    for d in ("up", "down"):
+        mine = sorted((t for t in range(len(values)) if directions[t] == d and values[t] is not None), key=lambda t: (values[t], trades[t]))
+        for place, t in enumerate(mine, 1):
+            out[t] = words[THIRDS.index(third_of(place, len(mine)))]
+    return out
+
+
+def marks_rows(rows_folder, day, arcs_folder, after_folder, marks=MARKS):
+    """P14a and P14b: for each mark (ticks of the daily file after the start) one row for every trade still open at it."""
+    rows_folder = Path(rows_folder)
+    trades = _trades(rows_folder, day, arcs_folder)
+    rows_pos, rows_at = _daily_rows(rows_folder, day)
+    gate = np.fromiter((p for p, _v in tape.rows_for_calculations(rows_folder, parse_trade_day(day), [])), np.int64)
+    prog = {r["trade"]: r for r in pq.read_table(rows_folder / "crypto-ng-tick" / f"crypto-ng-tick-program-trades-{day}.parquet",
+                                                 columns=["trade", "end_position_on_tape", "end_received_ns"]).to_pylist()}
+    tape_pos = pq.read_table(rows_folder / "crypto-ng-tick" / f"crypto-ng-tick-tape-trades-{day}.parquet", columns=["position_on_tape"]).column(0).to_numpy()
+    for t in trades:
+        q = prog[t["trade"]]
+        t["start_row"] = int(np.searchsorted(rows_pos, t["onset_position_on_tape"], "left"))
+        t["end_row"] = (int(np.searchsorted(rows_pos, q["end_position_on_tape"], "right")) - 1 if q["end_position_on_tape"] is not None
+                        else int(np.searchsorted(rows_at, q["end_received_ns"], "right")) - 1)
+    chosen = {}
+    for m in marks:
+        sel = []
+        for k, t in enumerate(trades):
+            row = t["start_row"] + m
+            if t["end_row"] > row and row < len(rows_pos) and np.isin(rows_pos[row], gate):     # still open at the mark, at a tick of the rows gate
+                sel.append(k)
+        chosen[m] = sel
+    positions = sorted({int(rows_pos[trades[k]["start_row"] + m]) for m in marks for k in chosen[m]})
+    res = rs.read_columns(rows_folder, day, positions=positions)
+    starts = [t["onset_position_on_tape"] for t in trades]
+    raw = r32.raw_rows(rows_folder, day, starts + positions)
+    after = after_values(after_folder, day, positions)
+    out, disp = {}, None
+    for m in marks:
+        sel = chosen[m]
+        T = [trades[k] for k in sel]
+        mark_pos = np.array([rows_pos[t["start_row"] + m] for t in T], np.int64)
+        idx = np.searchsorted(res["gp"], mark_pos)
+        side = [t["side"] for t in T]
+        read, disp = readings_at(res, idx, side, rows_folder, day)
+        row = {k: [t[k] for t in T] for k in ("trade", "side", "direction", "kind_of_ending", "onset_position_on_tape", "start_row", "end_row")}
+        row["mark"] = [m] * len(T)
+        row["mark_position_on_tape"] = mark_pos.tolist()
+        row.update(read)
+        trade_numbers, directions = row["trade"], row["direction"]
+        seconds = [(int(rows_at[t["start_row"] + m]) - int(rows_at[t["start_row"]])) / 1e9 for t in T]
+        tapes = [int(np.searchsorted(tape_pos, mp, "right")) - int(np.searchsorted(tape_pos, t["onset_position_on_tape"], "left")) for t, mp in zip(T, mark_pos)]
+        row[SECONDS_AT + FIGURE], row[TAPE_SO_FAR + FIGURE] = seconds, tapes
+        row[SECONDS_AT] = _thirds_by_value(seconds, directions, trade_numbers, MARK_WORDS["seconds"])
+        row[TAPE_SO_FAR] = _thirds_by_value(tapes, directions, trade_numbers, MARK_WORDS["tape"])
+        row[SECONDS_AT + " & " + TAPE_SO_FAR] = [f"{a} | {b}" for a, b in zip(row[SECONDS_AT], row[TAPE_SO_FAR])]
+        for key, (words, col) in MOVE.items():
+            delta = []
+            for t, mp in zip(T, mark_pos):
+                a, b = raw[t["onset_position_on_tape"]][col[:col.index("_")]], raw[int(mp)][col[:col.index("_")]]
+                delta.append(None if a is None or b is None else b - a)
+            amount = [None if d is None else abs(d) for d in delta]
+            nm = f"how far {words} has moved since the start"
+            row[nm + " (amount)" + FIGURE] = delta
+            row[nm + " (amount)"] = _thirds_by_value(amount, directions, trade_numbers, MARK_WORDS["amount"])
+            row[nm + " (direction relative to the trade)"] = ["none" if d is None or d == 0 else ("own" if (d > 0) == (s == "buy") else "other") for d, s in zip(delta, side)]
+            row[nm + ": amount & direction"] = [f"{a} | {b}" for a, b in zip(row[nm + " (amount)"], row[nm + " (direction relative to the trade)"])]
+        # the program's own result, in ticks of the daily file
+        row[PROGRAM_RESULT] = ["ended" if t["end_row"] <= t["start_row"] + 2 * m else "open" for t in T]
+        row["ticks_it_went_on"] = [t["end_row"] - (t["start_row"] + m) for t in T]
+        # the quote's own result, from the columns added to the daily files, for the quote the trade would be closed at
+        qres, qticks, rres = [], [], []
+        for t, mp in zip(T, mark_pos):
+            a = after[int(mp)]
+            q = "best_bid" if t["side"] == "buy" else "best_ask"
+            d = a[f"after.{q}.next_change_direction"]
+            with_ = {"up": t["side"] == "buy", "down": t["side"] == "sell"}.get(d)
+            qres.append("no result" if with_ is None else ("with" if with_ else "against"))
+            qticks.append(None if with_ is None else a[f"after.{q}.next_change_ticks_between"] + 1)
+            nl = a[f"after.move_in_progress_on_{q}.next_line"]
+            rres.append(nl[0] if nl and nl[0] in ("step", "ended") else "no result")
+        row[QUOTE_RESULT], row["ticks_to_the_quotes_next_change"], row[RUN_RESULT] = qres, qticks, rres
+        out[m] = row
+    return out, disp, len(res["gp"])
+
+
+def _groups(codes_list):
+    key = np.zeros(len(codes_list[0]), np.int64) if codes_list else None
+    for c in codes_list:
+        _u, key = np.unique(key * (int(c.max()) + 1) + c, return_inverse=True)
+        key = key.reshape(-1).astype(np.int64)
+    return key
+
+
+def combine_take(row: dict, result_key: str, words: tuple, base_parts: list, list32: set, depth: int) -> dict:
+    """P14c: a base, then the next piece that leaves the fewest rows on the wrong side (the 32 list tried first), again on what is
+    left, to `depth` pieces. Rows with no result are left out (counted)."""
+    a_word, b_word = words
+    keep = [i for i, w in enumerate(row[result_key]) if w in (a_word, b_word)]
+    n = len(keep)
+    y = np.array([row[result_key][i] == b_word for i in keep], bool)
+    base_sources = set().union(*[sources(b) for b in base_parts])
+    names = [k for k in row if k not in TRADE_FIELDS and not k.endswith(FIGURE) and isinstance(row[k], list) and not k.startswith("result:")
+             and k not in ("trade", "side", "direction", "kind_of_ending", "mark", "mark_position_on_tape", "start_row", "end_row",
+                           "ticks_it_went_on", "ticks_to_the_quotes_next_change", "onset_position_on_tape")]
+    cands, not_taken = [], []
+    for k in names:
+        if sources(k) & base_sources or k in base_parts:
+            continue
+        if set_aside(k):
+            not_taken.append((k, SET_ASIDE_WHY))
+            continue
+        codes, vocab = _factor([row[k][i] for i in keep]) if n else (np.zeros(0, np.int64), [])
+        if len(vocab) < 2:
+            not_taken.append((k, "one reading only on these rows"))
+        elif len(vocab) > n // 2:
+            not_taken.append((k, "a name of the row: more readings than half the rows"))
+        else:
+            cands.append((k, codes, len(vocab)))
+    base_codes = [_factor([row[b][i] for i in keep])[0] for b in base_parts]
+    joint = _groups(base_codes) if n else np.zeros(0, np.int64)
+
+    def wrong_of(j):
+        a = np.bincount(j[~y], minlength=int(j.max()) + 1) if n else np.zeros(1, int)
+        b = np.bincount(j[y], minlength=int(j.max()) + 1) if n else np.zeros(1, int)
+        return int(np.minimum(a, b).sum())
+
+    def cells(j, pieces_taken):
+        out = []
+        for g in range(int(j.max()) + 1 if n else 0):
+            rows_g = np.nonzero(j == g)[0]
+            first = keep[rows_g[0]]
+            out.append([row[b][first] for b in base_parts] + [row[pn][first] for pn in pieces_taken] +
+                       [int((~y[rows_g]).sum()), int(y[rows_g].sum())])
+        return out
+    taken, depths = [], []
+    wrong = wrong_of(joint) if n else 0
+    depths.append(dict(depth=0, piece="(the base)", block="", right=n - wrong, wrong=wrong, next_four_32_list=[], next_four_other=[],
+                       cells=cells(joint, [])))
+    for d in range(1, depth + 1):
+        if wrong == 0 or n == 0:
+            break
+        a_ = np.bincount(joint[~y], minlength=int(joint.max()) + 1)
+        b_ = np.bincount(joint[y], minlength=int(joint.max()) + 1)
+        act = ((a_ > 0) & (b_ > 0))[joint]                  # rows in groups that hold both results: the only ones a piece can still move
+        _u, jj = np.unique(joint[act], return_inverse=True)
+        jj = jj.reshape(-1)
+        ya = y[act]
+        scored = []
+        for order_i, (k, codes, K) in enumerate(cands):
+            if k in taken:
+                continue
+            key = jj * K + codes[act]
+            size = (int(jj.max()) + 1) * K
+            w = int(np.minimum(np.bincount(key[~ya], minlength=size), np.bincount(key[ya], minlength=size)).sum())
+            scored.append((w, order_i, k))
+        scored.sort()
+        b32 = [x for x in scored if x[2] in list32]
+        other = [x for x in scored if x[2] not in list32]
+        pick = next((x for x in b32 if x[0] < wrong), None) or next((x for x in other if x[0] < wrong), None)
+        four = lambda L: [dict(reading=x[2], wrong_after=x[0]) for x in L[:4]]
+        if pick is None:
+            depths.append(dict(depth=d, piece="(none leaves fewer rows on the wrong side)", block="", right=n - wrong, wrong=wrong,
+                               next_four_32_list=four(b32), next_four_other=four(other), cells=cells(joint, taken)))
+            break
+        k = pick[2]
+        codes = next(c for kk, c, K in cands if kk == k)
+        taken.append(k)
+        K = max(c[2] for c in cands if c[0] == k)
+        _u, joint = np.unique(joint * K + codes, return_inverse=True)
+        joint = joint.reshape(-1).astype(np.int64)
+        wrong = pick[0]
+        depths.append(dict(depth=d, piece=k, block="32 list" if k in list32 else "other", right=n - wrong, wrong=wrong,
+                           next_four_32_list=four(b32), next_four_other=four(other), cells=cells(joint, taken)))
+    return dict(rows=n, left_out_for_no_result=len(row[result_key]) - n, base=base_parts, pieces=taken, depths=depths, not_taken=not_taken,
+                kept_rows=keep, y=y.tolist())
+
+
+def _mark_bases(names: set, text_list):
+    alias = {"dipole": DIPOLE_COL_REL, "bid run": BID_RUN, "ask run": ASK_RUN, "CX03": r32.RULE_READING.format(id="CX03") + REL,
+             "CX04": r32.RULE_READING.format(id="CX04") + REL}
+    out = []
+    for text in text_list:
+        parts = [alias.get(x.strip(), x.strip()) for x in text.split(" & ")]
+        checks.need(all(p in names for p in parts), "a base reading is not laid: %s" % [p for p in parts if p not in names])
+        out.append((text, parts))
+    return out
+
+
+DIPOLE_COL_REL = DIPOLE + REL
+
+
+def _lean_cells(depth_cells):
+    """cell words -> the result side that has more rows (the first result word on a tie)."""
+    return {tuple(c[:-2]): (1 if c[-1] > c[-2] else 0) for c in depth_cells}
+
+
+def lay_one(row, result_key, words, take_found) -> list:
+    """The pieces found on another trade day, in the same order, counted on this one."""
+    a_word, b_word = words
+    keep = [i for i, w in enumerate(row[result_key]) if w in (a_word, b_word)]
+    y = np.array([row[result_key][i] == b_word for i in keep], bool)
+    lines, prev_right, stop, per_depth = [], None, None, {}
+    for dep in take_found["depths"]:
+        names = take_found["base"] + take_found["pieces"][:dep["depth"]]
+        if not all(nm in row for nm in names):
+            lines.append(dict(depth=dep["depth"], right_found=dep["right"], wrong_found=dep["wrong"], right_here=None, wrong_here=None,
+                              not_covered_here=None, word="a piece is not laid on this trade day", rows=len(keep)))
+            continue
+        lean = _lean_cells(dep["cells"])
+        right = wrong = missing = 0
+        bad = []
+        for pos_, i in enumerate(keep):
+            cell = tuple(row[nm][i] for nm in names)
+            if cell not in lean:
+                missing += 1
+                bad.append((i, cell, "no lean found for this joint reading"))
+            elif lean[cell] == int(y[pos_]):
+                right += 1
+            else:
+                wrong += 1
+                bad.append((i, cell, "on the wrong side of its joint reading's lean"))
+        per_depth[dep["depth"]] = bad
+        word = ("the base" if dep["depth"] == 0 else "adds right rows here" if prev_right is not None and right > prev_right else "adds no right rows here")
+        if word == "adds no right rows here" and stop is None:
+            stop = dep["depth"] - 1
+        lines.append(dict(depth=dep["depth"], right_found=dep["right"], wrong_found=dep["wrong"], right_here=right, wrong_here=wrong,
+                          not_covered_here=missing, word=word, rows=len(keep)))
+        prev_right = right
+    if stop is None:
+        stop = take_found["depths"][-1]["depth"] if take_found["depths"] else 0
+    for ln in lines:
+        ln["stop_depth_here"] = stop
+    return lines, [dict(zip(("row", "joint_reading", "why"), b)) for b in per_depth.get(stop, [])], stop
+
+
+def run_marks(day, rows_folder, arcs_folder, after_folder, out, marks=MARKS, depth=6, bases=None, lay_order=()):
+    started = time.monotonic()
+    day = str(day).replace("-", "")
+    rows_folder, arcs_folder, after_folder, out = Path(rows_folder).resolve(), Path(arcs_folder).resolve(), Path(after_folder).resolve(), Path(out).resolve()
+    for folder, what in ((rows_folder, "--rows"), (arcs_folder, "--arcs"), (after_folder, "--after")):
+        checks.need(out != folder and folder not in out.parents, f"--out {out} is inside {what} {folder}: nothing is written")
+    rows, disp, ticks = marks_rows(rows_folder, day, arcs_folder, after_folder, marks)
+    names = set(rows[marks[0]])
+    list32 = (r32.readings_named() | {r32.RULE_READING.format(id=i) + x for i in r32.rule_ids() if i.startswith("CX") for x in ("", REL)}) & names
+    chosen = _mark_bases(names, bases or DEFAULT_MARK_BASES)
+    takes = []
+    for text, parts in chosen:
+        for m in marks:
+            for d in ("up", "down"):
+                sub = {k: [v[i] for i in range(len(v)) if rows[m]["direction"][i] == d] for k, v in rows[m].items() if isinstance(v, list)}
+                for result_key, words in RESULTS:
+                    t = combine_take(sub, result_key, words, parts, list32, depth)
+                    t.update(base_text=text, mark=m, direction=d, result=result_key, words=words, tag=tag_of_marks(parts))
+                    takes.append(t)
+    laid, unexplained = [], []
+    for folder in list(lay_order):
+        for f in sorted(Path(folder).glob("research-combine-take-*.json")):
+            j = json.loads(f.read_text())
+            for tk in j["takes"]:
+                if tk["mark"] not in rows:
+                    continue
+                sub = {k: [v[i] for i in range(len(v)) if rows[tk["mark"]]["direction"][i] == tk["direction"]] for k, v in rows[tk["mark"]].items() if isinstance(v, list)}
+                lines, bad, stop = lay_one(sub, tk["result"], tuple(tk["words"]), tk)
+                for line in lines:
+                    laid.append(dict(line, found_on=j["trade_day"], base=tk["base_text"], mark=tk["mark"], direction=tk["direction"], result=tk["result"]))
+                for b in bad:
+                    unexplained.append([j["trade_day"], tk["base_text"], tk["mark"], tk["direction"], tk["result"], stop, sub["trade"][b["row"]],
+                                        sub[tk["result"]][b["row"]], " ; ".join(b["joint_reading"]), b["why"]])
+    out.mkdir(parents=True, exist_ok=True)
+    written, made = [], []
+
+    def note(path, n, **more):
+        made.append(path)
+        written.append(dict(path=path.name, rows=n, bytes=path.stat().st_size, sha256=_sha(path), source=SOURCE, to_be_placed=PLACE,
+                            why="a trade's length and the quote's next change are known only afterwards", **more))
+    try:
+        keys = list(rows[marks[0]])
+        stacked = {k: sum((rows[m][k] for m in marks), []) for k in keys}
+        p = out / f"research-combine-marks-{day}.parquet"
+        pq.write_table(pa.table({k: pa.array(v) for k, v in stacked.items()}), p, compression="zstd")
+        note(p, len(stacked["trade"]))
+        p = out / f"research-combine-marks-dispositions-{day}.csv"
+        note(p, _csv(p, list(disp[0]), [list(d.values()) for d in disp]))
+        p = out / f"research-combine-take-{day}.csv"
+        lines = []
+        for t in takes:
+            for dep in t["depths"]:
+                lines.append([t["base_text"], t["mark"], t["direction"], t["result"], t["rows"], t["left_out_for_no_result"], dep["depth"], dep["piece"],
+                              dep["block"], dep["right"], dep["wrong"], json.dumps(dep["next_four_32_list"]), json.dumps(dep["next_four_other"])])
+        note(p, _csv(p, ["base", "mark_ticks", "direction", "result", "rows", "rows_with_no_result", "depth", "piece_taken", "block", "right", "wrong",
+                         "next_four_32_list", "next_four_other"], lines))
+        p = out / f"research-combine-take-{day}.json"
+        p.write_text(json.dumps(dict(trade_day=day, depth_bound=depth, marks=list(marks), takes=[
+            {k: v for k, v in t.items() if k not in ("kept_rows", "y")} for t in takes]), indent=1, default=str))
+        note(p, len(takes))
+        p = out / f"research-combine-take-not-taken-{day}.csv"
+        seen = {}
+        for t in takes:
+            for k, why in t["not_taken"]:
+                seen.setdefault(k, why)
+        note(p, _csv(p, ["reading", "why_it_is_not_taken"], [[k, v] for k, v in seen.items()]))
+        if laid:
+            for f in sorted({x["found_on"] for x in laid}):
+                p = out / f"research-combine-take-laid-from-{f}-on-{day}.csv"
+                mine = [x for x in laid if x["found_on"] == f]
+                note(p, _csv(p, list(mine[0]), [list(x.values()) for x in mine]))
+                p = out / f"research-combine-take-unexplained-from-{f}-on-{day}.csv.gz"
+                note(p, _csv(p, ["found_on", "base", "mark_ticks", "direction", "result", "stop_depth_here", "trade", "result_here", "joint_reading", "why"],
+                             [u for u in unexplained if u[0] == f], gz=True),
+                     all_readings_of_each_row="in research-combine-marks-%s.parquet, by (mark, trade)" % day)
+        _write_pieces_table(out, day, note)
+    except BaseException:
+        for q in made:
+            q.unlink(missing_ok=True)
+        raise
+    receipt = dict(
+        what="the readings made while a trade is open, laid against the program's result and the quote's own; counts only; PROVISIONAL AND GROSS",
+        trade_day=day, marks=list(marks), marks_are="counts of ticks of the daily file after the trade's start, Greg's to change (--marks)",
+        depth_bound=depth, depth_bound_is="a bound on the work, not a finding", why_two_results=WHY_TWO_RESULTS,
+        rows_by_mark={m: len(rows[m]["trade"]) for m in marks}, bases=[t for t, _p in chosen], ticks_read=ticks,
+        set_aside_readings=[n for n in names if set_aside(n)], set_aside_why=SET_ASIDE_WHY,
+        stop="a piece is kept only if it leans the same way on the other trade days: see the take-laid files, the first depth that adds no right rows there",
+        files=written, seconds=round(time.monotonic() - started, 1),
+        peak_memory_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1))
+    (out / f"research-combine-marks-RECEIPT-{day}.json").write_text(json.dumps(receipt, indent=1, default=str))
+    return dict(receipt=receipt, rows=rows, takes=takes, laid=laid)
+
+
+def tag_of_marks(parts):
+    return "marks-" + tag_of(parts).replace("+", "_")
 
 
 if __name__ == "__main__":
