@@ -32,7 +32,8 @@ class Stop(BaseException):
 def modules(tmp_path_factory):
     if not (PLATFORM / "paper_platform" / "run.py").exists():
         pytest.skip(f"no platform working copy at {PLATFORM}")
-    sys.path.insert(0, str(PLATFORM))
+    if str(PLATFORM) not in sys.path:
+        sys.path.append(str(PLATFORM))      # after the Markets checkout: `root` is the Markets one, as the row checks have it
     import paper_platform.run as new
     text = subprocess.run(["git", "-C", str(PLATFORM), "show", f"{BEFORE}:paper_platform/run.py"],
                           capture_output=True, text=True)
