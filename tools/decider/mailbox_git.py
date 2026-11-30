@@ -32,6 +32,7 @@ from pathlib import Path
 PREFIX = "decider-mailbox/"
 BRANCH_RE = re.compile(r"decider-mailbox/[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*")
 QUESTION, ANSWER, CLOSED = "question.json", "answer.json", "closed.json"
+JOURNAL = "journal/events.jsonl"      # the run's journal, carried beside the questions (off unless --journal is given)
 LOCAL = "mailbox"
 TRIES = 5
 IDENTITY = ["-c", "user.name=decider-mailbox", "-c", "user.email=decider-mailbox@invalid", "-c", "commit.gpgsign=false"]
@@ -97,7 +98,7 @@ def held(work, leaf):
     return folder_files(work, leaf)
 
 
-def push_files(work, remote, branch, wanted_for, message):
+def push_files(work, remote, branch, wanted_for, message, journal=None):
     """Put the files `wanted_for(held_questions, held_answers)` names (a {relative path: source path} each time the branch is
     seated again) onto the branch and push. -> (the relative paths pushed, the refusals {path: reason})."""
     for attempt in range(TRIES):
@@ -111,6 +112,19 @@ def push_files(work, remote, branch, wanted_for, message):
                     refused[rel] = "the branch holds this file with other bytes: neither is rewritten"
                 continue
             new[rel] = src
+        if journal is not None:
+            # the journal only grows: what the branch holds must be the first bytes of the file; a longer file goes out whole
+            mine, there = Path(journal).read_bytes(), Path(work) / JOURNAL
+            if not there.is_file():
+                new[JOURNAL] = journal
+            elif mine == there.read_bytes():
+                pass
+            elif mine.startswith(there.read_bytes()):
+                new[JOURNAL] = journal
+            elif there.read_bytes().startswith(mine):
+                pass                                   # the branch is ahead of this file: nothing is taken back
+            else:
+                refused[JOURNAL] = "the branch holds a journal that is not the first bytes of this one: neither is rewritten"
         if not new:
             return [], refused
         for rel, src in new.items():
@@ -147,23 +161,24 @@ def _place_all(mailbox, work, leaf, only=None, refused=None):
     return placed
 
 
-def runner_pass(mailbox, work, remote, branch):
+def runner_pass(mailbox, work, remote, branch, journal=None):
     check_branch(branch)
     questions = folder_files(mailbox, QUESTION)
     pushed, refused = push_files(
         work, remote, branch, lambda: ({f"q-{n}/{QUESTION}": p for n, p in questions.items()}, {}),
-        "questions")
+        "questions", journal=journal)
     # `work` now holds what the branch held when the pass ended (the push, or the fetch when there was nothing to push)
     placed = _place_all(mailbox, work, ANSWER, only=set(questions), refused=refused)
     unanswered = sorted(n for n in folder_files(mailbox, QUESTION) if n not in folder_files(mailbox, ANSWER))
     # a question the run gave up waiting for has `closed.json` (MailboxDecider): an answer placed into it is kept and listed apart
     late = [n for n in placed if (Path(mailbox) / f"q-{n}" / CLOSED).is_file()]
-    return dict(side="runner", branch=branch, questions_pushed=sorted(int(r.split("/")[0][2:]) for r in pushed),
+    return dict(side="runner", branch=branch, questions_pushed=sorted(int(r.split("/")[0][2:]) for r in pushed if r.startswith("q-")),
                 answers_placed=[n for n in placed if n not in late], placed_after_the_question_was_closed=late,
-                waiting_for_an_answer=unanswered, refused=refused)
+                waiting_for_an_answer=unanswered, refused=refused,
+                journal_bytes_on_the_branch=(Path(work) / JOURNAL).stat().st_size if (Path(work) / JOURNAL).is_file() else None)
 
 
-def session_pass(mailbox, work, remote, branch):
+def session_pass(mailbox, work, remote, branch, journal_to=None):
     check_branch(branch)
     seat(work, remote, branch)
     refused = {}
@@ -176,13 +191,22 @@ def session_pass(mailbox, work, remote, branch):
 
     pushed, more = push_files(work, remote, branch, wanted, "answers")
     refused.update(more)
+    received = None
+    if journal_to is not None and (Path(work) / JOURNAL).is_file():
+        # what `tools.decider.serve --journal` reads: the runner's journal as the branch holds it, whole, moved into place
+        journal_to = Path(journal_to)
+        journal_to.parent.mkdir(parents=True, exist_ok=True)
+        if not journal_to.is_file() or journal_to.read_bytes() != (Path(work) / JOURNAL).read_bytes():
+            shutil.copyfile(Path(work) / JOURNAL, str(journal_to) + ".part")
+            os.replace(str(journal_to) + ".part", journal_to)
+        received = journal_to.stat().st_size
     off_branch = sorted(n for n in answers if n not in held(work, QUESTION))
     for n in off_branch:
         refused[f"q-{n}/{ANSWER}"] = "an answer for a question the branch does not hold: not pushed"
     waiting = sorted(n for n in held(work, QUESTION) if n not in held(work, ANSWER))
     return dict(side="session", branch=branch, questions_placed=got,
-                answers_pushed=sorted(int(r.split("/")[0][2:]) for r in pushed), waiting_for_an_answer=waiting,
-                refused=refused)
+                answers_pushed=sorted(int(r.split("/")[0][2:]) for r in pushed if r.startswith("q-")), waiting_for_an_answer=waiting,
+                refused=refused, journal_bytes_received=received)
 
 
 def watch(one_pass, poll_s, stop_after_s, done=lambda report: False, clock=time.monotonic, sleep=time.sleep):
@@ -202,6 +226,8 @@ def main(argv=None):
     ap.add_argument("--work", type=Path, required=True, help="a scratch git folder of this program's own, outside the mailbox")
     ap.add_argument("--remote", required=True, help="a git remote name, path or URL, as the caller's git takes it")
     ap.add_argument("--branch", required=True, help=f"must begin {PREFIX}")
+    ap.add_argument("--journal", type=Path, help="runner: the run's journal file (events.jsonl), carried beside the questions, append-only")
+    ap.add_argument("--journal-to", type=Path, help="session: where the carried journal is written (give it to serve --journal)")
     ap.add_argument("--watch", action="store_true", help="pass after pass; needs --stop-after-s")
     ap.add_argument("--poll-s", type=float, default=2.0)
     ap.add_argument("--stop-after-s", type=float)
@@ -212,8 +238,11 @@ def main(argv=None):
             raise Refused("--work must be a folder outside the mailbox")
         if a.watch and (a.stop_after_s is None or a.stop_after_s <= 0 or a.poll_s <= 0):
             raise Refused("--watch needs --stop-after-s and --poll-s, both positive numbers of seconds")
+        if (a.journal and a.side != "runner") or (a.journal_to and a.side != "session"):
+            raise Refused("--journal is the runner's and --journal-to is the session's")
+        extra = dict(journal=a.journal) if a.side == "runner" else dict(journal_to=a.journal_to)
         one = runner_pass if a.side == "runner" else session_pass
-        call = lambda: one(a.mailbox, a.work, a.remote, a.branch)
+        call = lambda: one(a.mailbox, a.work, a.remote, a.branch, **extra)
         reports = watch(call, a.poll_s, a.stop_after_s) if a.watch else [call()]
     except Refused as error:
         print(f"refused: {error}", file=sys.stderr)

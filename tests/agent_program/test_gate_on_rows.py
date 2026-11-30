@@ -203,3 +203,74 @@ def test_P10_a_question_of_the_rows_goes_to_a_bare_remote_is_answered_on_the_oth
     assert given and given[0]["action"] == "skip" and given[0]["by"] == "check-end-to-end" and given[0]["applied"] is True
     assert _tree(str(remote), "decider-mailbox/end-to-end") == ["q-1/answer.json", "q-1/question.json"]
     assert _branches(str(remote)) == ["refs/heads/decider-mailbox/end-to-end"]
+
+
+# ---------------------------------------------------------------------------------------------------- P11, the journal
+@pytest.fixture(scope="module")
+def kept_journal(tmp_path_factory):
+    """The kept journal of run 9c738b13 (markets-data commit 05085359a2a77a60f9c4ebc9b0595ce815d78a36), unpacked into scratch."""
+    r = subprocess.run(["git", "-C", str(MD), "show", f"05085359a2a77a60f9c4ebc9b0595ce815d78a36:{RUN_9C73}"], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"commit 05085359 of markets-data is not in {MD}: {r.stderr.decode()[:200]}")
+    path = tmp_path_factory.mktemp("journal") / "events.jsonl"
+    path.write_bytes(gzip.decompress(r.stdout))
+    return path
+
+
+def _bare(tmp_path):
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    return str(remote)
+
+
+def test_P11_the_runner_carries_the_journal_beside_the_questions_byte_for_byte_and_the_session_side_receives_it(kept_journal, real, tmp_path):
+    box, seqs = real
+    remote, runner, session = _bare(tmp_path), tmp_path / "rbox", tmp_path / "sbox"
+    (runner / f"q-{seqs[0]}").mkdir(parents=True)
+    (runner / f"q-{seqs[0]}" / "question.json").write_bytes((box / f"q-{seqs[0]}" / "question.json").read_bytes())
+    got = mg.runner_pass(runner, tmp_path / "rw", remote, BRANCH, journal=kept_journal)
+    assert got["journal_bytes_on_the_branch"] == kept_journal.stat().st_size
+    there = tmp_path / "carried" / "events.jsonl"
+    seen = mg.session_pass(session, tmp_path / "sw", remote, BRANCH, journal_to=there)
+    assert seen["journal_bytes_received"] == kept_journal.stat().st_size and sha(there) == sha(kept_journal)
+    assert "journal/events.jsonl" in _tree(remote)
+    assert mg.session_pass(session, tmp_path / "sw", remote, BRANCH, journal_to=there)["journal_bytes_received"] == kept_journal.stat().st_size
+
+
+def test_P11_the_journal_is_only_added_to_a_longer_file_goes_out_beside_the_shorter_one_a_changed_one_is_refused(kept_journal, tmp_path):
+    whole = kept_journal.read_bytes()
+    cut = whole.rfind(b"\n", 0, len(whole) // 2) + 1              # the first half, ending at a whole line
+    remote, runner = _bare(tmp_path), tmp_path / "rbox"
+    runner.mkdir()
+    part = tmp_path / "part.jsonl"
+    part.write_bytes(whole[:cut])
+    assert mg.runner_pass(runner, tmp_path / "rw", remote, BRANCH, journal=part)["journal_bytes_on_the_branch"] == cut
+    assert mg.runner_pass(runner, tmp_path / "rw", remote, BRANCH, journal=kept_journal)["journal_bytes_on_the_branch"] == len(whole)
+    # change: ONE byte of the first line of the real journal is changed (the "r" of "run" becomes "R"); the rest is the real journal
+    changed = tmp_path / "changed.jsonl"
+    changed.write_bytes(b"{\"Run" + whole[5:])
+    report = mg.runner_pass(runner, tmp_path / "rw", remote, BRANCH, journal=changed)
+    assert "journal/events.jsonl" in report["refused"] and report["journal_bytes_on_the_branch"] == len(whole)
+    on_branch = subprocess.run(["git", "--git-dir", remote, "show", f"{BRANCH}:journal/events.jsonl"], capture_output=True).stdout
+    assert on_branch == whole
+
+
+def test_P11_serve_reads_the_carried_journal_when_it_is_given_one_and_the_question_names_the_runners_path(kept_journal, tmp_path):
+    from tools.decider import serve
+    from tools.kgraph import signal_packet as sp
+    srv = serve.Server.__new__(serve.Server)
+    srv.journals, srv.journal = {}, None
+    carried = tmp_path / "carried.jsonl"
+    carried.write_bytes(kept_journal.read_bytes())
+    srv.journal = carried
+    assert srv.rows("/path/on/the/runner/that/is/not/here/events.jsonl") == sp.journal_from_file(kept_journal)
+    srv.journal = None
+    with pytest.raises(OSError):
+        srv.rows("/path/on/the/runner/that/is/not/here/events.jsonl")
+
+
+def test_P11_serve_names_the_flag_and_without_it_nothing_changes():
+    from tools.decider import serve
+    import inspect
+    assert "--journal" in inspect.getsource(serve.main)
+    assert inspect.signature(serve.Server.__init__).parameters["journal"].default is None
