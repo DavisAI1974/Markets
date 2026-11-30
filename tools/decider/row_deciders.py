@@ -38,6 +38,7 @@ import time
 from pathlib import Path
 
 from tools.decider import feed_rows as fr
+from tools.decider import closing_options as co
 from tools.decider import row_feed as rf
 from tools.decider.programs import decider_v2
 from tools.kgraph import known_at as ka
@@ -228,6 +229,8 @@ class Driver:
 
     def __init__(self, rows_folder, trade_day, from_ns, to_ns, feed, source, scratch=None):
         self.walk = fr.Walk(rows_folder, trade_day, from_ns, to_ns, warm_ns=None, scratch=scratch)
+        self.to_ns = to_ns
+        self.holds, self._catalogue = [], None
         self.ticks_iter = iter(self.walk)
         self.feed, self.source, self.from_ns = feed, source, from_ns
         self.decider = Decider(self)
@@ -268,7 +271,7 @@ class Driver:
     # --- the session side
     def attach(self, session):
         self.session = session
-        self.files = {n: (session.folder / f"{n}.jsonl").open("x", encoding="utf8", newline="\n") for n in ("ticks", "signals")}
+        self.files = {n: (session.folder / f"{n}.jsonl").open("x", encoding="utf8", newline="\n") for n in ("ticks", "signals", "holds")}
         self.pending = None
         for name in ("market",):
             setattr(session.execution, name, self._timed(getattr(session.execution, name), "venue_ns"))
@@ -285,6 +288,41 @@ class Driver:
 
     def on_event(self, event):
         self.rows.append(event)
+
+    def hold(self, question):
+        """THE HAND-OVER (ticket 50, P3): the platform's hold call, asked at every tick of an open trade under the decider-call plan
+        (paper_execution.ask_hold_calls). Every entry of the register (tools/decider/closing_options.py) is read at this tick and the
+        answer holds every entry with its disposition; HOW IT PICKS is `closing_options.picking_as_run_9c738b13`, unchanged from the
+        run 9c738b13. A stay is journaled by the platform like a close. The record of the call, with the entries' sayings against the
+        second decider's own answer on the whole packet at this tick, goes to holds.jsonl."""
+        tick = self.tick
+        ex = self.session.execution
+        rule, key = question["rule"], question["trade_id"]
+        sig = next((r for r in reversed(self.rows) if r["kind"] == "signal" and r.get("action") == "open"
+                    and r.get("trade_id") == key and r.get("rule") == rule), None)
+        lines = None
+        if tick is not None and sig is not None:
+            lines = build_packet(sig, self.rows, sig["run"], tick, self.prev_tick, None)["lines"]
+        if self._catalogue is None:
+            from paper_platform.rulebook import catalogue
+            self._catalogue = catalogue()
+        venue = ex.venues[rule]
+        held = venue.inventory[key]
+        quote = question["best_bid"] if held > 0 else question["best_offer"]
+        state = co.AtTick(question=question, tick=tick, before_tick=self.prev_tick, lines=lines, rule_spec=self._catalogue.get(rule),
+                          stretch_end_ns=self.to_ns,
+                          also_before_profit=lambda: ex._give_back_state(venue, key, held, quote, ex.decider_give_back, True))
+        entries = co.read_all(state)
+        action, picked, options = co.picking_as_run_9c738b13(entries)
+        record = dict(trade_id=key, rule=rule, position=None if tick is None else tick.position,
+                      received=question["received"], entries=[dict(name=e["name"], says=e["says"]) for e in entries],
+                      picking=co.PICKING_IN_FORCE, compared=lines is not None)
+        if lines is not None:
+            record.update(co.compare_with_whole(state, entries))
+        else:      # a manager's trade (id "<parent's>/<manager>") has no opening signal line of its own: its entries say so
+            record["not_compared"] = "no opening signal line of the trade's own to ask the second decider with"
+        self.holds.append(record)
+        return dict(action=action, picked=picked, options=options, picking=co.PICKING_IN_FORCE)
 
     def position_now(self):
         return [dict(rule=rule, trade=str(key), quantity=qty) for rule, venue in self.session.execution.venues.items()
@@ -394,6 +432,8 @@ class Driver:
             self._write(self.pending)
         for s in self.signals:
             self.files["signals"].write(json.dumps(s, default=str) + "\n")
+        for h in self.holds:
+            self.files["holds"].write(json.dumps(h, default=str) + "\n")
         for f in self.files.values():
             f.close()
         if next(self.ticks_iter, None) is not None:

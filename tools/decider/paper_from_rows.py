@@ -103,12 +103,12 @@ class Source:
             yield message
 
 
-def build_session(args, day, plan, plan_source, source, go, decider=None, on_event=None):
+def build_session(args, day, plan, plan_source, source, go, decider=None, on_event=None, hold_call=None):
     fr.load_engine(args.platform)
     from paper_platform.session import Session
     return Session(args.data, day, message_budget=LIFTED, output_budget=LIFTED, execution_plan=plan, plan_source=plan_source,
                    paced_from_ns=args.from_ns, source=source, no_clock_stop=True, decider=decider, on_event=on_event,
-                   go=go)
+                   go=go, hold_call=hold_call)
 
 
 def run_session(session, to_ns, step=None):
@@ -230,7 +230,8 @@ def run(args, parser, finish=None, _page=None) -> int:
     source = Source(feed, args.from_ns, to_bound, pace=args.pace)
     began = time.monotonic_ns()
     driver = rd.Driver(args.rows, day, args.from_ns, to_bound, feed, source)
-    session = build_session(args, day, plan, plan_source, source, go, decider=driver.decider, on_event=driver.on_event)
+    session = build_session(args, day, plan, plan_source, source, go, decider=driver.decider, on_event=driver.on_event,
+                           hold_call=driver.hold if (plan.get("exit") or {}).get("decider_call") else None)
     driver.attach(session)
     writer = page = None
     if args.publish_url:
