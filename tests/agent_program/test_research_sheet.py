@@ -222,6 +222,10 @@ def test_the_file_beside_the_rows_holds_the_same_stored_values_when_every_row_af
         if hasattr(a, "indices"):
             assert a.indices.to_pylist()[:2000] == b.indices.to_pylist(), n
             assert a.dictionary.to_pylist()[:len(b.dictionary)] == b.dictionary.to_pylist(), n
+            used = sorted({i for i in b.indices.to_pylist() if i is not None})          # the word list holds only words a written row used,
+            assert used == list(range(len(b.dictionary))), n
+            first_seen = sorted({i for i in a.indices.to_pylist()[:2000] if i is not None})   # and it is exactly the words the first 2,000 rows used
+            assert b.dictionary.to_pylist() == [a.dictionary.to_pylist()[i] for i in first_seen], n
             seen += len(b.dictionary)
         else:
             assert a.to_pylist()[:2000] == b.to_pylist(), n
