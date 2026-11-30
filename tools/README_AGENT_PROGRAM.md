@@ -83,6 +83,15 @@ Tokens are estimated at 4 characters a token.
 - A read of one document into claims: the harness reported 68,474 to 112,121 tokens for a read by the builder on
   Sonnet (171 to 379 lines) and 165,778 and 167,042 for a read by a general agent on Haiku (138 and 160 lines).
 
+## A whole document in three commands (the reading driver, `tools/kgraph/read_driver.py`)
+
+The steps below, for a document of many pieces, as three kept commands (the main session gives each reader its pieces between the first
+and the second): `python3 -m tools.kgraph.read_driver plan-read --doc markets-data:<path>#L<a>-L<b> --max-bytes 15500 --out <dir> --readers K
+--first-run NNNN [--only-unread]` makes the pieces and deals them in order to K readers (one `reader-run-NNNN.json` each); `python3 -m tools.kgraph.read_driver take-all --dir <dir>
+--transcripts <folder of run-NNNN.jsonl[.gz] | NNNN=<file> ...> --out graph/reads` takes every piece's answer, one line a piece, taken or refused with the
+reason, never stopping at a refusal (a refused piece is read again); `python3 -m tools.kgraph.read_driver load-all --dir <dir> --reads graph/reads` loads every taken piece in the
+document's order and says which pieces of the deal are still not loaded.
+
 ## A new reader's run, step by step (stage 4b)
 
 1. Cut the document into pieces a reader can answer, one brief and one pieces file for each piece: `python3 -m tools.kgraph.extract
