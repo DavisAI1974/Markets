@@ -49,14 +49,30 @@ def classify(name: str):
     return "document", "documents"
 
 
+AFTERWARDS = "afterwards"
+
+
+def unread_afterwards(folder: Path) -> dict | None:
+    """The subfolder `afterwards/` at the TOP of a trade day's folder of daily files (Greg, 2026-11-30: "afterwards subfolder"),
+    where what is known only afterwards is kept. The feed never opens it. Returns {folder, files} (files counted by name only,
+    nothing opened), or None when there is no such folder."""
+    top = Path(folder) / AFTERWARDS
+    if not top.is_dir():
+        return None
+    return dict(folder=f"{AFTERWARDS}/", files=sum(1 for p in top.rglob("*") if p.is_file()))
+
+
 def layer_files(folder: Path, trade_day: dt.date) -> dict:
     """{layer: (kind, [paths in part order])} for every stored file of the trade day under `folder`. THE WALL: a file known only
-    afterwards is REFUSED, never skipped and never taken: any file whose name begins `after-ticks-` (what `root/research_after.py`
+    afterwards is REFUSED, never skipped and never taken, ANYWHERE BUT the subfolder `afterwards/` at the top of the folder (that
+    one is never opened and the walk's receipt says it was left unread): any file whose name begins `after-ticks-` (what `root/research_after.py`
     writes) and any parquet file, wherever under the folder it lies, that has a column whose name begins `after.`."""
     tag = f"{trade_day:%Y%m%d}"
     out: dict = {}
     for path in sorted(p for p in Path(folder).rglob("*") if p.is_file()):
         rel = path.relative_to(folder).as_posix()
+        if rel.split("/")[0] == AFTERWARDS:
+            continue                    # the subfolder `afterwards/` at the top of the folder is never opened (see unread_afterwards)
         checks.need(not path.name.startswith("after-ticks-"),
                     f"{rel}: a file known only afterwards (its name begins `after-ticks-`) is in the trade day's folder: refused")
         if path.name.endswith(".parquet"):
@@ -145,6 +161,11 @@ class Walk:
     # ------------------------------------------------------------------ what each stored layer is
     def _plan(self):
         self.not_handed, self.kept_back, self.handed = {}, {}, ["rows"]
+        self.left_unread = unread_afterwards(self.rows_folder)
+        if self.left_unread:
+            n = self.left_unread["files"]
+            self.not_handed[f"{AFTERWARDS}/"] = (f"the subfolder `{AFTERWARDS}/` of the daily files holds {n} file{'s' if n != 1 else ''} "
+                                                 "known only afterwards: left unread, never opened")
         self._tick, self._fact = {}, {}
         by_kind = ka.split("rows", self.columns)             # the rows file goes through the table like every other layer
         self.row_kinds = {c: k for k, cols in by_kind.items() for c in cols}

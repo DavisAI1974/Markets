@@ -544,3 +544,66 @@ def test_r1_a_file_known_only_afterwards_is_refused_by_name_not_skipped(folder, 
     by_column = _tree_with(folder, tmp_path / "copy-by-column", {"later/calc-made-later-20231002-part000.parquet": part})
     with pytest.raises(checks.CheckFailed, match="calc-made-later-20231002-part000.parquet"):
         fr.layer_files(by_column, DAY)
+
+
+# ------------------------------------------------------------------------------------------------ P0 (run 464): the `afterwards/` subfolder
+# Greg, 2026-11-30: "afterwards subfolder". What is known only afterwards lives in `afterwards/` at the top of a trade day's
+# folder of daily files. The feed never reads it and says so; the same file anywhere else still stops the feed.
+REAL_AFTER = Path("/home/user/out/after/20231002/after-ticks-20231002-part000.parquet")
+SCRATCH = Path("/home/user/tmp-pytest/464")
+
+
+def _real_after():
+    if not REAL_AFTER.exists():
+        pytest.skip(f"the real after-ticks part {REAL_AFTER} is not on this machine")
+    return REAL_AFTER
+
+
+def _walk_values(folder, to_ns):
+    w = fr.walk(folder, DAY, FROM_NS, to_ns)
+    try:
+        ticks = list(w)
+        return w, [(t.position, t.received_ns, t.row, t.per_tick, t.facts) for t in ticks]
+    finally:
+        w.close()
+
+
+def test_p0_the_afterwards_folder_is_never_read_and_the_receipt_names_it(folder, to_ns):
+    import shutil
+    part = _real_after()
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    copy = _tree_with(folder, Path(__import__("tempfile").mkdtemp(dir=SCRATCH)), {})
+    try:
+        w0, without = _walk_values(copy, to_ns)
+        assert "afterwards/" not in w0.not_handed and w0.left_unread is None
+        (copy / "afterwards").mkdir()
+        shutil.copy(part, copy / "afterwards" / part.name)
+        w1, with_it = _walk_values(copy, to_ns)
+        assert with_it == without and w1.handed == w0.handed
+        assert {k: v for k, v in w1.not_handed.items() if k != "afterwards/"} == w0.not_handed
+        assert w1.left_unread == dict(folder="afterwards/", files=1)
+        assert "left unread" in w1.not_handed["afterwards/"] and "1 file" in w1.not_handed["afterwards/"]
+    finally:
+        shutil.rmtree(copy, ignore_errors=True)
+
+
+def test_p0_the_same_file_at_the_top_or_in_any_other_folder_still_stops_the_feed(folder, to_ns):
+    import shutil
+    from root import checks
+    part = _real_after()
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    for rel in (part.name, f"other/{part.name}", f"afterwards/deeper/{part.name}", f"other/afterwards/{part.name}",
+                "later/calc-made-later-20231002-part000.parquet"):
+        copy = _tree_with(folder, Path(__import__("tempfile").mkdtemp(dir=SCRATCH)), {})
+        try:
+            dest = copy / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(part, dest)
+            if rel.startswith("afterwards/deeper"):
+                # inside the top `afterwards/` nothing is read, at any depth: this one is left unread, not refused
+                assert fr.layer_files(copy, DAY)
+                continue
+            with pytest.raises(checks.CheckFailed):
+                fr.layer_files(copy, DAY)
+        finally:
+            shutil.rmtree(copy, ignore_errors=True)
