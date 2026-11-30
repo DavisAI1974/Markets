@@ -201,3 +201,43 @@ def test_t1_a_whole_answer_for_one_piece_is_taken_whatever_became_of_the_readers
     assert extract.main(["take", "--transcript", str(t), "--pieces", str(pieces_file), "--out", str(tmp_path / "p.json")]) == 0
     said = capsys.readouterr().out
     assert "cut off at the output limit" in said and "L11254-L11299" in said
+
+
+# ---- T6: the count stated against EACH line range of a hand-back (the real figures of run 479's hand-back, written the other way round) ----
+def handback_of(path):
+    out = []
+    for ln in gzip.open(path, "rt", encoding="utf-8"):
+        r = json.loads(ln)
+        c = (r.get("message") or {}).get("content")
+        if r.get("type") == "assistant" and isinstance(c, list):
+            out += [str((x.get("input") or {}).get("message", "")) for x in c if x.get("type") == "tool_use" and x.get("name") == "SubagentHandback"]
+    return out
+
+
+def test_t6_a_hand_back_that_states_two_ranges_and_two_counts_gives_each_piece_its_own_count_and_where_it_cannot_tell_nothing_is_stated(kept):
+    d, reads = kept
+    real = handback_of(d / "run-0479.jsonl.gz")
+    assert real and "L10741-L10843" in real[-1] and "L11186-L11253" in real[-1]               # the real hand-back names both pieces
+    wanted = [p["piece"] for k in (("0479", "DECISIONS-L10741-10843"), ("0479", "DECISIONS-L11186-11253")) for p in json.loads(reads[k][0].read_text())]
+    assert extract._stated_counts(real, wanted) == {wanted[0]: 157, wanted[1]: 146}              # as it stands: the figures of STATED
+    # change: the same two figures written as one statement over both ranges ("... and ...: 157 and 146 claims"), and with one count only
+    together = ["Pieces L10741-L10843 and L11186-L11253: 157 and 146 claims. Tool calls: 12."]
+    assert extract._stated_counts(together, wanted) == {wanted[0]: 157, wanted[1]: 146}
+    assert extract._stated_counts(["L10741-L10843 and L11186-L11253: 157 claims"], wanted) == {wanted[0]: None, wanted[1]: None}
+    assert extract._stated_counts(["L10741-L10843: no figure here; L11186-L11253: 146 claims"], wanted) == {wanted[0]: None, wanted[1]: 146}
+
+
+def test_t7_run_482_answered_its_piece_twice_a_cut_off_newer_answer_never_lets_the_older_one_be_taken_in_its_place(kept, tmp_path):
+    d, reads = kept
+    pieces_file, stored = reads[("0482", "DECISIONS-L11300-11345")]
+    rows = [json.loads(ln) for ln in gzip.open(d / "run-0482.jsonl.gz", "rt", encoding="utf-8")]
+    texts = [i for i, r in enumerate(rows) if r.get("type") == "assistant" and any(x.get("type") == "text" and '"pieces"' in x["text"] for x in r["message"]["content"])]
+    assert len(texts) == 2                                            # the real transcript holds an older and a newer answer for the same piece
+    got = extract.take(d / "run-0482.jsonl.gz", pieces_file, tmp_path / "whole.json")
+    assert json.loads((tmp_path / "whole.json").read_text(encoding="utf-8")) == stored and len(got.passed_over) == 0
+    t = tmp_path / "cut.jsonl"
+    cut_transcript(d / "run-0482.jsonl.gz", t, False)                  # change: the NEWER of the two answers cut in half and stopped at the output limit
+    assert json.loads(t.read_text().splitlines()[texts[1]])["message"]["stop_reason"] == "max_tokens"
+    with pytest.raises(schema.Refused) as e:
+        extract.take(t, pieces_file, tmp_path / "o.json")
+    assert "cut off at the output limit" in str(e.value) and not (tmp_path / "o.json").exists()      # the older, whole answer is not taken in its place

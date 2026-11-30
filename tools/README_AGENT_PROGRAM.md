@@ -197,3 +197,12 @@ For the main session. Python cannot call an agent, so each trial is a handshake 
    `refs/ratchet/<loop>/trial-<n>`.
 
 Checks: `tests/agent_program/test_stage3_proposer.py` (real records; its run command only prints, no engine).
+
+## A run started again after a stop (`run_record --later-start`)
+
+A run the user stopped cannot be sent on by message, so it is started again under a new agent id; the recorder ties one run to one agent
+id and refuses a second. `run_record keep` and `append` take `--later-start EARLIER_ID[,ID]`, said out loud and never guessed: it names every
+agent id the run already has on record. `keep --later-start` keeps the transcript as `transcripts/run-NNNN.later-start-<agent id>.jsonl.gz`
+beside the run's own (never over a kept file; a start that went on keeps its earlier bytes as `.part<n>`); `append --later-start` then adds one
+line to `later-starts.jsonl` (refused until the transcript is kept, and for the same bytes twice) and leaves `agent-runs.jsonl` as it is, so
+`missing` and `auditor_called` still see one run. Without the flag the refusal stands as before.

@@ -7,10 +7,17 @@ a model; every figure is read from the transcript file, never typed in or estima
   python3 -m tools.kgraph.run_record figures --transcript <file.jsonl|.jsonl.gz>
   python3 -m tools.kgraph.run_record append  --data <markets-data> --run N --transcript <file> --agent-id ID --role R
         --stage "..." --task "..." --outcome "..." [--tokens-reported K] [--tickets a,b]
-        [--code-commit C] [--corrects "..."] [--agent-type T | --outside-roster "what it was"]
+        [--code-commit C] [--corrects "..."] [--agent-type T | --outside-roster "what it was"] [--later-start EARLIER_ID[,ID]]
   python3 -m tools.kgraph.run_record report  --transcript <file> --out <path> --title "..."
-  python3 -m tools.kgraph.run_record keep    --data <markets-data> --run N --transcript <file> --agent-id ID
+  python3 -m tools.kgraph.run_record keep    --data <markets-data> --run N --transcript <file> --agent-id ID [--later-start EARLIER_ID[,ID]]
   python3 -m tools.kgraph.run_record missing --data <markets-data> [--live <folder of transcripts>]
+
+A RUN STARTED AGAIN after a stop (a run the user stopped cannot be sent on by message) has a second agent id. `append` and `keep` take
+`--later-start EARLIER_ID[,EARLIER_ID]`, said out loud and never guessed: it names the agent id or ids the run already has on record, all
+of them. `keep --later-start` keeps the transcript as `transcripts/run-NNNN.later-start-<agent id>.jsonl.gz` beside the run's own (never
+over a kept file; a start that went on keeps its earlier bytes as `.part<n>`); `append --later-start` adds one line to
+`later-starts.jsonl` (the transcript must be kept first and be the same bytes) and leaves `agent-runs.jsonl` as it is, so the run stays
+one run for `missing` and `auditor_called`. Without the flag the refusal of a second agent id stands exactly as before.
 
 `--data` names exactly the folder given; if it holds no agent-runs.jsonl the verb refuses (it never
 falls through to another checkout). Only `append` and `keep` write, and only new files or a new line.
@@ -158,7 +165,7 @@ def _paper(data: str) -> Path:
 NO_RUN_NOTE = "the brief names no run: tied by the agent id given at launch"
 
 
-def _tie(f: dict, run: int, agent_id: str, base: Path) -> str | None:
+def _tie(f: dict, run: int, agent_id: str, base: Path, later_start: list | None = None) -> str | None:
     """The transcript is run N's if its lines' agentId is the id given at launch and its brief does not name
     another run. Returns the tie note when the brief names no run (the agent id alone ties it)."""
     if f["agent_ids"] != [agent_id]:
@@ -177,7 +184,19 @@ def _tie(f: dict, run: int, agent_id: str, base: Path) -> str | None:
             v = json.loads(p.read_text(encoding="utf-8")).get("agent_id")
             if v:
                 known.add(v)
-    if known and known != {agent_id}:
+    if later_start is not None:
+        known |= {x["agent_id"] for x in _later_starts(base)
+                   if x.get("run") == run and x.get("agent_id") and x["agent_id"] != agent_id}      # this start's own earlier lines are not an earlier start
+        if not later_start:
+            raise Refused("--later-start names no earlier agent id")
+        if not known:
+            raise Refused(f"run {run} has no agent id on record: there is no earlier start to be a later start of")
+        if agent_id in later_start or agent_id in known:
+            raise Refused(f"agent id {agent_id} is already one of run {run}'s starts: it is not a later start")
+        if set(later_start) != known:
+            raise Refused(f"--later-start names {', '.join(sorted(later_start))}; run {run} has on record {', '.join(sorted(known))} "
+                          "(every earlier agent id of the run is named, and only those)")
+    elif known and known != {agent_id}:
         raise Refused(f"run {run} is recorded with another agent id ({', '.join(sorted(known))}), not {agent_id}")
     # one transcript is one run's: the id or the bytes may not already be on record for ANOTHER run
     newest = {}
@@ -186,6 +205,9 @@ def _tie(f: dict, run: int, agent_id: str, base: Path) -> str | None:
     for r, line in newest.items():
         if r != run and line.get("agent_id") == agent_id:
             raise Refused(f"agent id {agent_id} is already on record for run {r} (its line), not run {run}")
+    for x in _later_starts(base):
+        if x.get("run") != run and x.get("agent_id") == agent_id:
+            raise Refused(f"agent id {agent_id} is already on record for run {x.get('run')} (its later-starts line), not run {run}")
     for folder, pat, what in ((base / "run-plans", r"run-(\d+)\.json", "plan"), (base / "transcripts", r"run-(\d+)\.json", "kept sidecar")):
         if folder.is_dir():
             for q in sorted(folder.glob("run-*.json")):
@@ -218,6 +240,17 @@ def _compare_with_line(f: dict, run: int, base: Path):
             raise Refused(f"run {run}'s line holds {k} {line[k]}, the transcript holds {f[k]}, which is lower; a run never shrinks")
 
 
+def _later_starts(base: Path) -> list:
+    p = base / "later-starts.jsonl"
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()] if p.exists() else []
+
+
+def _earlier_ids(a) -> list | None:
+    """--later-start's earlier agent ids (None when the flag is not given)."""
+    v = getattr(a, "later_start", None)
+    return None if v is None else [x.strip() for x in v.split(",") if x.strip()]
+
+
 def _records(base: Path) -> list:
     return [json.loads(x) for x in (base / "agent-runs.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
 
@@ -228,9 +261,12 @@ def cmd_figures(a):
 
 def cmd_append(a):
     base = _paper(a.data)
-    f = figures_of(_read_bytes(a.transcript))
-    tie_note = _tie(f, a.run, a.agent_id, base)
-    _compare_with_line(f, a.run, base)
+    raw = _read_bytes(a.transcript)
+    f = figures_of(raw)
+    later = _earlier_ids(a)
+    tie_note = _tie(f, a.run, a.agent_id, base, later)
+    if later is None:
+        _compare_with_line(f, a.run, base)
     if not (a.outcome or "").strip():
         raise Refused("the outcome is empty")
     if a.outside_roster is not None and a.agent_type is not None:
@@ -245,6 +281,8 @@ def cmd_append(a):
         agent_type = a.agent_type or a.role
         if agent_type not in ROLES:
             raise Refused(f"agent type {agent_type!r} is not one of {', '.join(ROLES)}")
+    if later is not None:
+        return _append_later_start(a, base, raw, f, later, agent_type, tie_note)
     if any(r["run"] == a.run for r in _records(base)) and not a.corrects:
         raise Refused(f"run {a.run} already has a line; give --corrects to write its next revision")
     plan_path = base / "run-plans" / f"run-{a.run:04d}.json"
@@ -315,6 +353,40 @@ def cmd_append(a):
     print(f"appended run {a.run} to {base / 'agent-runs.jsonl'}")
 
 
+def _later_stem(run: int, agent_id: str) -> str:
+    return f"run-{run:04d}.later-start-{agent_id}"
+
+
+def _append_later_start(a, base: Path, raw: bytes, f: dict, later: list, agent_type: str, tie_note) -> None:
+    sha = hashlib.sha256(raw).hexdigest()
+    gz = base / "transcripts" / (_later_stem(a.run, a.agent_id) + ".jsonl.gz")
+    if not gz.exists():
+        raise Refused(f"the transcript of this later start is not kept yet: keep it first with `keep --later-start` ({gz.name})")
+    if hashlib.sha256(gzip.decompress(gz.read_bytes())).hexdigest() != sha:
+        raise Refused(f"the kept {gz.name} holds other bytes than the transcript offered: keep it again (the start went on) before the line")
+    for x in _later_starts(base):
+        if x.get("agent_id") == a.agent_id and x.get("transcript_sha256") == sha:
+            raise Refused(f"later-starts.jsonl already holds this start's line for these bytes (run {x.get('run')}, {a.agent_id}); nothing written")
+    plan_path = base / "run-plans" / f"run-{a.run:04d}.json"
+    line = {"run": a.run, "later_start_of_the_same_run": True, "earlier_agent_ids": sorted(later), "role": a.role, "agent_id": a.agent_id,
+            "stage": a.stage, "task": a.task, "model": "+".join(f["models"]) if f["models"] else None}
+    if plan_path.exists():
+        line["plan"] = f"run-plans/run-{a.run:04d}.json"
+    line.update({"why_kept": "said out loud with --later-start: the recorder ties one run to one agent id, and the run was started again",
+                 "transcript": f"transcripts/{gz.name}", "transcript_sha256": sha, "transcript_bytes": len(raw), "transcript_lines": len(f["_lines"]),
+                 "tokens_reported": a.tokens_reported, "input_tokens": f["input_tokens"], "output_tokens": f["output_tokens"],
+                 "model_replies": f["model_replies"], "tool_calls": f["tool_calls"], "wall_clock_ms": f["wall_clock_ms"],
+                 "started_at": f["first"], "ended_at": f["last"], "hand_backs": f["hand_backs"], "agent_type": agent_type,
+                 "outcome": a.outcome})
+    if tie_note:
+        line["tie_note"] = tie_note
+    if a.tickets:
+        line["tickets"] = [t for t in a.tickets.split(",") if t]
+    with (base / "later-starts.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+    print(f"appended a later start of run {a.run} ({a.agent_id}) to {base / 'later-starts.jsonl'}; agent-runs.jsonl is as it was")
+
+
 def cmd_report(a):
     f = figures_of(_read_bytes(a.transcript))
     hb, texts = f["_hand_backs"], f["_texts"]
@@ -340,10 +412,13 @@ def cmd_keep(a):
     base = _paper(a.data)
     raw = _read_bytes(a.transcript)
     f = figures_of(raw)
-    tie_note = _tie(f, a.run, a.agent_id, base)
-    _compare_with_line(f, a.run, base)
+    later = _earlier_ids(a)
+    tie_note = _tie(f, a.run, a.agent_id, base, later)
+    if later is None:
+        _compare_with_line(f, a.run, base)
     d = base / "transcripts"
-    gz, js = d / f"run-{a.run:04d}.jsonl.gz", d / f"run-{a.run:04d}.json"
+    stem = f"run-{a.run:04d}" if later is None else _later_stem(a.run, a.agent_id)
+    gz, js = d / f"{stem}.jsonl.gz", (d / f"{stem}.json" if later is None else None)
     sha = hashlib.sha256(raw).hexdigest()
     js_parts = None
     if gz.exists():
@@ -355,14 +430,14 @@ def cmd_keep(a):
         if kept != sha:
             # the run went on: the kept bytes are a prefix of the transcript offered. The earlier part is retained
             # beside it with a part number; the whole becomes the run's transcript.
-            old = json.loads(js.read_text(encoding="utf-8")) if js.exists() else {}
+            old = json.loads(js.read_text(encoding="utf-8")) if js and js.exists() else {}
             # the next part after the highest one kept or listed, never into a gap and never over a kept part
-            nums = [int(m.group(1)) for x in d.glob(f"run-{a.run:04d}.part*.jsonl.gz")
-                    if (m := re.fullmatch(rf"run-{a.run:04d}\.part(\d+)\.jsonl\.gz", x.name))]
+            nums = [int(m.group(1)) for x in d.glob(f"{stem}.part*.jsonl.gz")
+                    if (m := re.fullmatch(rf"{re.escape(stem)}\.part(\d+)\.jsonl\.gz", x.name))]
             nums += [int(m.group(1)) for x in old.get("earlier_parts", [])
-                     if (m := re.fullmatch(rf"run-{a.run:04d}\.part(\d+)\.jsonl\.gz", x.get("file", "")))]
+                     if (m := re.fullmatch(rf"{re.escape(stem)}\.part(\d+)\.jsonl\.gz", x.get("file", "")))]
             n = max(nums, default=0) + 1
-            part = d / f"run-{a.run:04d}.part{n}.jsonl.gz"
+            part = d / f"{stem}.part{n}.jsonl.gz"
             parts = list(old.get("earlier_parts", []))
             parts.append({"file": part.name, "bytes": len(kept_raw), "lines": len(kept_raw.splitlines()), "sha256": kept,
                           "is_a_byte_prefix_of_the_whole": True})
@@ -370,20 +445,23 @@ def cmd_keep(a):
             gz.write_bytes(gzip.compress(raw, mtime=0))
             said = f"run {a.run} went on: the earlier {len(kept_raw)} bytes kept as {part.name}; the whole ({len(raw)} bytes) kept as {gz.name}"
             js_parts = parts
-        elif js.exists():
+        elif js is None or js.exists():
             print(f"run {a.run}: the same bytes are already kept; nothing new")
             return
         if kept == sha:
             said = "the same bytes were already kept without a sidecar; sidecar written"
     else:
-        if js.exists():
+        if js is not None and js.exists():
             old = json.loads(js.read_text(encoding="utf-8"))
             if old.get("sha256") != sha:
                 raise Refused(f"run {a.run} already has a kept record with another sha256 ({old.get('sha256')}); nothing rewritten")
             raise Refused(f"run {a.run} has a sidecar and no gz; nothing rewritten, look at it by hand")
         d.mkdir(parents=True, exist_ok=True)
         gz.write_bytes(gzip.compress(raw, mtime=0))
-        said = f"kept {gz} and {js}"
+        said = f"kept {gz} and {js}" if js else f"kept {gz} (a later start of run {a.run}, {a.agent_id})"
+    if js is None:
+        print(said)
+        return
     first = f["_lines"][0] if f["_lines"] else {}
     plan_path = base / "run-plans" / f"run-{a.run:04d}.json"
     plan = json.loads(plan_path.read_text(encoding="utf-8")) if plan_path.exists() else {}
@@ -537,13 +615,17 @@ def main(argv=None) -> int:
     s.add_argument("--agent-id", required=True); s.add_argument("--stage", required=True); s.add_argument("--task", required=True)
     s.add_argument("--outcome", required=True); s.add_argument("--tokens-reported", type=int)
     s.add_argument("--tickets"); s.add_argument("--code-commit"); s.add_argument("--corrects")
-    s.add_argument("--agent-type"); s.add_argument("--outside-roster"); s.set_defaults(fn=cmd_append)
+    s.add_argument("--agent-type"); s.add_argument("--outside-roster")
+    s.add_argument("--later-start", metavar="EARLIER_ID[,ID]", help="this transcript is a later start of the run; names every earlier agent id of the run")
+    s.set_defaults(fn=cmd_append)
     s = sub.add_parser("report")
     s.add_argument("--transcript", required=True); s.add_argument("--out", required=True)
     s.add_argument("--title", required=True); s.set_defaults(fn=cmd_report)
     s = sub.add_parser("keep")
     s.add_argument("--data", required=True); s.add_argument("--run", type=int, required=True)
-    s.add_argument("--transcript", required=True); s.add_argument("--agent-id", required=True); s.set_defaults(fn=cmd_keep)
+    s.add_argument("--transcript", required=True); s.add_argument("--agent-id", required=True)
+    s.add_argument("--later-start", metavar="EARLIER_ID[,ID]", help="this transcript is a later start of the run; names every earlier agent id of the run")
+    s.set_defaults(fn=cmd_keep)
     s = sub.add_parser("missing"); s.add_argument("--data", required=True); s.add_argument("--live")
     s.set_defaults(fn=cmd_missing)
     a = p.parse_args(argv)

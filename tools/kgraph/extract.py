@@ -442,19 +442,36 @@ class Taken(list):
     cut_off: list          # the messages cut off at the output limit that were the answer for other pieces: (position, [piece ids they name])
 
 
+_RANGES = r"L\d+-L\d+(?:\s*(?:,|and|&)\s*L\d+-L\d+)*"
+_COUNTS = r"(\d+(?:\s*(?:,|and|&)\s*\d+)*)\s+claims"
+
+
 def _stated_counts(handbacks: list[str], wanted: list[str]) -> dict:
     """The count of claims the reader's hand-backs state for each piece (the newest statement wins: a hand-back that corrects
-    an earlier count is later). A statement is the piece's line range, `L<first>-L<last>`, and the first `<n> claims` after it."""
+    an earlier count is later). A statement is a line range, or several joined by `and`, `,` or `&`, and the count or counts that
+    follow it up to the next range: "L11028-L11110 and L11300-L11345: 80 and 70 claims" states 80 for the first and 70 for the
+    second (counts and ranges in the same order). Where the counts cannot be told apart (two ranges, one count; one range, two
+    counts) nothing is stated: None, never another piece's figure."""
+    stated = {}
+    for text in handbacks:
+        for line in text.splitlines():
+            ms = list(re.finditer(_RANGES, line))
+            for i, m in enumerate(ms):
+                tail = line[m.end():ms[i + 1].start() if i + 1 < len(ms) else len(line)][:200]
+                hit = re.search(_COUNTS, tail)
+                if not hit or "Tool calls" in tail[:hit.end()]:
+                    continue
+                rs = re.findall(r"L\d+-L\d+", m.group(0))
+                cs = [int(x) for x in re.findall(r"\d+", hit.group(1))]
+                for j, r in enumerate(rs):
+                    if len(rs) == len(cs):
+                        stated[r] = cs[j]
+                    else:
+                        stated.setdefault(r, None)           # cannot be told: never another piece's figure; an earlier clear statement stays
     out = {}
     for w in wanted:
         m = re.search(r"#?(L\d+-L\d+)$", w)
-        found = None
-        if m:
-            for text in handbacks:
-                for hit in re.finditer(re.escape(m.group(1)) + r"(?![\d])[^\n]{0,200}?\b(\d+) claims", text):
-                    if "Tool calls" not in hit.group(0):
-                        found = int(hit.group(1))
-        out[w] = found
+        out[w] = stated.get(m.group(1)) if m else None
     return out
 
 
@@ -753,7 +770,7 @@ def main(argv=None) -> int:
             got = take(a.transcript, a.pieces, a.out)
             for pid, n in got:
                 m = got.stated.get(pid)
-                print(f"{pid}  claims {n}  hand-back states " + ("no count" if m is None else f"{m}" + ("  differs: the JSON is what is loaded" if m != n else "")))
+                print(f"{pid}  claims {n}  hand-back states " + ("not stated" if m is None else f"{m}" + ("  differs: the JSON is what is loaded" if m != n else "")))
             for position, ids in got.passed_over:
                 print(f"passed over a newer claims JSON (plain message {position}) for {', '.join(ids)}")
             for position, ids in got.cut_off:
