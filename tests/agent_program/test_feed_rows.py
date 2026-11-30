@@ -515,3 +515,32 @@ def test_p9_p10_the_header_names_the_differences_and_the_two_rules_that_cannot_a
     text = " ".join(h.values()) if isinstance(h, dict) else h
     for word in ("CL01", "CL02", "30 rules", "in_session", "record_index", "claude_rules.py:138"):
         assert word in text, word
+
+
+# ------------------------------------------------------------------------------------------------ R1 (run 462): the wall in the feeder
+def _tree_with(folder, dest, extra):
+    """A scratch copy of the rows folder (every file a link to the record's own) with the named files added (a real file copied in)."""
+    import shutil
+    for path in sorted(p for p in Path(folder).rglob("*") if p.is_file()):
+        rel = dest / path.relative_to(folder)
+        rel.parent.mkdir(parents=True, exist_ok=True)
+        rel.symlink_to(path)
+    for rel, src in extra.items():
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(src, dest / rel)
+    return dest
+
+
+def test_r1_a_file_known_only_afterwards_is_refused_by_name_not_skipped(folder, to_ns, tmp_path):
+    from root import checks, research_after
+    out = tmp_path / "after-out"
+    research_after.run(DAY, folder, out, FROM_NS, to_ns)             # a real part, the first 50 ticks of the stretch
+    part = next(out.glob("after-ticks-*.parquet"))
+    assert fr.layer_files(folder, DAY)                                # the stored files alone are taken
+    by_name = _tree_with(folder, tmp_path / "copy-by-name", {part.name: part})
+    with pytest.raises(checks.CheckFailed, match=part.name):
+        fr.layer_files(by_name, DAY)
+    # the same real part under a name that does not begin after-ticks-, in a sub folder: refused by its `after.` column
+    by_column = _tree_with(folder, tmp_path / "copy-by-column", {"later/calc-made-later-20231002-part000.parquet": part})
+    with pytest.raises(checks.CheckFailed, match="calc-made-later-20231002-part000.parquet"):
+        fr.layer_files(by_column, DAY)

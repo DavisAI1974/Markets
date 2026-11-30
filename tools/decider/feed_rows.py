@@ -27,7 +27,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from root import tape
+from root import checks, tape
 from tools.kgraph import known_at as ka
 
 POSITION, RECEIVED, EXCHANGE, EVENT = "position_on_tape", "received_time_ns", "exchange_time_ns", "exchange_event"
@@ -50,11 +50,19 @@ def classify(name: str):
 
 
 def layer_files(folder: Path, trade_day: dt.date) -> dict:
-    """{layer: (kind, [paths in part order])} for every stored file of the trade day under `folder`."""
+    """{layer: (kind, [paths in part order])} for every stored file of the trade day under `folder`. THE WALL: a file known only
+    afterwards is REFUSED, never skipped and never taken: any file whose name begins `after-ticks-` (what `root/research_after.py`
+    writes) and any parquet file, wherever under the folder it lies, that has a column whose name begins `after.`."""
     tag = f"{trade_day:%Y%m%d}"
     out: dict = {}
     for path in sorted(p for p in Path(folder).rglob("*") if p.is_file()):
         rel = path.relative_to(folder).as_posix()
+        checks.need(not path.name.startswith("after-ticks-"),
+                    f"{rel}: a file known only afterwards (its name begins `after-ticks-`) is in the trade day's folder: refused")
+        if path.name.endswith(".parquet"):
+            late = [n for n in _names(path) if n.startswith("after.")]
+            checks.need(not late, f"{rel}: a file known only afterwards (it has the column `{late[0] if late else ''}`) is in the "
+                        "trade day's folder: refused")
         if "_stretch" in rel.split("/")[0]:
             continue
         if tag not in path.name and path.name not in ("FILES.md",):
