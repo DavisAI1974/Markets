@@ -219,6 +219,11 @@ def build(store: GraphStore, task: str | None, budget_tokens: int, hops: int = 1
     by_words_pool: set[str] = set()
     shown_extra: list[str] = []                  # the by-words claims that are in the text
     by_words_order: list[str] = []
+    # With a task: how many of the task's words (whole words, the commonest left out) a claim's own text holds. A
+    # claim that holds more of what was asked stands before one that holds fewer, whatever its date or kind: a date
+    # only orders claims that hold as many (the paper: "prioritize recent verified claims"; nothing is left out, a
+    # larger budget shows the rest).
+    closeness: dict[str, int] = {}
     if task:
         def tokens(t: str) -> set[str]:
             return {w.strip(".-/").lower() for w in _word.findall(t)} - {""}
@@ -228,11 +233,13 @@ def build(store: GraphStore, task: str | None, budget_tokens: int, hops: int = 1
             for w in ws:
                 df[w] = df.get(w, 0) + 1
         usable = {w for w in tokens(task) if df.get(w, 0) <= COMMON_SHARE * max(1, len(live))}
+        closeness = {c: len(held[c] & usable) for c in live}
         for c in not_reached:
             if held[c] & usable:
                 by_words_pool.add(c)
         by_words_order = sorted(by_words_pool, key=lambda c: clock.key(live[c]), reverse=True)
         by_words_order.sort(key=lambda c: live[c]["attrs"]["statement_kind"] != "rule")      # rules first, newest first
+        by_words_order.sort(key=lambda c: -closeness[c])                                    # the most of the task's words first
 
     # what each claim names, for the "earlier" mark of WHERE THINGS STAND
     named: dict[str, set[str]] = {}
@@ -379,6 +386,7 @@ def build(store: GraphStore, task: str | None, budget_tokens: int, hops: int = 1
             # first; at the same count the rules given as Greg's come first. An order for a reader, not a ranking.
             ids.sort(key=lambda c: live[c]["attrs"].get("said_by") != "Greg")
             ids.sort(key=lambda c: -len(restated_in.get(c, ())))
+        ids.sort(key=lambda c: -closeness.get(c, 0))        # the claim that holds more of the task's words first
         ids.sort(key=lambda c: hop_of.get(c, 1))            # what the task names first, then the second hop
         if kinds == ("decision",):
             ids.sort(key=lambda c: live[c]["attrs"].get("said_by") != "Greg")     # his own decisions first
