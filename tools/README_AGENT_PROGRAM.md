@@ -87,7 +87,7 @@ Tokens are estimated at 4 characters a token.
 
 The steps below, for a document of many pieces, as three kept commands (the main session gives each reader its pieces between the first
 and the second): `python3 -m tools.kgraph.read_driver plan-read --doc markets-data:<path>#L<a>-L<b> --max-bytes 15500 --out <dir> --readers K
---first-run NNNN [--only-unread]` makes the pieces and deals them in order to K readers (one `reader-run-NNNN.json` each); `python3 -m tools.kgraph.read_driver take-all --dir <dir>
+--first-run NNNN [--only-unread]` makes the pieces and deals them in order to K readers (one `reader-run-NNNN.json` each; `--only-unread` leaves out the lines the graph's claims cite, and an uncited stretch of at most 10 lines, and prints every range it leaves out with its reason, `LEFT OUT L<a>-L<b>`: a piece a reader lost is offered again); `python3 -m tools.kgraph.read_driver take-all --dir <dir>
 --transcripts <folder of run-NNNN.jsonl[.gz] | NNNN=<file> ...> --out graph/reads` takes every piece's answer, one line a piece, taken or refused with the
 reason, never stopping at a refusal (a refused piece is read again); `python3 -m tools.kgraph.read_driver load-all --dir <dir> --reads graph/reads` loads every taken piece in the
 document's order and says which pieces of the deal are still not loaded.

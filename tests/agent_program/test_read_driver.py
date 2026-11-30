@@ -85,15 +85,43 @@ def real_graph_scratch(world, tmp_path):
     return d / "graph"
 
 
-def test_only_unread_leaves_out_the_lines_the_graph_holds_claims_for_at_the_documents_current_commit(world, tmp_path):
+def test_only_unread_leaves_out_the_lines_the_graph_holds_claims_for_at_the_documents_current_commit_and_says_which(world, tmp_path, capsys):
     g = real_graph_scratch(world, tmp_path)
     _, res = planned(world, tmp_path, only_unread=True, graph=g)
-    held = (10629, 11345)                                         # the real claims of runs 478 to 482 at dec328955c span these lines
-    assert sum(p["last"] - p["first"] + 1 for p in res["pieces"]) <= 10
-    assert all(p["last"] < held[0] + 5 for p in res["pieces"])      # only the heading lines before the first claim are left unread
-    # at a commit the claims were not read at, nothing is held: every line is dealt
-    _, whole = planned(world, tmp_path / "w", only_unread=False, graph=g) if (tmp_path / "w").mkdir() is None else (None, None)
-    assert len(whole["pieces"]) == 9
+    assert res["pieces"] == [] and res["left_out"]                           # the real claims of runs 478 to 482 at dec328955c cite the whole range
+    assert all(x["reason"] and x["last"] - x["first"] < read_driver.GAP_LINES for x in res["left_out"])
+    # the same graph, the document as it stands at another commit (the checkout at AT): nothing is held at that commit, every line is dealt
+    store = GraphStore(world["at"], graph_dir=g)
+    dirs = extract.repo_dirs(world["at"], None, None)
+    other = read_driver.plan_read(store, dirs, f"markets-data:{DOC}#L{FIRST}-L{LAST}", N, tmp_path / "other", 5, 478, True)
+    src = extract.source_node("markets-data", dirs["markets-data"], DOC)
+    assert not src["attrs"]["commit"].startswith(CUT)                          # the document's current commit here is not the one the claims were read at
+    assert other["left_out"] == [] and len(other["pieces"]) == 9
+
+
+def test_t3_a_piece_a_reader_was_given_and_lost_is_offered_again_not_counted_read_because_it_sits_inside_the_readers_range(world, tmp_path, capsys):
+    out, _ = planned(world, tmp_path)
+    reassign(out, HAND)                              # run 479 holds L10741 and L11186, run 481 holds L10944 and L11111: both span L11028
+    reads = tmp_path / "reads"
+    read_driver.take_all(out, [str(world["tr"])], reads)
+    store = GraphStore(world["at"], graph_dir=tmp_path / "scratch-graph")
+    ingest_agent_runs.agent_runs(store)
+    dirs = extract.repo_dirs(world["at"], None, None)
+    read_driver.load_all(store, dirs, out, reads)         # the eight taken pieces; run 482's L11028-L11110 is lost
+    held = {n["attrs"]["line_start"] for n in store.nodes("Claim")}
+    assert not any(11030 <= i <= 11105 for i in held)      # nothing the graph holds stands on the lost piece
+    cut_store = GraphStore(world["cut"], graph_dir=tmp_path / "scratch-graph")
+    cut_dirs = extract.repo_dirs(world["cut"], None, None)
+    plan = read_driver.plan_read(cut_store, cut_dirs, f"markets-data:{DOC}#L{FIRST}-L{LAST}", N, tmp_path / "again", 3, 600, True)
+    lines = [(p["first"], p["last"]) for p in plan["pieces"]]
+    assert lines and min(a for a, _ in lines) <= 11030 and max(b for _, b in lines) >= 11105           # the lost piece is offered again
+    assert all(11000 <= a and b <= 11125 for a, b in lines)                                            # and nothing else is
+    assert all(x["reason"] and x["last"] - x["first"] < read_driver.GAP_LINES for x in plan["left_out"])
+    capsys.readouterr()
+    assert read_driver.main(["--data", str(world["cut"]), "--graph-dir", str(tmp_path / "scratch-graph"), "plan-read", "--doc", f"markets-data:{DOC}#L{FIRST}-L{LAST}",
+                             "--max-bytes", str(N), "--out", str(tmp_path / "again2"), "--readers", "3", "--first-run", "600", "--only-unread"]) == 0
+    said = capsys.readouterr().out
+    assert said.count("LEFT OUT L") == len(plan["left_out"]) and "uncited line" in said
 
 
 # ==== THE CASE THE REAL RECORD DOES NOT HOLD ====

@@ -192,6 +192,17 @@ def test_r5_a_part_number_given_twice_is_refused(scratch, capsys, tmp_path):
     assert part_count(root, g) == 0
 
 
+def test_t5_part_numbers_are_compared_as_numbers_so_1_and_01_are_a_repeat_and_a_non_number_is_refused(scratch, capsys, tmp_path):
+    root, g = scratch
+    k, cut = make_parts(root, g, capsys, tmp_path, READS[0])
+    na = empty(tmp_path)
+    with pytest.raises(SystemExit, match="a part number is given twice: 1"):
+        run_cmd(consolidate, root, g, "apply", "--read", READS[0], "--run", APPLIER, "--cut", cut, "--part", f"1:{na}", "--part", f"01:{na}")
+    with pytest.raises(SystemExit, match="not a number"):
+        run_cmd(consolidate, root, g, "apply", "--read", READS[0], "--run", APPLIER, "--cut", cut, "--part", f"one:{na}")
+    assert part_count(root, g) == 0
+
+
 def part_count(root, g):
     return len(consolidate.part_tasks(GraphStore(root, graph_dir=g), READS[0]))
 
@@ -221,6 +232,10 @@ def test_r6_without_the_stored_cut_or_with_an_altered_one_apply_is_refused(scrat
     altered["parts"][0].pop()                                                         # change: the real stored cut with one pair of part 1 taken out
     with pytest.raises(schema.Refused, match="another read's, or altered"):
         consolidate.apply_parts(store, READS[0], {1: []}, APPLIER, altered)
+    edited = load_cut(cut)
+    edited["claims"] = edited["claims"][:-1]                                          # change: the real stored cut with the last claim of its claims list taken out
+    with pytest.raises(schema.Refused, match="another read's, or altered"):
+        consolidate.apply_parts(store, READS[0], {1: []}, APPLIER, edited)
     assert part_count(root, g) == 0
 
 
