@@ -134,14 +134,17 @@ def _words(store: GraphStore) -> tuple[dict, dict]:
     return w, by_word
 
 
-def candidates(store: GraphStore, read: str, wide: bool = False) -> tuple[list[str], list[tuple]]:
+def candidates(store: GraphStore, read: str, wide: bool = False, ignore_edges=frozenset()) -> tuple[list[str], list[tuple]]:
     """(the claims the read added, [(later id, earlier id, shared entity ids, "earlier" | "same" | "undated" | "order", shared words)]).
-    `wide` is the present rule: any shared named thing, nothing else (the old list, whole). Otherwise THE RULE of the docstring."""
+    `wide` is the present rule: any shared named thing, nothing else (the old list, whole). Otherwise THE RULE of the docstring.
+    `ignore_edges`: SUPERSEDES links (by id) not counted as standing: the links the earlier parts of this read's answer made, so
+    the list stays the one the brief was cut from."""
     added = sorted(reads_of(store).get(read, []))
     ment = _mentions(store)
     linked = set()
     for e in store.edges("SUPERSEDES"):
-        linked |= {(e["src"], e["dst"]), (e["dst"], e["src"])}
+        if e["id"] not in ignore_edges:
+            linked |= {(e["src"], e["dst"]), (e["dst"], e["src"])}
     day = {n["id"]: resolve._when(store, n, None)[0] for n in store.nodes("Claim")}
     by_entity: dict[str, list[str]] = {}
     for cid, ents in ment.items():
@@ -188,11 +191,11 @@ def candidates(store: GraphStore, read: str, wide: bool = False) -> tuple[list[s
     return added, once
 
 
-def left_out(store: GraphStore, read: str) -> dict:
+def left_out(store: GraphStore, read: str, ignore_edges=frozenset()) -> dict:
     """What the narrowed rule does with the present rule's list: kept, left out (by the reason, and by kind), and the pairs only the
     word rule adds. wide = kept + left out, always."""
-    _, wide = candidates(store, read, wide=True)
-    _, narrow = candidates(store, read)
+    _, wide = candidates(store, read, wide=True, ignore_edges=ignore_edges)
+    _, narrow = candidates(store, read, ignore_edges=ignore_edges)
     key = lambda p: frozenset((p[0], p[1]))
     wk, nk = {key(p): p for p in wide}, {key(p) for p in narrow}
     out = [p for p in wide if key(p) not in nk]
@@ -210,61 +213,113 @@ def _line(store: GraphStore, cid: str) -> str:
             f"said by {a.get('said_by') or '-'} | {a.get('text', '')}")
 
 
-def brief(store: GraphStore, read: str, run_hint: str = "", wide: bool = False) -> tuple[str, dict]:
-    added, pairs = candidates(store, read, wide=wide)
-    if not added:
-        raise schema.Refused(f"no claim of the graph names {read} in extracted_by")
-    n = {k: sum(1 for p in pairs if p[3] == k) for k in ("earlier", "same", "undated", "order")}
-    stats = {"claims_added": len(added), "claims_with_a_candidate": len({p[0] for p in pairs}), "pairs": len(pairs), **n}
-    text = BRIEF.format(run=run_hint or "run:????", read=read, n_claims=len(added), n_pairs=len(pairs), n_earlier=n["earlier"],
-                        n_same=n["same"], n_undated=n["undated"], n_order=n["order"], n_with=stats["claims_with_a_candidate"])
-    body = []
-    for kind, title in (("earlier", "PAIRS WHERE THE EARLIER CLAIM HAS AN EARLIER DATE"),
-                        ("same", "PAIRS WHERE BOTH CLAIMS HAVE THE SAME DATE (the later handoff letter, or the higher line of the decisions file, is the later)"),
-                        ("undated", "PAIRS WHERE A CLAIM HAS NO DATE"),
-                        ("order", "PAIRS OF TWO CLAIMS OF THIS READ, ORDER NOT SETTLED BY DATE (listed once: the reader says which is later, from the words)")):
-        body.append(f"\n## {title}\n")
-        for i, (new, old, ents, _, ws) in enumerate(p for p in pairs if p[3] == kind):
+SECTIONS = (("earlier", "PAIRS WHERE THE EARLIER CLAIM HAS AN EARLIER DATE"),
+            ("same", "PAIRS WHERE BOTH CLAIMS HAVE THE SAME DATE (the later handoff letter, or the higher line of the decisions file, is the later)"),
+            ("undated", "PAIRS WHERE A CLAIM HAS NO DATE"),
+            ("order", "PAIRS OF TWO CLAIMS OF THIS READ, ORDER NOT SETTLED BY DATE (listed once: the reader says which is later, from the words)"))
+
+
+def _blocks(store: GraphStore, pairs: list) -> list[tuple[str, tuple, str]]:
+    """(section kind, the pair, its text) for every pair, in the order of the brief; a pair's number counts within its section."""
+    out = []
+    for kind, _ in SECTIONS:
+        for i, p in enumerate(p for p in pairs if p[3] == kind):
+            new, old, ents, _, ws = p
             names = "; ".join(f"{store.node(e)['attrs'].get('name', e)} [{e}]" for e in ents)
             if ws:
                 names += ("; " if names else "") + "shared uncommon words: " + ", ".join(ws)
             if kind == "order":
-                body.append(f"### pair {i + 1}\norder not settled by date: the reader says which is later, from the words\n"
-                            f"one: {_line(store, new)}\nother: {_line(store, old)}\nshared: {names}\n")
+                t = (f"### pair {i + 1}\norder not settled by date: the reader says which is later, from the words\n"
+                     f"one: {_line(store, new)}\nother: {_line(store, old)}\nshared: {names}\n")
             else:
-                body.append(f"### pair {i + 1}\nlater: {_line(store, new)}\nearlier: {_line(store, old)}\nshared: {names}\n")
-    foot = ""
-    if not wide:
-        lo = left_out(store, read)
-        stats["left_out"] = lo
-        by = "; ".join(f"{k} {v}" for k, v in sorted(next(iter(lo["reasons"].values())).items())) or "none"
-        foot = (f"\n\n## LEFT OUT BY THE NARROWED RULE (not shown above; `brief --wide` lists them)\n"
-                f"The present rule (any shared named thing) proposes {lo['wide']} pairs for this read: {lo['kept']} are in this brief, "
-                f"{lo['left_out']} are left out.\n"
-                f"left out because {next(iter(lo['reasons']))}: {lo['left_out']} ({by}).\n"
-                f"{lo['only_the_word_rule']} pairs above are here only because of the uncommon-words rule.\n")
+                t = f"### pair {i + 1}\nlater: {_line(store, new)}\nearlier: {_line(store, old)}\nshared: {names}\n"
+            out.append((kind, p, t))
+    return out
+
+
+def _head(read: str, run_hint: str, added: list, pairs: list) -> tuple[str, dict]:
+    n = {k: sum(1 for p in pairs if p[3] == k) for k in ("earlier", "same", "undated", "order")}
+    stats = {"claims_added": len(added), "claims_with_a_candidate": len({p[0] for p in pairs}), "pairs": len(pairs), **n}
+    text = BRIEF.format(run=run_hint or "run:????", read=read, n_claims=len(added), n_pairs=len(pairs), n_earlier=n["earlier"],
+                        n_same=n["same"], n_undated=n["undated"], n_order=n["order"], n_with=stats["claims_with_a_candidate"])
+    return text, stats
+
+
+def _foot(store: GraphStore, read: str, stats: dict, ignore_edges=frozenset()) -> str:
+    lo = left_out(store, read, ignore_edges)
+    stats["left_out"] = lo
+    by = "; ".join(f"{k} {v}" for k, v in sorted(next(iter(lo["reasons"].values())).items())) or "none"
+    return (f"\n\n## LEFT OUT BY THE NARROWED RULE (not shown above; `brief --wide` lists them)\n"
+            f"The present rule (any shared named thing) proposes {lo['wide']} pairs for this read: {lo['kept']} are in this brief, "
+            f"{lo['left_out']} are left out.\n"
+            f"left out because {next(iter(lo['reasons']))}: {lo['left_out']} ({by}).\n"
+            f"{lo['only_the_word_rule']} pairs above are here only because of the uncommon-words rule.\n")
+
+
+def brief(store: GraphStore, read: str, run_hint: str = "", wide: bool = False) -> tuple[str, dict]:
+    added, pairs = candidates(store, read, wide=wide)
+    if not added:
+        raise schema.Refused(f"no claim of the graph names {read} in extracted_by")
+    text, stats = _head(read, run_hint, added, pairs)
+    blocks = _blocks(store, pairs)
+    body = []
+    for kind, title in SECTIONS:
+        body.append(f"\n## {title}\n")
+        body.extend(t for k, _, t in blocks if k == kind)
+    foot = "" if wide else _foot(store, read, stats)
     return text + "\n".join(body) + foot, stats
+
+
+PART_LINE = ("\nTHIS IS PART {i:03d} OF {k:03d} of the brief of {read}: it holds {m} of the brief's {n} pairs below, and every pair of the "
+             "whole brief is in exactly one part. Judge the pairs below, and return the JSON for these pairs only.\n")
+PART_SLACK = 64        # bytes kept for the digits of the part line
+
+
+def brief_parts(store: GraphStore, read: str, max_bytes: int, run_hint: str = "", ignore_edges=frozenset()) -> tuple[list[str], list[list[tuple]], dict]:
+    """The brief of `read` (the rule in force) as numbered parts of at most `max_bytes` bytes: each with the brief's own head, then
+    whole pairs only, every pair in exactly one part, in the brief's order (a pair that does not fit in a part by itself is a part alone).
+    Returns (the text of each part, the pairs of each part, the brief's stats)."""
+    added, pairs = candidates(store, read, ignore_edges=ignore_edges)
+    if not added:
+        raise schema.Refused(f"no claim of the graph names {read} in extracted_by")
+    head, stats = _head(read, run_hint, added, pairs)
+    foot = _foot(store, read, stats, ignore_edges)
+    base = len((head + PART_LINE.format(i=0, k=0, read=read, m=len(pairs), n=len(pairs)) + foot).encode()) + PART_SLACK
+    if max_bytes <= base:
+        raise schema.Refused(f"--max-bytes {max_bytes} is not more than the brief's own head ({base} bytes): no pair would fit in a part")
+    titles = dict(SECTIONS)
+    groups, cur, size, seen = [], [], base, set()
+    for kind, p, t in _blocks(store, pairs):
+        add = len(t.encode()) + 1 + (0 if kind in seen else len(titles[kind].encode()) + 5)
+        if cur and size + add > max_bytes:
+            groups.append(cur)
+            cur, size, seen = [], base, set()
+            add = len(t.encode()) + 1 + len(titles[kind].encode()) + 5
+        cur.append((kind, p, t))
+        seen.add(kind)
+        size += add
+    if cur:
+        groups.append(cur)
+    k, texts = len(groups), []
+    for i, g in enumerate(groups, 1):
+        body = []
+        for kind, title in SECTIONS:
+            mine = [t for kk, _, t in g if kk == kind]
+            if mine:
+                body.append(f"\n## {title}\n")
+                body.extend(mine)
+        text = head + PART_LINE.format(i=i, k=k, read=read, m=len(g), n=len(pairs)) + "\n".join(body) + foot
+        texts.append(text)
+    return texts, [[p for _, p, _ in g] for g in groups], stats
 
 
 def task_id(read: str) -> str:
     return TASK_PREFIX + sha([read])
 
 
-def apply(store: GraphStore, read: str, pairs: list, run: str, dirs: dict | None = None) -> dict:
-    added, cands = candidates(store, read)       # counted BEFORE anything is applied
-    with_pair = {p[0] for p in cands} | {p[1] for p in cands if p[3] == "order"}
-    no_candidate = sorted(c for c in added if c not in with_pair)
-    if not added:
-        raise schema.Refused(f"no claim of the graph names {read} in extracted_by")
-    maker = store.node(run)
-    if not (run.startswith("code:") or (maker and maker["type"] == "AgentRun")):
-        raise schema.Refused(f"{run} is not an AgentRun of the graph: record the run first")
-    tid = task_id(read)
-    if store.node(tid):
-        raise schema.Refused(f"{read} has already been through the step ({tid}); take a link back with "
-                             "`resolve undo` rather than applying a second answer")
-    applied, refused = [], []
-    own = set(added)
+def _apply_pairs(store: GraphStore, own: set, read: str, pairs: list, run: str, dirs, allowed=None, part=None):
+    """Each pair of an answer through resolve.supersede. (applied, refused, per_run). `allowed`: the pairs (either way round)
+    this answer may carry; another pair is refused, printed and counted, never applied."""
     # A pair may carry the run that judged it ("run"): the link is made by THAT run. It must be an AgentRun of the graph, as `run`
     # must; one that is not refuses the whole file before any pair is applied.
     for p in pairs:
@@ -274,6 +329,7 @@ def apply(store: GraphStore, read: str, pairs: list, run: str, dirs: dict | None
             if not (isinstance(r, str) and (r.startswith("code:") or (m and m["type"] == "AgentRun"))):
                 raise schema.Refused(f"the pair {p.get('new')} over {p.get('old')} names the run {r!r}, which is not an AgentRun of the graph: "
                                      "record the run first; nothing of the file was applied")
+    applied, refused = [], []
     standing = {(e["src"], e["dst"]) for e in store.edges("SUPERSEDES")}
     per_run: dict[str, dict] = {}
     for p in pairs:
@@ -285,6 +341,8 @@ def apply(store: GraphStore, read: str, pairs: list, run: str, dirs: dict | None
                 made_by = (store.node(p.get("new")) or {}).get("attrs", {}).get("extracted_by") if isinstance(p, dict) else None
                 raise schema.Refused(f"the later claim {p.get('new') if isinstance(p, dict) else p!r} is not one of the claims of {read} "
                                      f"(its extracted_by is {made_by}): apply takes only the pairs whose later claim the read added")
+            if allowed is not None and frozenset((p["new"], p.get("old"))) not in allowed:
+                raise schema.Refused(f"the pair {p['new']} over {p.get('old')} is not a pair of part {part} of the brief of {read}")
             if (p["new"], p.get("old")) in standing:
                 t["already_standing"] += 1
                 continue                                      # counted, not written again
@@ -296,20 +354,126 @@ def apply(store: GraphStore, read: str, pairs: list, run: str, dirs: dict | None
             t["refused"] += 1
             refused.append({"new": p.get("new") if isinstance(p, dict) else None, "old": p.get("old") if isinstance(p, dict) else None,
                             "run": who, "refusal": str(e)})
+    return applied, refused, per_run
+
+
+def _through_the_step(store: GraphStore, read: str, run: str, added: list, no_candidate: list, n_cands: int,
+                      applied: list, refused: list, per_run: dict, extra: dict | None = None) -> dict:
+    """The ONE Task that says a read has been through the step, and the result printed."""
+    tid = task_id(read)
     runs_text = "; ".join(f"{r}: {t['returned']} returned, {t['applied']} applied, {t['refused']} refused, {t['already_standing']} already standing"
                           for r, t in sorted(per_run.items())) or "no pairs returned"
     task = {"id": tid, "type": "Task", "attrs": {
-        "text": (f"The claims of {read} have been through the consolidation step: {len(cands)} candidate pairs in its brief, "
+        "text": (f"The claims of {read} have been through the consolidation step: {n_cands} candidate pairs in its brief, "
                  f"{len(applied)} pairs applied, {len(refused)} refused, applied by {run}; the runs that judged pairs of it: {runs_text}. "
                  f"{len(no_candidate)} of its claims had no candidate "
                  "pair under the rule (no candidate): they went through the step with nothing to read."),
-        "state": "done", "read": read, "applied_by": run, "claims": len(added), "claim_ids": sorted(added), "candidate_pairs": len(cands),
+        "state": "done", "read": read, "applied_by": run, "claims": len(added), "claim_ids": sorted(added), "candidate_pairs": n_cands,
         "pairs_applied": len(applied), "pairs_refused": len(refused), "refused": refused, "runs": per_run,
-        "no_candidate": no_candidate}}
+        "no_candidate": no_candidate, **(extra or {})}}
     edges = [link("PRODUCED", r, tid) for r in sorted({run, *per_run}) if r.startswith("run:")]
     store.write([task], edges, written_by=run if run.startswith("run:") else code_stamp("tools.kgraph.consolidate"))
-    return {"read": read, "run": run, "candidate_pairs": len(cands), "applied": [a["edge"] for a in applied],
+    return {"read": read, "run": run, "candidate_pairs": n_cands, "applied": [a["edge"] for a in applied],
             "applied_pairs": applied, "refused": refused, "task": tid, "no_candidate": len(no_candidate)}
+
+
+def _check_run(store: GraphStore, run: str) -> None:
+    maker = store.node(run)
+    if not (run.startswith("code:") or (maker and maker["type"] == "AgentRun")):
+        raise schema.Refused(f"{run} is not an AgentRun of the graph: record the run first")
+
+
+def apply(store: GraphStore, read: str, pairs: list, run: str, dirs: dict | None = None) -> dict:
+    added, cands = candidates(store, read)       # counted BEFORE anything is applied
+    with_pair = {p[0] for p in cands} | {p[1] for p in cands if p[3] == "order"}
+    no_candidate = sorted(c for c in added if c not in with_pair)
+    if not added:
+        raise schema.Refused(f"no claim of the graph names {read} in extracted_by")
+    _check_run(store, run)
+    tid = task_id(read)
+    if store.node(tid):
+        raise schema.Refused(f"{read} has already been through the step ({tid}); take a link back with "
+                             "`resolve undo` rather than applying a second answer")
+    if part_tasks(store, read):
+        raise schema.Refused(f"parts of the brief of {read} have been answered: answer the rest with --cut and --part, "
+                             "not with a whole-brief --pairs")
+    applied, refused, per_run = _apply_pairs(store, set(added), read, pairs, run, dirs)
+    return _through_the_step(store, read, run, added, no_candidate, len(cands), applied, refused, per_run)
+
+
+PART_TASK_PREFIX = "task:consolidated-part:"
+
+
+def part_tasks(store: GraphStore, read: str) -> dict:
+    """part number -> the Task that holds that part's answer."""
+    return {n["attrs"]["part"]: n for n in store.nodes("Task")
+            if n["id"].startswith(PART_TASK_PREFIX) and n["attrs"].get("read") == read}
+
+
+def make_cut(read: str, max_bytes: int, added: list, groups: list[list[tuple]]) -> dict:
+    """The cut of a brief into parts, kept beside the parts when they are written: each part's pairs by id (later claim, earlier
+    claim, section) and the claims of the read the brief covered. `apply` answers against THIS, never against a cut made again."""
+    parts = [[{"new": p[0], "old": p[1], "kind": p[3]} for p in g] for g in groups]
+    return {"read": read, "max_bytes": max_bytes, "claims": sorted(added), "parts": parts, "cut_sha": sha([read, max_bytes, parts])}
+
+
+def apply_parts(store: GraphStore, read: str, answers: dict, run: str, cut: dict | None, dirs: dict | None = None) -> dict:
+    """The answers of one or several parts (`answers`: part number -> its pairs) of the brief whose stored cut is `cut`, each part's pairs
+    through resolve.supersede (a pair that is not in that part of the stored cut is refused and counted). Each part answered gets its
+    own Task; when every part of the stored cut has one, the ONE Task that says the read has been through the step is written, its
+    counts the cut's and the parts' added. Refused when there is no stored cut, or it is another read's, or it was altered, or the
+    parts answered so far were of another cut."""
+    if not isinstance(cut, dict) or not cut.get("parts"):
+        raise schema.Refused(f"the stored cut of the brief of {read} is missing: write the brief with --max-bytes (it writes the cut beside the parts) and give it as --cut")
+    if cut.get("read") != read or cut.get("cut_sha") != sha([cut["read"], cut["max_bytes"], cut["parts"]]):
+        raise schema.Refused(f"the stored cut is not the cut of the brief of {read} as it was written (another read's, or altered)")
+    if store.node(task_id(read)):
+        raise schema.Refused(f"{read} has already been through the step ({task_id(read)}); take a link back with "
+                             "`resolve undo` rather than applying a second answer")
+    _check_run(store, run)
+    have = part_tasks(store, read)
+    for t in have.values():
+        if t["attrs"].get("cut_sha") != cut["cut_sha"]:
+            raise schema.Refused(f"the parts of {read} answered so far were of another cut than this stored cut: the parts of another cut are other pairs")
+    k, added = len(cut["parts"]), cut["claims"]
+    for i in answers:
+        if not (isinstance(i, int) and 1 <= i <= k):
+            raise schema.Refused(f"part {i} is not a part of the stored cut of the brief of {read}: there are {k} parts")
+        if i in have:
+            raise schema.Refused(f"part {i} of {read} already has its answer ({have[i]['id']}); take a link back with "
+                                 "`resolve undo` rather than applying a second answer")
+    for i, pairs in sorted(answers.items()):
+        mine = cut["parts"][i - 1]
+        allowed = {frozenset((p["new"], p["old"])) for p in mine}
+        applied, refused, per_run = _apply_pairs(store, set(added), read, pairs, run, dirs, allowed, i)
+        tid = PART_TASK_PREFIX + sha([read, i])
+        task = {"id": tid, "type": "Task", "attrs": {
+            "text": (f"Part {i} of {k} of the consolidation brief of {read} (cut at {cut['max_bytes']} bytes) has its answer: "
+                     f"{len(mine)} pairs in the part, {len(applied)} applied, {len(refused)} refused, applied by {run}."),
+            "state": "done", "read": read, "part": i, "parts": k, "max_bytes": cut["max_bytes"], "cut_sha": cut["cut_sha"], "applied_by": run,
+            "pairs_in_part": len(mine), "pairs_applied": len(applied), "pairs_refused": len(refused),
+            "applied_pairs": applied, "refused": refused, "runs": per_run}}
+        store.write([task], [link("PRODUCED", run, tid)] if run.startswith("run:") else [],
+                    written_by=run if run.startswith("run:") else code_stamp("tools.kgraph.consolidate"))
+        have[i] = store.node(tid)
+    out = {"read": read, "parts": k, "parts_answered": len(have), "max_bytes": cut["max_bytes"]}
+    if len(have) < k:
+        return {**out, "task": None, "applied": [a["edge"] for i in sorted(answers) for a in have[i]["attrs"]["applied_pairs"]],
+                "refused": [r for i in sorted(answers) for r in have[i]["attrs"]["refused"]]}
+    pairs_all = [x for part in cut["parts"] for x in part]
+    with_pair = {x["new"] for x in pairs_all} | {x["old"] for x in pairs_all if x["kind"] == "order"}
+    no_candidate = sorted(c for c in added if c not in with_pair)
+    applied = [a for i in sorted(have) for a in have[i]["attrs"]["applied_pairs"]]
+    refused = [r for i in sorted(have) for r in have[i]["attrs"]["refused"]]
+    per_run: dict[str, dict] = {}
+    for t in have.values():
+        for r, c in t["attrs"]["runs"].items():
+            tot = per_run.setdefault(r, {"returned": 0, "applied": 0, "refused": 0, "already_standing": 0})
+            for key in tot:
+                tot[key] += c[key]
+    res = _through_the_step(store, read, run, added, no_candidate, len(pairs_all), applied, refused, per_run,
+                            {"parts": k, "max_bytes": cut["max_bytes"], "cut_sha": cut["cut_sha"], "part_tasks": [have[i]["id"] for i in sorted(have)]})
+    return {**out, **res}
 
 
 def status(store: GraphStore) -> tuple[list[str], dict]:
@@ -326,6 +490,9 @@ def status(store: GraphStore) -> tuple[list[str], dict]:
         through += n_through
         nread += 1 if n_not else 0
         state = "through the step" if not n_not else ("not yet" if not n_through else f"{n_through} through the step, {n_not} not yet")
+        pt = part_tasks(store, read) if n_not else {}
+        if pt:
+            state += f" ({len(pt)} of {next(iter(pt.values()))['attrs']['parts']} parts answered)"
         lines.append(f"{read} | claims={len(by[read])} | {state} | task={task['id'] if task else 'none'}")
     total = sum(len(v) for v in by.values())
     lines.append(f"COUNTS claims={total} through_the_step={through} not_yet={total - through} reads={len(by)} reads_not_yet={nread}")
@@ -343,14 +510,34 @@ def main(argv=None) -> int:
     p.add_argument("--read", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--wide", action="store_true", help="the present rule's whole list: any shared named thing")
+    p.add_argument("--max-bytes", type=int, help="write the same brief as numbered parts of at most this many bytes (FILE.part-001-of-005.ext), whole pairs only")
     p = sub.add_parser("apply")
     p.add_argument("--read", required=True)
-    p.add_argument("--pairs", required=True)
+    p.add_argument("--pairs", help="the answer to the whole brief")
     p.add_argument("--run", required=True)
+    p.add_argument("--cut", help="with --part: the stored cut (FILE.cut.json) that `brief --max-bytes` wrote beside the parts")
+    p.add_argument("--part", action="append", default=[], metavar="N:FILE", help="the answer to part N (repeat for several parts at once)")
     sub.add_parser("status")
     a = ap.parse_args(argv)
     store = GraphStore(a.data, graph_dir=a.graph_dir)
-    if a.verb == "brief":
+    if a.verb == "brief" and a.max_bytes:
+        if a.wide:
+            raise SystemExit("--max-bytes cuts the brief of the rule in force; --wide is the whole old list")
+        texts, groups, st = brief_parts(store, a.read, a.max_bytes)
+        out = Path(a.out)
+        cutf = out.with_name(f"{out.stem}.cut.json")
+        if cutf.exists():
+            raise SystemExit(f"{cutf} exists: not overwriting the stored cut of another brief")
+        cutf.write_text(json.dumps(make_cut(a.read, a.max_bytes, candidates(store, a.read)[0], groups), indent=1) + "\n", encoding="utf-8")
+        print(f"{cutf}: the stored cut (apply is given it as --cut)")
+        for i, (t, g) in enumerate(zip(texts, groups), 1):
+            f = out.with_name(f"{out.stem}.part-{i:03d}-of-{len(texts):03d}{out.suffix}")
+            f.write_text(t, encoding="utf-8")
+            print(f"{f}: {len(t.encode())} bytes, {len(g)} pairs")
+        print(f"{a.read}: claims_added={st['claims_added']} claims_with_a_candidate={st['claims_with_a_candidate']} "
+              f"pairs={st['pairs']} (earlier_date={st['earlier']} same_date={st['same']} undated={st['undated']} order_not_settled={st['order']}) "
+              f"parts={len(texts)}")
+    elif a.verb == "brief":
         text, st = brief(store, a.read, wide=a.wide)
         Path(a.out).write_text(text, encoding="utf-8")
         print(f"{a.out}: {len(text.splitlines())} lines")
@@ -359,7 +546,23 @@ def main(argv=None) -> int:
         if "left_out" in st:
             lo = st["left_out"]
             print(f"{a.read}: present_rule_pairs={lo['wide']} kept={lo['kept']} left_out={lo['left_out']} only_the_word_rule={lo['only_the_word_rule']}")
+    elif a.verb == "apply" and a.part:
+        if not a.cut or a.pairs:
+            raise SystemExit("--part N:FILE needs --cut (the stored cut `brief --max-bytes` wrote), and is not given with --pairs")
+        cut = json.loads(Path(a.cut).read_text(encoding="utf-8")) if Path(a.cut).exists() else None
+        nums = [x.partition(":")[0] for x in a.part]
+        if len(set(nums)) != len(nums):
+            raise SystemExit("a part number is given twice: " + ", ".join(sorted(n for n in set(nums) if nums.count(n) > 1)) + " (one answer a part)")
+        answers = {}
+        for x in a.part:
+            n, _, f = x.partition(":")
+            raw = Path(f).read_text(encoding="utf-8")
+            answers[int(n)] = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])["pairs"]
+        dirs = repo_dirs(store.data_root, a.markets, a.platform)
+        print(json.dumps(apply_parts(store, a.read, answers, a.run, cut, dirs), indent=1, ensure_ascii=False))
     elif a.verb == "apply":
+        if not a.pairs:
+            raise SystemExit("apply needs --pairs FILE (the whole brief's answer) or --max-bytes N with --part N:FILE")
         raw = Path(a.pairs).read_text(encoding="utf-8")
         pairs = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])["pairs"]
         dirs = repo_dirs(store.data_root, a.markets, a.platform)

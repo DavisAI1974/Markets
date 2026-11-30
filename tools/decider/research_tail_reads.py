@@ -32,7 +32,7 @@ from root import checks
 THIRDS = ("shortest", "middle", "longest")
 LENGTHS = (("ticks", "length_ticks"), ("tape trades", "length_tape_trades"), ("seconds", "length_seconds"))
 MOVE = 1.0
-TAIL_COLUMNS = ["trade", "direction", "kind_of_ending", "group_by_ending", "hump_frame_flow", "hump_frame_start_read_index",
+TAIL_COLUMNS = ["trade", "direction", "kind_of_ending", "group_by_ending", "hump_frame_flow", "hump_frame_start_read_index", "hump_frame_hump_before",
                 "hump_frame_hump_at_start", "hump_frame_hump_at_end"]
 TAIL_FIELDS = ["trade_day", "part", "kind_of_ending", "direction", "group", "length_measure", "trades", "move_1_or_more", "move_less_than_1",
                "no_read_in_the_tail"]
