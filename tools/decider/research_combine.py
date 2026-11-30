@@ -87,13 +87,7 @@ def seconds_name(k: int) -> str:
     return f"seconds the first {k} reads took"
 
 
-SET_ASIDE = re.compile(r"^rows\.x\d\d_")
-SET_ASIDE_WHY = ("an outside column (rows.x01_ to rows.x13_) whose value stands unchanged over long stretches names the time, not the tape: "
-                 "it is set aside from the ordering and the taking as it stands, and laid only as its change since the tick before")
-
-
-def set_aside(name: str) -> bool:
-    return bool(SET_ASIDE.match(name))
+SET_ASIDE, SET_ASIDE_WHY, set_aside = rs.SET_ASIDE, rs.SET_ASIDE_WHY, rs.set_aside      # one definition, kept in research_sheet.py
 
 
 THIRDS_NOTE = ("the three groups by place by length in the direction (1 = the shortest): the shortest and the longest hold n // 3 trades each and "
@@ -285,7 +279,7 @@ def readings_at(res, idx, side, rows_folder, day):
                                      distinct_readings=len(set(pieces[c.name + REL])), why="", relative_to_the_trade=""))
     prev = np.where(idx > 0, res["gp"][np.maximum(idx - 1, 0)], res["gp"][idx])
     res["pairs"] = list(zip(prev.tolist(), res["gp"][idx].tolist()))
-    said = r32.conditions_at(rows_folder, day, list(zip(prev.tolist(), res["gp"][idx].tolist())))
+    said, missing = r32.conditions_with_missing_at(rows_folder, day, list(zip(prev.tolist(), res["gp"][idx].tolist())))
     for rid, words in said.items():                     # P13f: each CX rule's whole condition, by the platform's own function
         name = r32.RULE_READING.format(id=rid)
         pieces[name] = words
@@ -293,9 +287,15 @@ def readings_at(res, idx, side, rows_folder, day):
                               for w, s in zip(words, side)]
         for nm in (name, name + REL):
             dispositions.append(dict(reading=nm, table="paper_platform/rules", kind="the 32 list", disposition="laid",
-                                     read_as="buy, sell, not or cannot (a field is missing)" if nm == name else "other, own or none",
+                                     read_as="buy, sell or not" if nm == name else "other, own or none",
                                      distinct_readings=len(set(pieces[nm])), why="the platform's rulebook.confirmation on the tick and the tick before it",
                                      relative_to_the_trade=""))
+        nm = r32.MISSING_READING.format(id=rid)         # the tick pair's own reading: the first field the rule reads that is missing
+        pieces[nm] = missing[rid]
+        dispositions.append(dict(reading=nm, table="paper_platform/rules", kind="the tick pair", disposition="laid",
+                                 read_as="the name of the first field the rule reads that is missing, or '%s'" % r32.NONE_MISSING,
+                                 distinct_readings=len(set(pieces[nm])), why="the platform's rulebook.confirmation on the tick and the tick before it",
+                                 relative_to_the_trade=""))
     return pieces, dispositions
 
 
@@ -376,6 +376,16 @@ def base_findings(pieces, parts, third_key="third"):
     return value, third, counts, lean, exceptions, single_rule
 
 
+def never_holds(pieces) -> dict:
+    """The 32-list readings of a CX rule that holds at no trade's start of the trade day (its words are only `not`), with the words."""
+    out = {}
+    for rid in r32.rule_ids():
+        name = r32.RULE_READING.format(id=rid)
+        if rid.startswith("CX") and name in pieces and not any(w in ("buy", "sell") for w in pieces[name]):
+            out[name] = out[name + REL] = r32.NEVER_HOLDS
+    return out
+
+
 def second_pieces(pieces, parts, value, third, exceptions, direction, list32=frozenset()):
     """P13c for one direction: every other reading with the base, the joint counts, and the readings in order."""
     n = len(pieces["trade"])
@@ -385,9 +395,13 @@ def second_pieces(pieces, parts, value, third, exceptions, direction, list32=fro
     bcodes, bwords = _factor([value[t] for t in mine])
     th = third[mine]
     is_ex = np.array([int(t) in ex for t in mine], bool)
-    rows, ordered = [], []
+    rows, ordered, not_ordered = [], [], []
+    never = never_holds(pieces)
     for k, name in enumerate(n_ for n_ in pieces if n_ not in TRADE_FIELDS and not n_.endswith(FIGURE)):
         if sources(name) & base_sources or set_aside(name):
+            continue
+        if name in never:                                # a rule that holds at no trade's start: listed with its words, no place
+            not_ordered.append(dict(reading=name, why=never[name]))
             continue
         codes, words = _factor([pieces[name][t] for t in mine])
         key = bcodes * len(words) + codes
@@ -407,7 +421,7 @@ def second_pieces(pieces, parts, value, third, exceptions, direction, list32=fro
     place = lambda nm: next((i + 1 for i, r in enumerate(ordered) if r["reading"] == nm), None)
     block32 = [dict(r, cells=[[b, v, s, m, l] for b, v, s, m, l in cells(r["reading"])]) for r in ordered if r["in_the_32_list"]]
     other20 = [dict(r, cells=[[b, v, s, m, l] for b, v, s, m, l in cells(r["reading"])]) for r in ordered if not r["in_the_32_list"]][:LISTED]
-    return rows, dict(block_32=block32, block_other_first_twenty=other20, ordered=ordered, first_twenty=first_twenty, dipole_place=place(DIPOLE + REL), dipole_raw_place=place(DIPOLE),
+    return rows, dict(not_ordered=not_ordered, block_32=block32, block_other_first_twenty=other20, ordered=ordered, first_twenty=first_twenty, dipole_place=place(DIPOLE + REL), dipole_raw_place=place(DIPOLE),
                       exceptions=int(is_ex.sum()), unexplained_after_the_best=int(is_ex.sum()) - (ordered[0]["moved"] if ordered else 0))
 
 
@@ -556,16 +570,18 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
                     for j, r in enumerate((x for x in order[m][d]["ordered"] if x["in_the_32_list"] == blk), 1):
                         rank[(m, d, r["reading"])] = j
         note(p, _csv(p, ["length_measure", "direction", "block", "place_in_block", "place_overall", "reading", "exceptions_moved", "exceptions",
-                         "values_of_the_reading", "listed_first_twenty_overall"],
+                         "values_of_the_reading", "listed_first_twenty_overall", "listed_without_a_place_because"],
                      [[m, d, "1: the 32 list" if r["in_the_32_list"] else "2: every other reading", rank[(m, d, r["reading"])], i, r["reading"],
-                       r["moved"], r["exceptions"], r["values"], "yes" if i <= LISTED else ""]
-                      for m, _k in MEASURES for d in ("up", "down") for i, r in enumerate(order[m][d]["ordered"], 1)]))
+                       r["moved"], r["exceptions"], r["values"], "yes" if i <= LISTED else "", ""]
+                      for m, _k in MEASURES for d in ("up", "down") for i, r in enumerate(order[m][d]["ordered"], 1)]
+                     + [[m, d, "1: the 32 list", "", "", r["reading"], "", "", "", "", r["why"]]
+                        for m, _k in MEASURES for d in ("up", "down") for r in order[m][d]["not_ordered"]]))
         p = out / "the-32-list-readings.csv"
         lst = r32.list_rows()
         note(p, _csv(p, list(lst[0]), [list(x.values()) for x in lst]))
         p = out / f"research-combine-order-{tag}-{day}.json"
         p.write_text(json.dumps(dict(trade_day=day, base=parts, the_order_is=ORDER_ONLY, order={d: {m: dict(
-            first_twenty=order[m][d]["first_twenty"], block_32=order[m][d]["block_32"],
+            first_twenty=order[m][d]["first_twenty"], block_32=order[m][d]["block_32"], not_ordered=order[m][d]["not_ordered"],
             block_other_first_twenty=order[m][d]["block_other_first_twenty"], dipole_place=order[m][d]["dipole_place"]) for m, _k in MEASURES}
             for d in ("up", "down")}), indent=1))
         note(p, LISTED * 2 * len(MEASURES))
