@@ -145,6 +145,25 @@ def _close_sides(fire_words, closes):
     return out
 
 
+def piece_flags(table, names, n):
+    """piece column -> (speaks, buy in the word, sell in the word, no side) as boolean arrays over the table's ticks (a close's side: the side of the rule's own
+    notional ideas standing at that tick)."""
+    flags = {}
+    for nm in names:
+        rule, col = nm.split("__")
+        if col == "closes":
+            sides = _close_sides(_words(table, f"{rule}__fires"), np.array(table.column(nm).to_pylist(), bool))
+            sp = np.zeros(n, bool); cb = np.zeros(n, bool); cs = np.zeros(n, bool); cn = np.zeros(n, bool)
+            for i, sd in sides.items():
+                sp[i] = True
+                cb[i], cs[i], cn[i] = "buy" in sd.split("+"), "sell" in sd.split("+"), sd == ""
+            flags[nm] = (sp, cb, cs, cn)
+        else:
+            sp, cb, cs = _flags(table, nm)
+            flags[nm] = (sp, cb, cs, np.zeros(n, bool))
+    return flags
+
+
 def read(day_folder, rules_say=None, platform=PLATFORM):
     day = Path(day_folder).name
     table, names, trades, stored = load(day_folder, rules_say)
@@ -170,19 +189,7 @@ def read(day_folder, rules_say=None, platform=PLATFORM):
                        PARTS[4]: (s + inner - k, s + inner), PARTS[5]: (b, b + 1) if b > a else (0, 0)})
     kinds = pieces_table(platform)
     kind_of = {(r["rule"], r["table_column"]): r for r in kinds}
-    flags = {}                                          # piece column -> (speaks, buy, sell, no side) as boolean arrays over the ticks
-    for nm in names:
-        rule, col = nm.split("__")
-        if col == "closes":
-            sides = _close_sides(_words(table, f"{rule}__fires"), np.array(table.column(nm).to_pylist(), bool))
-            sp = np.zeros(n, bool); cb = np.zeros(n, bool); cs = np.zeros(n, bool); cn = np.zeros(n, bool)
-            for i, sd in sides.items():
-                sp[i] = True
-                cb[i], cs[i], cn[i] = "buy" in sd.split("+"), "sell" in sd.split("+"), sd == ""
-            flags[nm] = (sp, cb, cs, cn)
-        else:
-            sp, cb, cs = _flags(table, nm)
-            flags[nm] = (sp, cb, cs, np.zeros(n, bool))
+    flags = piece_flags(table, names, n)
     map_rows, cum = [], {}
     for nm in names:
         rule, col = nm.split("__")
