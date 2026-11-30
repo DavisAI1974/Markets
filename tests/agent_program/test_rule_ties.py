@@ -495,13 +495,13 @@ def test_08_3_grounding_a_claim_that_is_not_an_inference_does_not_walk_its_deriv
     for cid in (subject, ground):
         assert s.node(cid)["attrs"]["inference"] is False                        # claims that are not inferences
     before = grounding.check_claim(s, subject, d)
-    assert before["decision"] in (None, "unread") and before["supporting_paths"]  # a path is shown: the SUPPORTS link from CLAUDE.md
+    assert before["decision"] is None and before["supporting_paths"]  # a path is shown: the SUPPORTS link from CLAUDE.md
     s.write(edges=[sources.link("DERIVED_FROM", subject, ground, what="a tie added by the check, in its own copy")],
             written_by="code:tests.agent_program.test_rule_ties")
     after_store = GraphStore(d["markets-data"], graph_dir=dst)
     assert any(e["src"] == subject and e["dst"] == ground for e in after_store.edges("DERIVED_FROM"))   # the new tie is in the graph
     after = grounding.check_claim(after_store, subject, d)
-    assert after["decision"] in (None, "unread") and after["supporting_paths"]
+    assert after["decision"] is None and after["supporting_paths"]
     # What grounding does NOT do (characterised, so that it trips the day grounding follows a claim's DERIVED_FROM to
     # claims for a claim that is not an inference): the path it shows is the one it showed before, the SUPPORTS link from
     # CLAUDE.md; the new tie is in the graph but is not walked for a non-inference claim.
@@ -679,6 +679,29 @@ def test_session_run_stays_for_an_agent_run_and_exactly_one_of_the_two_is_requir
 
 CX_TIES_ON_SCRATCH = {"CX01": 7, "CX02": 6, "CX03": 7, "CX04": 6, "CX05": 8, "CX06": 7, "CX07": 8, "CX08": 7,
                       "CX10": 6, "CX11": 7, "CX12": 7, "CX13": 6, "CX14": 6}
+
+
+def test_real_before_7a076b93_the_rule_makes_503_ties_new_from_none_and_the_thirteen_cx_versions_have_none_yet(tmp_path):
+    # The commit used is 7a076b93^ (markets-data 214034f4): 7a076b93 is the only commit that ever wrote DERIVED_FROM ties of
+    # the rule versions (0 such lines at its parent), and it wrote all 591 in ONE write, together with the three reads of Codex.
+    # At the parent the Codex claims are not in the graph yet, so the thirteen CX versions cannot be tied there: 503 new, not 591.
+    root = SCRATCH_ROOT
+    if subprocess.run(["git", "-C", str(root), "cat-file", "-e", SCRATCH_AT + "^{commit}"], capture_output=True).returncode != 0:
+        pytest.skip(f"SKIPPED, NOT PASSED: markets-data commit {SCRATCH_AT} (and so its parent) is not in {root}")
+    if not PLATFORM.exists():
+        pytest.skip(f"SKIPPED, NOT PASSED: no paper-trading-platform checkout at {PLATFORM}")
+    arc = subprocess.run(["git", "-C", str(root), "archive", SCRATCH_AT + "^", "graph"], capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", str(tmp_path)], input=arc.stdout, check=True)
+    d = extract.repo_dirs(root, None, str(PLATFORM))
+    first = rule_ties.tie(GraphStore(d["markets-data"], graph_dir=tmp_path / "graph"), d, None,
+                          "code:tools.kgraph.rule_ties@test", session="session_017eY1WQLVjVycxk3Y7SBxSZ")
+    s = rule_ties.summary(first)
+    assert (s["rule_versions"], s["with_ties"], s["without_ties"], s["ties"]) == (30, 17, 13, 503)
+    assert s["written"] == {"new": 503, "revised": 0, "unchanged": 0} and s["not_found"] == 0
+    assert s["without_ties_by_reason"] == {"the document it points at is not read into claims": 13}
+    got = {p["rule"]: len(p["tied"]) for p in first["plans"]}
+    assert {r: n for r, n in got.items() if r.startswith("CL")} == CL_TIES_ON_REAL
+    assert {r: n for r, n in got.items() if r.startswith("CX")} == dict.fromkeys(CX_TIES_ON_SCRATCH, 0)
 
 
 def test_real_7a076b93_a_tie_run_on_the_graph_finds_all_thirty_with_591_ties_each_unchanged_and_a_second_run_writes_nothing(scratch, tmp_path):

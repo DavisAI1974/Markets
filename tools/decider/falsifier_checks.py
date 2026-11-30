@@ -65,7 +65,8 @@ def _jl(p):
 
 def instants(kept: dict) -> tuple[str, list[dict]]:
     """One record for each opening signal, each its own: what was handed, answered and what came after."""
-    sig = _jl(kept["signals.jsonl.gz"]["file"])
+    sig_lines = gzip.open(kept["signals.jsonl.gz"]["file"], "rt", encoding="utf-8").read().splitlines()
+    sig = [json.loads(l) for l in sig_lines]
     ev = _jl(kept["events.jsonl.gz"]["file"])
     aft = _jl(kept["afterwards.jsonl.gz"]["file"])
     run = aft[0]["run"]
@@ -76,7 +77,7 @@ def instants(kept: dict) -> tuple[str, list[dict]]:
             flow.setdefault(d["received"], []).append(d["dipole"])
     after = {a["sequence"]: a for a in aft[1:]}
     out = []
-    for s in sig:
+    for k, s in enumerate(sig):
         n, qq, a = s["sequence"], q[s["sequence"]], after.get(s["sequence"])
         tag = re.match(r"\[([^\]]+)\]", s["why"])
         sg = {"buy": 1, "sell": -1}.get(s["side"])
@@ -84,7 +85,7 @@ def instants(kept: dict) -> tuple[str, list[dict]]:
         book = re.search(r"holds ([\d.]+) at the bid and ([\d.]+) at the offer", s["why"])
         fl = flow.get(qq["received"])
         out.append(dict(
-            n=n, rule=s["rule"], side=s["side"], tick=s["tape_received_ns"], answer=s["answer"], tag=tag.group(1) if tag else None,
+            line_no=k + 1, line_text=sig_lines[k], n=n, rule=s["rule"], side=s["side"], tick=s["tape_received_ns"], answer=s["answer"], tag=tag.group(1) if tag else None,
             ex=ex.get("value"), ex_w=ex.get("width_s"), dp=dp.get("value"), dp_w=dp.get("width_s"),
             aligned=(ex["value"] * sg) if sg and isinstance(ex.get("value"), (int, float)) else None,
             book=(float(book[1]), float(book[2])) if book else None,
@@ -194,13 +195,29 @@ def _cell_lines(kind, I):
     return [f"cell {' | '.join(k)}: {n} instants" for k, n in sorted(c.items(), key=lambda kv: [str(x) for x in kv[0]])]
 
 
-def entry(falsifier: str, key: str, idx: int, run: str, I: list[dict], kept: dict) -> dict:
+def _obs(i, seen, strict, sg):
+    """One line for the instant. A seen instant is first written as the structured seen line (the quoted words read back from the
+    input by verify.check); the input is a gzip, so verify.check reads the quote against the packed bytes and refuses, and the
+    refusal is kept by verify.check. `write_claim` then writes the same file with strict False: the instant is named in the
+    plain fields, and the flag stays false with the event line saying why."""
+    if not seen:
+        return {"event": _ev(i), "seen": False}
+    if strict:
+        return {"event": _ev(i), "seen": True, "observed_at": {"input": f"signals.jsonl.gz of run {RUN_NAME[0]}", "lines": f"{i['line_no']}-{i['line_no']}",
+                                                                   "quote": i["line_text"]}}
+    return {"event": "OBSERVATION PRESENT HERE, the flag stays false because the quote cannot be read back from a gzip: " + _ev(i), "seen": False}
+
+
+RUN_NAME = [None]
+
+
+def entry(falsifier: str, key: str, idx: int, run: str, I: list[dict], kept: dict, strict: bool = False, made_by: str = "") -> dict:
     sp = SPEC[(key, idx)]
     kind, a, b = (sp[0], sp[1], sp[2] if len(sp) > 2 else None)
     files = "; ".join(f"{n} sha256 {k['sha256']} ({k['bytes']} bytes)" for n, k in kept.items())
     looked = [f"trial run {run}, {STRETCH}, from markets-data {kept['signals.jsonl.gz']['commit']}: {files}",
               f"the falsifier: {falsifier}"]
-    e = {"falsifier": falsifier, "check_type": "deterministic", "method": METHOD, "method_version": VERSION,
+    e = {"falsifier": falsifier, "check_type": "deterministic", "method": METHOD + (f"; made by {made_by}" if made_by else ""), "method_version": VERSION,
          "location": f"{TRIAL}/ at markets-data {kept['signals.jsonl.gz']['commit']}", "scope": f"the {len(I)} opening signals of run {run}; nothing else",
          "reproducibility": f"python3 -m tools.decider.falsifier_checks reads the three files at the commit named in inputs, and writes the same lines",
          "exceptions": []}
@@ -214,21 +231,24 @@ def entry(falsifier: str, key: str, idx: int, run: str, I: list[dict], kept: dic
         fn = READ[a]
         res = [(i, fn(i)) for i in I]
         hit = [i for i, r in res if r]
-        if hit or any(r is None for _, r in res):
-            raise RuntimeError(f"{key} falsifier {idx}: seen at {[i['n'] for i in hit]}: it needs a quoted line of a plain-text input; stopped")
+        hit = [i for i, r in res if r or r is None]      # seen, or tagged and not readable from the kept files
         scope_n = sum(1 for i in I if i["tag"] == {"div": "divergence-at-tick", "dip": "dipole-against", "book": "book-against", "leader": "leader-weakening"}.get(a, i["tag"]) and (a in ("div", "dip", "book", "leader")))
         looked.append(f"read: {b}")
-        obs = [f"instants read: {len(I)}, each its own line below; instants where the falsifier's observation is present: 0"]
+        obs = [f"instants read: {len(I)}, each its own line below; instants where the falsifier's observation is present: {len(hit)}"]
+        sg = kept["signals.jsonl.gz"]
+        for i in hit:      # the instant named, the kept file's own line as it reads unpacked, the file's sha256 beside it
+            obs.append(f"PRESENT at sequence {i['n']} ({i['rule']} {i['side']}, answer {i['answer']}), line {i['line_no']} of signals.jsonl.gz "
+                       f"(sha256 {sg['sha256']}), as it reads unpacked: {i['line_text']}")
         if a in ("div", "dip", "book", "leader"):
             obs.append(f"instants whose answer carries the tag the falsifier names: {scope_n}")
         if a == "dipcol":
-            obs.append(f"instants with a flow line of the journal at the same received time: {sum(1 for i in I if i['has_flow'])}; of them where the question's value is none of the flow lines' values: 0; with more than one flow line at that time: {sum(1 for i in I if i['has_flow'] and len(i['flow_dipole']) > 1)}")
+            obs.append(f"instants with a flow line of the journal at the same received time: {sum(1 for i in I if i['has_flow'])}; of them where the question's value is none of the flow lines' values: {len(hit)}; with more than one flow line at that time: {sum(1 for i in I if i['has_flow'] and len(i['flow_dipole']) > 1)}")
         if a in ("nosig", "statetime"):
             obs.append(f"takes: {sum(1 for i in I if i['answer'] == 'take')}; skips (not read by this falsifier): {sum(1 for i in I if i['answer'] != 'take')}")
         e.update(what_was_checked=looked, what_was_observed=obs,
                  what_remains_open=["the program's reading of the packet beyond what the kept files hold (the full packet is kept as a hash only)",
                                     "no other trade day and no other stretch was read"],
-                 observations=[{"event": _ev(i), "seen": False} for i in I])
+                 observations=[_obs(i, i in hit, strict, sg) for i in I])
         return e
     looked.append(f"read: {b}")
     cells = _cell_lines(a, I)
@@ -241,12 +261,20 @@ def entry(falsifier: str, key: str, idx: int, run: str, I: list[dict], kept: dic
     return e
 
 
-def build(store: GraphStore, claim_id: str, run: str, I: list[dict], kept: dict, rev_run: str) -> dict:
+# What each kept file is, for the check's own `outcome_record` flag (a file the check must see released to the run):
+#  afterwards.jsonl.gz  AFTER THE FACT: it holds what came after each signal (its header says known_only_afterwards).
+#  events.jsonl.gz      AFTER THE FACT: the run's journal, which holds the fills, orders and closes that came after each signal.
+#  signals.jsonl.gz     NOT after the fact: what the decider was handed at the tick and what it answered (the same reading P4 gives it).
+OUTCOME = {"signals.jsonl.gz": False, "events.jsonl.gz": True, "afterwards.jsonl.gz": True}
+
+
+def build(store: GraphStore, claim_id: str, run: str, I: list[dict], kept: dict, strict: bool = False, made_by: str = "") -> dict:
     c = store.node(claim_id)
     key = c["attrs"]["claim_key"].split("/", 1)[1]
-    entries = [entry(f["observation"], key, i, run, I, kept) for i, f in enumerate(c["attrs"]["falsifiers"])]
+    RUN_NAME[0] = run
+    entries = [entry(f["observation"], key, i, run, I, kept, strict, made_by) for i, f in enumerate(c["attrs"]["falsifiers"])]
     inputs = [{"what": f"{n} of run {run}", "repo": "markets-data", "path": k["path"], "commit": k["commit"],
-               "outcome_record": True} for n, k in kept.items()]
+               "outcome_record": OUTCOME[n]} for n, k in kept.items()]
     return {"inputs": inputs, "checks": entries}
 
 
@@ -255,26 +283,63 @@ def claims_of(store: GraphStore) -> list[str]:
                   and c["attrs"].get("registration") == defend.REGISTRATION)
 
 
-def run_all(data, graph_dir, commit, reviewer, scratch, handover, write: bool) -> list[dict]:
+def graph_at(data, commit, scratch) -> Path:
+    """The graph folder of markets-data as it stood at `commit`, read into scratch (read only: nothing is written to it)."""
+    d = Path(scratch) / "graph-at-commit"
+    if not d.exists():
+        d.mkdir(parents=True)
+        tar = d / "g.tar"
+        tar.write_bytes(_git(data, "archive", commit, "graph"))
+        import tarfile
+        with tarfile.open(tar) as t:
+            t.extractall(d, filter="data")
+        tar.unlink()
+    return d / "graph"
+
+
+def write_claim(store: GraphStore, cid: str, strict_file: Path, plain_file: Path, run: str) -> dict:
+    """The structured line first. When a falsifier is seen at an instant the quote cannot be read back from the gzip: verify.check
+    refuses and KEEPS the refusal (defend._retain), then the same lines are written with the instant named in the plain fields."""
+    if strict_file != plain_file:
+        try:
+            return verify.check(store, cid, strict_file, run)
+        except schema.Refused:
+            pass
+    return verify.check(store, cid, plain_file, run)
+
+
+def run_all(data, graph_dir, commit, reviewer, made_by, scratch, handover, write: bool, change=None) -> list[dict]:
+    """`change` (a check file's separated section only): a function of the list of instants, returning it with one named thing changed."""
     store = GraphStore(data, graph_dir=graph_dir)
+    cstore = GraphStore(data, graph_dir=graph_at(data, commit, scratch))        # the claims as they stood at the commit of the kept files
     kept = read_kept(data, commit, scratch)
     run, I = instants(kept)
-    specs = [f"markets-data:{k['path']}@{k['commit']}" for k in kept.values()]
+    if change:
+        I = change(I)
+    specs = [f"markets-data:{k['path']}@{k['commit']}" for n, k in kept.items() if OUTCOME[n]]
     res = []
     (Path(scratch) / "check-files").mkdir(parents=True, exist_ok=True)
-    for cid in claims_of(store):
-        d = build(store, cid, run, I, kept, reviewer)
-        p = Path(scratch) / "check-files" / (cid.split(":", 1)[1] + ".json")
-        p.write_text(json.dumps(d, indent=1), encoding="utf-8")
-        row = {"claim": cid, "check_file": str(p), "falsifiers": len(d["checks"])}
+    for cid in claims_of(cstore):
+        if store.node(cid)["rev"] != cstore.node(cid)["rev"]:
+            raise schema.Refused(f"{cid}: revision {store.node(cid)['rev']} in the graph written to, {cstore.node(cid)['rev']} at {commit}")
+        base = Path(scratch) / "check-files" / cid.split(":", 1)[1]
+        files = []
+        for strict in (True, False):
+            d = build(cstore, cid, run, I, kept, strict, made_by)
+            p = base.with_suffix(".strict.json" if strict else ".json")
+            p.write_text(json.dumps(d, indent=1), encoding="utf-8")
+            files.append(p)
+        row = {"claim": cid, "check_file": str(files[1]), "falsifiers": len(d["checks"])}
         if write:
-            if not outcome.releases_of(store, cid) or not any(r["attrs"].get("run") == reviewer and r["attrs"]["claim_revision"] == store.node(cid)["rev"]
-                                                              for r in outcome.releases_of(store, cid)):
+            if not any(r["attrs"].get("run") == reviewer and r["attrs"]["claim_revision"] == store.node(cid)["rev"] for r in outcome.releases_of(store, cid)):
                 outcome.release(store, cid, reviewer, specs, Path(handover) / cid.split(":", 1)[1])
-            r = verify.check(store, cid, p, reviewer)
-            row["evaluations"] = r["evaluations"]
+            row["evaluations"] = write_claim(store, cid, files[0], files[1], reviewer)["evaluations"]
         res.append(row)
     return res
+
+
+def _run(x: str) -> str:
+    return x if x.startswith("run:") else "run:" + x.zfill(4)
 
 
 def main(argv=None) -> int:
@@ -282,13 +347,14 @@ def main(argv=None) -> int:
     ap.add_argument("--data", required=True)
     ap.add_argument("--graph-dir")
     ap.add_argument("--commit", default="532abd56")
-    ap.add_argument("--run", default="run:0382", help="the reviewer run: it has its own challenge of the claims' current revision")
+    ap.add_argument("--reviewer-run", required=True, help="the run that read the lines: the check's reviewer, the one the releases are handed to (verify.check has this one field; the run needs an AgentRun in the graph)")
+    ap.add_argument("--made-by", required=True, help="who ran this program: written into each line's method text (verify.check has no field for the maker)")
     ap.add_argument("--scratch", required=True)
     ap.add_argument("--handover", required=True)
     ap.add_argument("--write", action="store_true", help="release the records and write the checks into the graph (default: the check files only)")
     a = ap.parse_args(argv)
     try:
-        print(json.dumps(run_all(a.data, a.graph_dir, a.commit, a.run, a.scratch, a.handover, a.write), indent=1))
+        print(json.dumps(run_all(a.data, a.graph_dir, a.commit, _run(a.reviewer_run), a.made_by, a.scratch, a.handover, a.write), indent=1))
     except (schema.Refused, RuntimeError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
