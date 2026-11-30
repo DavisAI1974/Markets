@@ -30,11 +30,14 @@ from root.calendar import parse_trade_day
 PLATFORM = Path("/home/user/paper-trading-platform")
 DIPOLE_COL, EXHAUSTION_COL = "calc-research_columns.dipole_60s", "calc-research_columns.exhaustion_20s"
 CHANGE = "change since the tick before: "
-RULE_READING = "rule {id}: its condition holds at this tick (the platform's function, this tick and the tick before)"
-MISSING_READING = "rule {id}: a field the rule reads is missing at this tick pair"
+RULE_READING = "rule {id}: its condition worked over this tick and the tick before it (the platform's function, not the platform's pair of prints)"
+MISSING_READING = "rule {id}: a field the rule reads is missing over this tick and the tick before it (not the platform's pair of prints)"
+TABLE_READING = "rule {id} {column} in the platform's own table at the start tick"
+TABLE_COLUMNS = ("armed", "fires", "closes")
+NO_TABLE = "no rules-say table is stored for this trade day: the readings in the platform's own table are not laid"
 NONE_MISSING = "no field missing"
-NEVER_HOLDS = ("the rule's condition holds at no trade's start on this trade day (its readings there are only `not`): listed here, "
-               "no place in the order")
+NEVER_HOLDS = ("says neither buy nor sell over the tick and the tick before it at any trade's start on this trade day (the tick pair is not the platform's "
+               "pair of prints; see the readings in the platform's own table): listed here, no place in the order")
 NO_BOUNDARY = ("no stored reading at the opening tick: it is a later tick's value (the closing tick t), not the opening tick's")
 
 _RB = None
@@ -220,3 +223,44 @@ def conditions_with_missing_at(rows_folder: Path, day: str, pairs: list, platfor
 def conditions_at(rows_folder: Path, day: str, pairs: list, platform: Path = PLATFORM) -> dict:
     """For each (p position, q position) pair: rule id -> 'buy', 'sell' or 'not' by the platform's own `rulebook.confirmation`."""
     return conditions_with_missing_at(rows_folder, day, pairs, platform)[0]
+
+
+# ---- what each rule says in the platform's own table at the start tick ------------------------------------------------------
+def table_reading_names(ids=None):
+    """Every name of a reading taken from the rules-say table, for the 32 block: each rule, `armed`, `fires` (and each of them relative to the trade) and `closes`."""
+    out = []
+    for rid in (ids or rule_ids()):
+        for col in TABLE_COLUMNS:
+            out.append(TABLE_READING.format(id=rid, column=col))
+            if col != "closes":
+                out.append(TABLE_READING.format(id=rid, column=col) + " | relative to the trade")
+    return out
+
+
+def says_at(rules_say_folder, day: str, positions) -> dict:
+    """position order -> {reading name: words}: each rule's `armed`, `fires` and `closes` in the stored rules-say table at the given tick positions
+    (`closes` as `closes` / `does not close`). Raises where a position is not in the table."""
+    import glob
+    want = np.asarray(positions, np.int64)
+    files = sorted(glob.glob(str(Path(rules_say_folder) / f"calc-rules_say-{day}-part*.parquet")))
+    checks.need(bool(files), f"{rules_say_folder}: no rules-say table (calc-rules_say-{day}-part*.parquet)")
+    names = [n for n in pq.read_schema(files[0]).names if n.endswith(tuple("__" + c for c in TABLE_COLUMNS))]
+    found = {}
+    for f in files:
+        t = pq.read_table(f, columns=["position_on_tape"] + names)
+        pos = t.column(0).to_numpy()
+        j = np.nonzero(np.isin(pos, want))[0]
+        if not len(j):
+            continue
+        sub = t.take(j)
+        for k, p in enumerate(pos[j]):
+            found[int(p)] = {n: sub.column(n)[k].as_py() for n in names}
+    checks.need(all(int(p) in found for p in want), "a position asked for is not in the rules-say table")
+    out = {}
+    for n in names:
+        rid, col = n.split("__")
+        words = [found[int(p)][n] for p in want]
+        if col == "closes":
+            words = ["closes" if w else "does not close" for w in words]
+        out[TABLE_READING.format(id=rid, column=col)] = words
+    return out

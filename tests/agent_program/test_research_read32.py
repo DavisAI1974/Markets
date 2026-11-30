@@ -106,6 +106,22 @@ def test_the_p2_read_lists_the_rules_that_hold_at_no_trades_start_with_their_sto
 
 def test_the_output_goes_to_a_folder_and_one_inside_the_daily_files_is_refused(tmp_path):
     made = r32d.run(ROWS, tmp_path / "o", p2=True)
-    assert set(made) == {"research-read32-across-days.csv", "research-read32-p2-moves.csv"} and all(n > 0 for n in made.values())
+    assert set(made) == {"research-read32-across-days.csv", "research-read32-bases-not-read.csv", "research-read32-p2-moves.csv"}
+    assert made["research-read32-across-days.csv"] > 0 and made["research-read32-p2-moves.csv"] > 0 and made["research-read32-bases-not-read.csv"] == 0   # the nine bases are stored on all three days
     with pytest.raises(checks.CheckFailed):
         r32d.run(ROWS, ROWS / "20231002" / "afterwards" / "x")
+
+
+def test_a_base_not_stored_on_every_trade_day_is_named_with_the_days_it_is_missing_on(tmp_path):
+    root = tmp_path / "rows"
+    for d in r32d.DAYS:                                  # change: every stored combine file of the real days is linked, except that one base's order csv is left out on 20231003
+        dst = root / d / "afterwards" / "combine"
+        dst.mkdir(parents=True)
+        for f in (ROWS / d / "afterwards" / "combine").iterdir():
+            if not (d == "20231003" and f.name == "research-combine-order-early10-20231003.csv"):
+                (dst / f.name).symlink_to(f)
+    assert r32d.bases_missing(root) == {"early10": ["20231003"]}
+    assert "early10" not in r32d.bases_of(root)
+    made = r32d.run(root, tmp_path / "o")
+    assert made["research-read32-bases-not-read.csv"] == 1
+    assert list(csv.DictReader(open(tmp_path / "o" / "research-read32-bases-not-read.csv"))) == [{"base": "early10", "missing_on_trade_days": "20231003"}]

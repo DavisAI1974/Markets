@@ -723,6 +723,10 @@ def lay_groups(res, families, path):
                 note = ""
                 for name, word in json.loads(r["joint_json"]):
                     c = cols.get(name)
+                    if set_aside(name):
+                        mask[:] = False
+                        note = "an outside column set aside by name, not laid as a standing value: %s" % name
+                        break
                     if c is None or word not in c.wmap:
                         mask[:] = False
                         note = "column or reading not on this trade day: %s = %s" % (name, word)
@@ -773,6 +777,8 @@ def takings_from_file(path):
         for r in csv.DictReader(f):
             if r["line_kind"] == "group":
                 names = [x[0] for x in json.loads(r["joint_json"])]
+                bad = [x for x in names if set_aside(x)]
+                checks.need(not bad, "%s names an outside column set aside by name (%s): it was made before they were set aside; make it again" % (path, bad[:1]))
                 if len(names) > len(takings.get(r["cell"], [])):
                     takings[r["cell"]] = names
                 depth = max(depth, int(r["depth"]))

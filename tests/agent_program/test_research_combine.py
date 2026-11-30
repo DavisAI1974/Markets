@@ -499,3 +499,54 @@ def test_a_rule_that_holds_at_no_trades_start_is_listed_with_the_words_and_has_n
     assert files
     rows = list(csv.DictReader(open(files[0])))
     assert any(r["listed_without_a_place_because"] == r32.NEVER_HOLDS and r["place_overall"] == "" for r in rows)
+
+
+# ---------------------------------------------------------------- run 470, P6a: the platform's own saying at a trade's start, beside the tick-pair reading
+def test_the_tick_pair_readings_are_named_for_what_they_are_and_the_listing_says_it(first):
+    from tools.decider import research_rules32 as r32
+    p = first["got"]["pieces"]
+    assert "not the platform's pair of prints" in r32.RULE_READING and "not the platform's pair of prints" in r32.MISSING_READING
+    assert r32.RULE_READING.format(id="CX13") in p and "pair of prints" in r32.NEVER_HOLDS and "holds" not in r32.NEVER_HOLDS
+    assert first["got"]["receipt"]["the_tick_pair_reading_is"].startswith("each CX rule worked over the trade's start tick and the tick before it")
+
+
+def test_each_rules_saying_in_the_platforms_own_table_is_laid_at_every_trades_start_beside_the_tick_pair_reading(first):
+    import glob
+    from tools.decider import research_rules32 as r32
+    got = first["got"]
+    p = got["pieces"]
+    names = r32.table_reading_names()
+    assert len(names) == 32 * 5 and all(n in p for n in names)
+    assert got["receipt"]["rules_say_table"].endswith("afterwards/rules-say")
+    fs = sorted(glob.glob(str(BASE / "rows" / "20231002" / "afterwards" / "rules-say" / "calc-rules_say-20231002-part*.parquet")))
+    at = {}
+    for f in fs:
+        t = pq.read_table(f, columns=["position_on_tape", "CX13__fires", "CX11__fires", "CL03__closes", "CX14__armed"]).to_pydict()
+        for i, pos in enumerate(t["position_on_tape"]):
+            at[pos] = {k: v[i] for k, v in t.items()}
+    starts = p["onset_position_on_tape"]
+    for rid, col, key in (("CX13", "fires", "CX13__fires"), ("CX11", "fires", "CX11__fires"), ("CX14", "armed", "CX14__armed")):
+        assert p[r32.TABLE_READING.format(id=rid, column=col)] == [at[x][key] for x in starts]
+    assert p[r32.TABLE_READING.format(id="CL03", column="closes")] == ["closes" if at[x]["CL03__closes"] else "does not close" for x in starts]
+    fired = lambda rid: sum(w != "none" for w in p[r32.TABLE_READING.format(id=rid, column="fires")])
+    assert (fired("CX11"), fired("CX12"), fired("CX13"), fired("CX14")) == (35, 30, 41, 42)       # the record's start-tick fires
+    assert {r32.RULE_READING.format(id=i) for i in ("CX03", "CX04")} <= set(p)                       # the tick-pair reading stays beside it
+    disp = {d["reading"]: d for d in csv.DictReader(open(first["out"] / "research-combine-dispositions-20231002.csv"))}
+    assert all(n in disp for n in names)
+    order = list(csv.DictReader(open(sorted(first["out"].glob("research-combine-order-*-20231002.csv"))[0])))
+    assert any(r["reading"] in names and r["block"].startswith("1") for r in order)                  # in the 32 block
+
+
+def test_a_trade_day_with_no_rules_say_table_says_so_in_the_receipt_and_lays_no_table_reading(tmp_path):
+    from tools.decider import research_rules32 as r32
+    if not _have("20231002"):
+        pytest.skip("the stored files of 20231002 are not on this machine")
+    view = tmp_path / "rows" / "20231002"
+    view.mkdir(parents=True)
+    for f in (BASE / "rows" / "20231002").iterdir():     # change: every entry of the real daily files is linked except `afterwards/` (no table beside them)
+        if f.name != "afterwards":
+            (view / f.name).symlink_to(f)
+    assert rc.default_rules_say(view) is None
+    got = rc.run("20231002", view, BASE / "exhaustion-shapes" / "20231002", tmp_path / "out")
+    assert got["receipt"]["rules_say_table"] == r32.NO_TABLE
+    assert not any("in the platform's own table" in k for k in got["pieces"])
