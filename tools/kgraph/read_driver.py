@@ -196,23 +196,51 @@ def deal_pieces(pieces: list, readers: int | None, pieces_per_reader: int | None
 def plan_read(store: GraphStore, dirs: dict, doc, max_bytes: int, out: Path, readers: int | None, first_run: int, only_unread: bool = False,
               pieces_per_reader: int | None = None) -> dict:
     """`doc`: one `<repo>:<path>[#L<a>-L<b>]` or a list of them (whole documents and ranges together). See the module's docstring."""
-    specs, docs, left_out = [doc] if isinstance(doc, str) else list(doc), [], []
+    specs, left_out = [doc] if isinstance(doc, str) else list(doc), []
     if (readers is None) == (pieces_per_reader is None):
         raise schema.Refused("exactly one of --readers and --pieces-per-reader is given")
+    asked: dict = {}                                          # (repo, path) -> [(a, b)] the ranges to read, over all the specs
+    texts: dict = {}
     for spec in specs:
         repo, path, first, last, text_lines = _spec(dirs, spec)
+        texts[(repo, path)] = text_lines
         if only_unread:
             src = extract.source_node(repo, dirs[repo], path)
             ranges, left = _unread_ranges(first, last, _held_lines(store, src["id"], src["attrs"]["commit"]), text_lines)
             left_out += [{**x, "document": f"{repo}:{path}"} for x in left]
-            docs += [f"{repo}:{path}#L{a}-L{b}" for a, b in ranges]
         else:
-            docs.append(f"{repo}:{path}#L{first}-L{last}")
+            ranges = [(first, last)]
+        asked.setdefault((repo, path), []).extend(ranges)
+    # NO LINE OF A DOCUMENT IS OFFERED TWICE: the ranges of one document are joined where they meet or overlap, each widened to the
+    # whole entries it falls in (as the cut does), and the widened runs that meet or overlap are one run before the cut.
+    docs, shown, lines_unread = [], {}, 0
+    for (repo, path), rs in asked.items():
+        want = set()
+        for a, b in rs:
+            want.update(range(a, b + 1))
+        lines_unread += len(want)
+        runs = []
+        for a, b in sorted(extract._widened(texts[(repo, path)], r) if r != (1, len(texts[(repo, path)])) else r for r in _to_ranges(want)):
+            if runs and a <= runs[-1][1] + 1:
+                runs[-1] = (runs[-1][0], max(runs[-1][1], b))
+            else:
+                runs.append((a, b))
+        docs += [f"{repo}:{path}#L{a}-L{b}" for a, b in runs]
+        shown[(repo, path)] = {n for a, b in runs for n in range(a, b + 1)} - want          # in a run only so its entry is whole
     made, seen = [], set()
-    for name, brief, l in (extract.build_briefs(store, dirs, docs, max_bytes) if docs else []):
-        if (l["piece"]) not in seen:                              # an unread range's widened ends may meet the next one's: one piece, once
+    for name, brief, l in (extract.build_briefs(store, dirs, docs, max_bytes, shown) if docs else []):
+        if (l["piece"]) not in seen:
             seen.add(l["piece"])
             made.append((name, brief, l))
+    offered = {}
+    for name, brief, l in made:
+        for n in range(l["first"], l["last"] + 1):
+            if n not in shown[(l["repo"], l["path"])]:
+                offered[(l["repo"], l["path"], n)] = offered.get((l["repo"], l["path"], n), 0) + 1
+    twice = [k for k, v in offered.items() if v > 1]
+    missing = [(k, n) for k, rs in asked.items() for a, b in rs for n in range(a, b + 1) if (k[0], k[1], n) not in offered]
+    if twice or missing:
+        raise schema.Refused(f"the plan offers {len(twice)} line(s) twice and leaves {len(missing)} unread line(s) out: nothing was written")
     out = Path(out)
     files = [(out / (name + ".txt")) for name, _, _ in made]
     n_readers = readers if readers else -(-len(made) // pieces_per_reader)
@@ -231,7 +259,8 @@ def plan_read(store: GraphStore, dirs: dict, doc, max_bytes: int, out: Path, rea
     for run, ps in deal.items():
         if ps:
             _deal_file(out, run).write_text(json.dumps({"run": run, "pieces": ps}, indent=1) + "\n", encoding="utf-8")
-    return {"left_out": left_out, "pieces": pieces, "deal": {f"run:{r:04d}": [p["name"] for p in ps] for r, ps in deal.items()}}
+    return {"lines_unread": lines_unread, "lines_offered": len(offered), "lines_shown": sum(len(v) for v in shown.values()),
+            "left_out": left_out, "pieces": pieces, "deal": {f"run:{r:04d}": [p["name"] for p in ps] for r, ps in deal.items()}}
 
 
 def _dealt(d: Path) -> list[tuple[int, dict]]:
@@ -477,7 +506,8 @@ def main(argv=None) -> int:
                 print(f"LEFT OUT {x.get('document', '')} L{x['first']}-L{x['last']}: {x['reason']}")
             for p in r["pieces"]:
                 print(f"L{p['first']}-L{p['last']}  {p['bytes']} bytes  {p['brief']}")
-            print(f"{len(r['pieces'])} pieces, {sum(p['bytes'] for p in r['pieces'])} bytes, {len(r['deal'])} readers; the deal:")
+            print(f"{len(r['pieces'])} pieces, {sum(p['bytes'] for p in r['pieces'])} bytes, {len(r['deal'])} readers; lines offered {r['lines_offered']} "
+                  f"beside lines unread {r['lines_unread']} (lines shown only so an entry is whole, marked [shown]: {r['lines_shown']}); the deal:")
             for run, names in r["deal"].items():
                 print(f"  {run}: " + (", ".join(names) or "no piece"))
         elif a.verb == "take-all":
