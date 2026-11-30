@@ -1,12 +1,17 @@
 """The reading of a whole document into the graph as one kept driver: three commands, whatever the number of pieces.
 
-  python3 -m tools.kgraph.read_driver plan-read --doc <repo>:<path>[#L<a>-L<b>] --max-bytes N --out <dir> --readers K --first-run NNNN [--only-unread]
+  python3 -m tools.kgraph.read_driver plan-read --doc <repo>:<path>[#L<a>-L<b>] --max-bytes N --out <dir> --readers K | --pieces-per-reader N --first-run NNNN [--only-unread]
       makes the pieces as `extract prompt --max-bytes` does (one brief and one pieces file each) and deals them, in order, to K readers
       (reader 1 gets piece 1, reader 2 piece 2, ... round and round, so each reader's list is in the document's order): one file a
       reader, `reader-run-NNNN.json`, the piece files it reads in order and the run number it is recorded under (first-run, first-run + 1 ...).
-      --only-unread: the lines the graph already holds claims for AT THE DOCUMENT'S CURRENT COMMIT (the lines each claim cites, not a
-      run's span from its first claim to its last) are not cut; an uncited stretch of at most 10 lines is left out too, and every range
-      left out is printed with its reason (LEFT OUT L<a>-L<b>); without it every line of the range is dealt.
+      --only-unread: the lines the graph already holds claims for AT THE DOCUMENT'S CURRENT COMMIT (the lines each claim cites) are not cut;
+      EVERY other line is offered again: only a stretch of blank lines and pure rule lines (`---`) alone is named and skipped, each range
+      printed (LEFT OUT <document> L<a>-L<b>: reason). Without it every line of the range is dealt.
+      Many documents as one deal: --docs-file F (one `<repo>:<path>[#L<a>-L<b>]` a line, whole documents and ranges together) in place of
+      --doc, and --pieces-per-reader N (each reader gets N pieces in a row, of whatever documents) in place of --readers K;
+      --all-unread writes that docs file itself from the coverage rule (every document not read, whole; every document changed since it was
+      read, the lines of today's text no claim cites: a claim read at an earlier commit cites the lines where its quote is found today, by the
+      named tests "exact" and "white space") into <out>/docs-unread.txt and prints the counts of documents, lines, pieces and readers.
   python3 -m tools.kgraph.read_driver take-all --dir <dir> --transcripts <folder | NNNN=file ...> --out <graph/reads folder>
       `extract take` for every dealt piece, from its own reader's transcript; one line a piece, taken (with its claims) or refused (with
       the reason); never stops at a refusal; a refused piece is listed to be read again. A taken piece is written as
@@ -49,12 +54,12 @@ def _held_lines(store: GraphStore, source_id: str, commit: str) -> list[tuple[in
     return out
 
 
-GAP_LINES = 10      # a stretch of uncited lines no longer than this (headings, blank lines, a line no claim stands on) is not offered again
+_RULE = re.compile(r"\s*(-{3,}|\*{3,}|_{3,}|={3,})\s*")
 
 
-def _unread_ranges(first: int, last: int, held: list[tuple[int, int]], gap_lines: int = GAP_LINES) -> tuple[list[tuple[int, int]], list[dict]]:
-    """(the ranges to read, every range left out and why). The lines of first..last no claim cites are the gaps; a gap longer than
-    `gap_lines` is read; a gap of `gap_lines` or fewer is left out, and said."""
+def _unread_ranges(first: int, last: int, held: list[tuple[int, int]], text_lines: list[str]) -> tuple[list[tuple[int, int]], list[dict]]:
+    """(the ranges to read, every range left out and why). The lines of first..last no claim cites are the gaps; EVERY gap is read,
+    except one made only of blank lines and pure rule lines (`---`), which has nothing to read and is named and skipped."""
     gaps, cur = [], first
     for a, b in sorted(held):
         if b < cur or a > last:
@@ -66,37 +71,144 @@ def _unread_ranges(first: int, last: int, held: list[tuple[int, int]], gap_lines
         gaps.append((cur, last))
     out, left = [], []
     for a, b in gaps:
-        if b - a + 1 > gap_lines:
-            out.append((a, b))
+        body = text_lines[a - 1:b]
+        if all(not x.strip() or _RULE.fullmatch(x) for x in body):
+            kinds = "blank lines" if all(not x.strip() for x in body) else "blank lines and rule lines"
+            left.append({"first": a, "last": b, "reason": f"{b - a + 1} uncited line(s), only {kinds}: nothing to read"})
         else:
-            left.append({"first": a, "last": b, "reason": f"{b - a + 1} uncited line(s) between lines the graph holds claims for (at most {gap_lines} are not offered again)"})
+            out.append((a, b))
     return out, left
 
 
-def plan_read(store: GraphStore, dirs: dict, doc: str, max_bytes: int, out: Path, readers: int, first_run: int, only_unread: bool = False, gap_lines: int = GAP_LINES) -> dict:
-    if readers < 1:
-        raise schema.Refused("--readers is at least 1")
+def _spec(dirs: dict, doc: str) -> tuple[str, str, int, int, list[str]]:
     repo, rel = doc.split(":", 1)
     m = re.fullmatch(r"(.+)#L(\d+)-L(\d+)", rel)
     path, rng = (m.group(1), (int(m.group(2)), int(m.group(3)))) if m else (rel, None)
-    nlines = len((Path(dirs[repo]) / path).read_text(encoding="utf-8").splitlines())
-    first, last = rng or (1, nlines)
-    docs = [f"{repo}:{path}#L{first}-L{last}"]
-    left_out = []
-    if only_unread:
-        src = extract.source_node(repo, dirs[repo], path)
-        held = _held_lines(store, src["id"], src["attrs"]["commit"])
-        ranges, left_out = _unread_ranges(first, last, held, gap_lines)
-        docs = [f"{repo}:{path}#L{a}-L{b}" for a, b in ranges]
+    lines = (Path(dirs[repo]) / path).read_text(encoding="utf-8").splitlines()
+    first, last = rng or (1, len(lines))
+    return repo, path, first, last, lines
+
+
+def _located_lines(store: GraphStore, source_id: str, commit: str, text_lines: list[str]) -> tuple[set, dict]:
+    """The lines of the document AS IT STANDS cited by its claims: a claim read at this commit cites its own lines; a claim read at an
+    EARLIER commit cites the lines where its quote is found in today's text, by the first of two named tests that finds it: "exact"
+    (the quote is a substring of the text) and "white space" (the same after every run of white space, line breaks included, is one
+    space). A quote found by neither cites nothing (its lines stay to be read). Never a looser match. Returns (the lines, counts)."""
+    text = "\n".join(text_lines)
+    starts = [0]
+    for ln in text_lines:
+        starts.append(starts[-1] + len(ln) + 1)
+    flat, idx = [], []                                   # the text with white space collapsed, and each char's offset in `text`
+    prev_space = False
+    for i, ch in enumerate(text):
+        sp = ch.isspace()
+        if sp and prev_space:
+            continue
+        flat.append(" " if sp else ch)
+        idx.append(i)
+        prev_space = sp
+    flat = "".join(flat)
+    import bisect
+    cited, n = set(), {"this commit": 0, "exact": 0, "white space": 0, "not found": 0}
+    for c in store.nodes("Claim"):
+        a = c["attrs"]
+        if a.get("source") != source_id:
+            continue
+        if str(a.get("source_commit", "")) == commit:
+            cited.update(range(a["line_start"], a["line_end"] + 1))
+            n["this commit"] += 1
+            continue
+        q = a.get("quote") or ""
+        lo = hi = None
+        if q and (k := text.find(q)) >= 0:
+            lo, hi, how = k, k + len(q) - 1, "exact"
+        elif q and (k := flat.find(" ".join(q.split()))) >= 0 and q.strip():
+            lo, hi, how = idx[k], idx[min(k + len(" ".join(q.split())) - 1, len(idx) - 1)], "white space"
+        if lo is None:
+            n["not found"] += 1
+            continue
+        n[how] += 1
+        cited.update(range(bisect.bisect_right(starts, lo), bisect.bisect_right(starts, hi) + 1))
+    return cited, n
+
+
+def _to_ranges(lines: set) -> list[tuple[int, int]]:
+    out = []
+    for i in sorted(lines):
+        if out and i == out[-1][1] + 1:
+            out[-1] = (out[-1][0], i)
+        else:
+            out.append((i, i))
+    return out
+
+
+def unread_documents(store: GraphStore, dirs: dict) -> dict:
+    """What `extract coverage` calls not read or changed since read, as `<repo>:<path>#L<a>-L<b>` lines: a document not read at all, whole;
+    a document changed since it was read, the lines of today's text no claim cites (located as `_located_lines` says). A document read at its
+    current commit is read. Nothing is written. A document that is not a committed file is listed with its reason, not dropped."""
+    specs, docs, bad = [], [], []
+    for d in extract.documents(dirs):
+        try:
+            src = extract.source_node(d["repo"], dirs[d["repo"]], d["path"])
+        except RuntimeError as e:
+            bad.append({**d, "why": str(e)})
+            continue
+        cl = [c for c in store.nodes("Claim") if c["attrs"].get("source") == src["id"]]
+        now = src["attrs"]["commit"]
+        text_lines = (Path(dirs[d["repo"]]) / d["path"]).read_text(encoding="utf-8").splitlines()
+        if not cl:
+            state, ranges, left, n = "not read", [(1, len(text_lines))] if text_lines else [], [], {}
+        elif any(str(c["attrs"].get("source_commit", "")) == now for c in cl):
+            continue
+        else:
+            cited, n = _located_lines(store, src["id"], now, text_lines)
+            ranges, left = _unread_ranges(1, len(text_lines), _to_ranges(cited), text_lines)
+            state = "changed since read"
+        lines = sum(b - a + 1 for a, b in ranges)
+        docs.append({"repo": d["repo"], "path": d["path"], "state": state, "lines": lines, "of": len(text_lines), "left_out": left, "located": n})
+        specs += [f"{d['repo']}:{d['path']}#L{a}-L{b}" for a, b in ranges]
+    return {"specs": specs, "documents": docs, "not_committed": bad}
+
+
+def deal_pieces(pieces: list, readers: int | None, pieces_per_reader: int | None, first_run: int) -> dict:
+    """run -> its pieces, in order: round and round to `readers`, or `pieces_per_reader` in a row (a reader's pieces may be of
+    several documents)."""
+    if (readers is None) == (pieces_per_reader is None):
+        raise schema.Refused("exactly one of --readers and --pieces-per-reader is given")
+    if (readers or pieces_per_reader) < 1:
+        raise schema.Refused("--readers and --pieces-per-reader are at least 1")
+    if readers:
+        deal = {first_run + i: [] for i in range(readers)}
+        for i, p in enumerate(pieces):
+            deal[first_run + i % readers].append(p)
+        return deal
+    return {first_run + j: pieces[j * pieces_per_reader:(j + 1) * pieces_per_reader] for j in range(-(-len(pieces) // pieces_per_reader))}
+
+
+def plan_read(store: GraphStore, dirs: dict, doc, max_bytes: int, out: Path, readers: int | None, first_run: int, only_unread: bool = False,
+              pieces_per_reader: int | None = None) -> dict:
+    """`doc`: one `<repo>:<path>[#L<a>-L<b>]` or a list of them (whole documents and ranges together). See the module's docstring."""
+    specs, docs, left_out = [doc] if isinstance(doc, str) else list(doc), [], []
+    if (readers is None) == (pieces_per_reader is None):
+        raise schema.Refused("exactly one of --readers and --pieces-per-reader is given")
+    for spec in specs:
+        repo, path, first, last, text_lines = _spec(dirs, spec)
+        if only_unread:
+            src = extract.source_node(repo, dirs[repo], path)
+            ranges, left = _unread_ranges(first, last, _held_lines(store, src["id"], src["attrs"]["commit"]), text_lines)
+            left_out += [{**x, "document": f"{repo}:{path}"} for x in left]
+            docs += [f"{repo}:{path}#L{a}-L{b}" for a, b in ranges]
+        else:
+            docs.append(f"{repo}:{path}#L{first}-L{last}")
     made, seen = [], set()
-    for d in docs:
-        for name, brief, l in extract.build_briefs(store, dirs, [d], max_bytes):
-            if (l["first"], l["last"]) not in seen:               # a gap's widened ends may meet the next gap's: one piece, once
-                seen.add((l["first"], l["last"]))
-                made.append((name, brief, l))
+    for name, brief, l in (extract.build_briefs(store, dirs, docs, max_bytes) if docs else []):
+        if (l["piece"]) not in seen:                              # an unread range's widened ends may meet the next one's: one piece, once
+            seen.add(l["piece"])
+            made.append((name, brief, l))
     out = Path(out)
     files = [(out / (name + ".txt")) for name, _, _ in made]
-    have = [str(f) for f in files + [_deal_file(out, first_run + i) for i in range(readers)] if f.exists()]
+    n_readers = readers if readers else -(-len(made) // pieces_per_reader)
+    have = [str(f) for f in files + [_deal_file(out, first_run + i) for i in range(n_readers)] if f.exists()]
     if have:
         raise schema.Refused("not overwriting " + ", ".join(have) + ": nothing was written")
     out.mkdir(parents=True, exist_ok=True)
@@ -107,9 +219,7 @@ def plan_read(store: GraphStore, dirs: dict, doc: str, max_bytes: int, out: Path
             [{**{k: v for k, v in l.items() if k != "source"}, "source_id": l["source"]["id"]}], indent=1) + "\n", encoding="utf-8")
         pieces.append({"piece": l["piece"], "name": name, "brief": str(f), "pieces_file": str(f) + ".pieces.json",
                        "first": l["first"], "last": l["last"], "bytes": len(brief.encode())})
-    deal = {first_run + i: [] for i in range(readers)}
-    for i, p in enumerate(pieces):
-        deal[first_run + i % readers].append(p)
+    deal = deal_pieces(pieces, readers, pieces_per_reader, first_run)
     for run, ps in deal.items():
         if ps:
             _deal_file(out, run).write_text(json.dumps({"run": run, "pieces": ps}, indent=1) + "\n", encoding="utf-8")
@@ -192,10 +302,13 @@ def main(argv=None) -> int:
     ap.add_argument("--graph-dir")
     sub = ap.add_subparsers(dest="verb", required=True)
     p = sub.add_parser("plan-read")
-    p.add_argument("--doc", required=True, help="<repo>:<path>[#L<a>-L<b>]")
+    p.add_argument("--doc", help="<repo>:<path>[#L<a>-L<b>]")
+    p.add_argument("--docs-file", help="a file with one `<repo>:<path>[#L<a>-L<b>]` a line (whole documents and ranges together)")
+    p.add_argument("--all-unread", action="store_true", help="every document not read whole, every changed document's unread lines (from coverage); writes <out>/docs-unread.txt")
     p.add_argument("--max-bytes", type=int, required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--readers", type=int, required=True)
+    p.add_argument("--readers", type=int)
+    p.add_argument("--pieces-per-reader", type=int)
     p.add_argument("--first-run", type=int, required=True)
     p.add_argument("--only-unread", action="store_true")
     p = sub.add_parser("take-all")
@@ -210,12 +323,35 @@ def main(argv=None) -> int:
     dirs = extract.repo_dirs(store.data_root, a.markets, a.platform)
     try:
         if a.verb == "plan-read":
-            r = plan_read(store, dirs, a.doc, a.max_bytes, Path(a.out), a.readers, a.first_run, a.only_unread)
+            if sum(bool(x) for x in (a.doc, a.docs_file, a.all_unread)) != 1:
+                raise schema.Refused("exactly one of --doc, --docs-file and --all-unread is given")
+            out = Path(a.out)
+            if a.all_unread:
+                un = unread_documents(store, dirs)
+                docs_file = out / "docs-unread.txt"
+                if docs_file.exists():
+                    raise schema.Refused(f"not overwriting {docs_file}")
+                out.mkdir(parents=True, exist_ok=True)
+                docs_file.write_text("\n".join(un["specs"]) + "\n", encoding="utf-8")
+                for x in un["not_committed"]:
+                    print(f"NOT A COMMITTED FILE (listed, not read): {x['repo']}:{x['path']}  {x['why']}")
+                for x in un["documents"]:
+                    for l in x["left_out"]:
+                        print(f"LEFT OUT {x['repo']}:{x['path']} L{l['first']}-L{l['last']}: {l['reason']}")
+                print(f"{len(un['documents'])} documents ({sum(x['state'] == 'not read' for x in un['documents'])} not read, "
+                      f"{sum(x['state'] != 'not read' for x in un['documents'])} changed since read), {sum(x['lines'] for x in un['documents'])} lines to read; "
+                      f"the docs file: {docs_file}")
+                docs = un["specs"]
+            elif a.docs_file:
+                docs = [x.strip() for x in Path(a.docs_file).read_text(encoding="utf-8").splitlines() if x.strip()]
+            else:
+                docs = a.doc
+            r = plan_read(store, dirs, docs, a.max_bytes, out, a.readers, a.first_run, a.only_unread, a.pieces_per_reader)
             for x in r["left_out"]:
-                print(f"LEFT OUT L{x['first']}-L{x['last']}: {x['reason']}")
+                print(f"LEFT OUT {x.get('document', '')} L{x['first']}-L{x['last']}: {x['reason']}")
             for p in r["pieces"]:
                 print(f"L{p['first']}-L{p['last']}  {p['bytes']} bytes  {p['brief']}")
-            print(f"{len(r['pieces'])} pieces, {sum(p['bytes'] for p in r['pieces'])} bytes; the deal:")
+            print(f"{len(r['pieces'])} pieces, {sum(p['bytes'] for p in r['pieces'])} bytes, {len(r['deal'])} readers; the deal:")
             for run, names in r["deal"].items():
                 print(f"  {run}: " + (", ".join(names) or "no piece"))
         elif a.verb == "take-all":

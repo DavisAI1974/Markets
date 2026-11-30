@@ -87,10 +87,12 @@ Tokens are estimated at 4 characters a token.
 
 The steps below, for a document of many pieces, as three kept commands (the main session gives each reader its pieces between the first
 and the second): `python3 -m tools.kgraph.read_driver plan-read --doc markets-data:<path>#L<a>-L<b> --max-bytes 15500 --out <dir> --readers K
---first-run NNNN [--only-unread]` makes the pieces and deals them in order to K readers (one `reader-run-NNNN.json` each; `--only-unread` leaves out the lines the graph's claims cite, and an uncited stretch of at most 10 lines, and prints every range it leaves out with its reason, `LEFT OUT L<a>-L<b>`: a piece a reader lost is offered again); `python3 -m tools.kgraph.read_driver take-all --dir <dir>
+--first-run NNNN [--only-unread]` makes the pieces and deals them in order to K readers (one `reader-run-NNNN.json` each; `--only-unread` leaves out only the lines the graph's claims cite: EVERY other line is offered again (a piece a reader lost, a heading, a single line), except a stretch of blank lines and pure rule lines alone, which is named and skipped, each range printed, `LEFT OUT <document> L<a>-L<b>`); `python3 -m tools.kgraph.read_driver take-all --dir <dir>
 --transcripts <folder of run-NNNN.jsonl[.gz] | NNNN=<file> ...> --out graph/reads` takes every piece's answer, one line a piece, taken or refused with the
 reason, never stopping at a refusal (a refused piece is read again); `python3 -m tools.kgraph.read_driver load-all --dir <dir> --reads graph/reads` loads every taken piece in the
 document's order and says which pieces of the deal are still not loaded.
+
+MANY DOCUMENTS AS ONE DEAL: `plan-read --docs-file <file with one "<repo>:<path>[#L<a>-L<b>]" a line> --max-bytes 15500 --out <dir> --pieces-per-reader 3 --first-run NNNN` (whole documents and ranges together; a reader's pieces may be of different documents; every line of every document in exactly one piece) and `plan-read --all-unread --max-bytes 15500 --out <dir> --pieces-per-reader 3 --first-run NNNN`, which writes that docs file itself (`<dir>/docs-unread.txt`) from the coverage rule (every document not read, whole; every document changed since it was read, the lines of today's text no claim cites, a claim read at an earlier commit citing the lines where its quote is found today by the named tests "exact" and "white space") and prints the counts of documents, lines, pieces and readers. `take-all` and `load-all` work on the result unchanged.
 
 ## The consolidation of many reads in three commands (`tools/kgraph/consolidate_driver.py`)
 
