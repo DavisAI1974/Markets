@@ -157,8 +157,12 @@ def _widened(lines: list[str], only: tuple[int, int]) -> tuple[int, int]:
     return max(x for x in starts if x <= only[0]), min([x - 1 for x in starts if x > only[1]] + [len(lines)])
 
 
+SHOWN_NOTE = ("(lines marked [shown] are here only so the entry is whole: they are already read, or were not asked for. "
+              "Write NO claim from a line marked [shown].)")
+
+
 def build_brief(store: GraphStore, dirs: dict[str, Path], docs: list[str],
-                max_bytes: int | None = None) -> tuple[str, list[dict]]:
+                max_bytes: int | None = None, shown: dict | None = None) -> tuple[str, list[dict]]:
     """The scout's brief for the named documents ("<repo>:<path>") and the list of pieces in it. With `max_bytes` the
     pieces are cut by bytes instead of by lines (see `cuts_by_bytes`)."""
     body, listing = [BRIEF_HEAD], []
@@ -182,20 +186,22 @@ def build_brief(store: GraphStore, dirs: dict[str, Path], docs: list[str],
         for a, b in cuts:
             pid = f"{src['id']}@{src['attrs']['commit'][:10]}#L{a}-L{b}"   # the wording it was cut from
             listing.append({"piece": pid, "source": src, "repo": repo, "path": rel, "first": a, "last": b})
-            body.append(f"\n===== PIECE {pid} =====\n(document {rel}, lines {a} to {b})\n")
-            body.extend(f"{n}| {lines[n - 1]}" for n in range(a, b + 1))
+            sh = (shown or {}).get((repo, rel), ())
+            has = any(n in sh for n in range(a, b + 1))
+            body.append(f"\n===== PIECE {pid} =====\n(document {rel}, lines {a} to {b})\n" + (SHOWN_NOTE + "\n" if has else ""))
+            body.extend(f"{n}| {'[shown] ' if n in sh else ''}{lines[n - 1]}" for n in range(a, b + 1))
     body.append("\n===== END =====\nReturn the JSON now.")
     return "\n".join(body), listing
 
 
-def build_briefs(store: GraphStore, dirs: dict[str, Path], docs: list[str], max_bytes: int) -> list[tuple[str, str, dict]]:
+def build_briefs(store: GraphStore, dirs: dict[str, Path], docs: list[str], max_bytes: int, shown: dict | None = None) -> list[tuple[str, str, dict]]:
     """One brief for EACH piece of at most `max_bytes` bytes: (name, brief, the piece's listing entry), the name made from the
     document and its lines (`<document stem>.<6 of the path's hash>-L<first>-<last>`)."""
-    _, listing = build_brief(store, dirs, docs, max_bytes)
+    _, listing = build_brief(store, dirs, docs, max_bytes, shown)
     out = []
     for l in listing:
         one = f"{l['repo']}:{l['path']}#L{l['first']}-L{l['last']}"
-        brief, got = build_brief(store, dirs, [one], max_bytes)
+        brief, got = build_brief(store, dirs, [one], max_bytes, shown)
         assert [(g["first"], g["last"]) for g in got] == [(l["first"], l["last"])], "a piece must be cut the same alone"
         stem = Path(l["path"]).stem + "." + sha([l["repo"], l["path"]])[:6]       # two documents with one stem are told apart by their path
         out.append((f"{stem}-L{l['first']}-{l['last']}", brief, got[0]))
