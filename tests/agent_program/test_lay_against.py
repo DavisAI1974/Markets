@@ -86,3 +86,24 @@ def test_the_program_writes_one_csv_with_a_line_for_each_line(laid, tmp_path):
     la.write(lines, out)
     got = list(csv.DictReader(out.open()))
     assert len(got) == len(lines) and list(got[0]) == list(lines[0])
+
+
+# ---- SEPARATED SECTION: a case the kept sheets do not hold (their a has a signal rule on every trade and their b
+# on none, so no key mixes a labelled and an unlabelled trade of a). Real records, exactly the named thing changed.
+# change: of the two real trades of a at key (CX05, buy, 1696199432654174580) (signal rules CL15 and CL06), the SECOND
+# has its signal_rule emptied; and b is cut to its first real row of that key (a row with no signal rule, as all of
+# b's are). Nothing else is changed.
+
+def test_a_trade_with_a_signal_rule_does_not_take_the_row_of_as_own_unlabelled_trade(laid):
+    a, b, _ = laid
+    key = ("CX05", "buy", "1696199432654174580")
+    ra = [dict(r) for r in a if (r["rule"], r["side"], r["opened_ns"]) == key]
+    rb = [dict(r) for r in b if (r["rule"], r["side"], r["opened_ns"]) == key][:1]
+    assert len(ra) == 2 and len(rb) == 1 and [r["signal_rule"] for r in ra] == ["CL15", "CL06"]
+    ra[1]["signal_rule"] = ""  # the change
+    lines = la.lay(ra, rb)
+    assert len(lines) == 2
+    pair = next(x for x in lines if x["where"] == "both")
+    assert pair["a_trade_id"] == ra[1]["trade_id"] and pair["b_trade_id"] == rb[0]["trade_id"]
+    alone = next(x for x in lines if x["where"] == "only in a")
+    assert alone["a_trade_id"] == ra[0]["trade_id"] and alone["signal_rule"] == "CL15"

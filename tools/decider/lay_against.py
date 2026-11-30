@@ -62,15 +62,20 @@ def lay(rows_a, rows_b):
     for j, r in enumerate(rows_b):
         if j not in used_b:
             by_second[(r["rule"], r["side"], r["opened_ns"])].append(j)
-    for i, r in enumerate(rows_a):
-        if i in paired:
-            continue
-        for j in by_second.get((r["rule"], r["side"], r["opened_ns"]), ()):
-            other = rows_b[j].get("signal_rule")
-            if j not in used_b and (not r.get("signal_rule") or not other or other == r["signal_rule"]):
-                paired[i] = (j, SECOND)
-                used_b.add(j)
-                break
+    # A trade with no signal rule is paired first, with a row of b that has none, so that a trade with a signal rule
+    # never takes the row that belongs to a's own unlabelled trade; then every trade left, as before.
+    for only_unlabelled in (True, False):
+        for i, r in enumerate(rows_a):
+            if i in paired or (only_unlabelled and r.get("signal_rule")):
+                continue
+            for j in by_second.get((r["rule"], r["side"], r["opened_ns"]), ()):
+                other = rows_b[j].get("signal_rule")
+                if j in used_b or (only_unlabelled and other):
+                    continue
+                if not r.get("signal_rule") or not other or other == r["signal_rule"]:
+                    paired[i] = (j, SECOND)
+                    used_b.add(j)
+                    break
     lines = []
     for i, r in enumerate(rows_a):
         key = (r["rule"], r["side"], r["opened_ns"])
