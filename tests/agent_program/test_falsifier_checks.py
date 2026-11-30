@@ -26,7 +26,7 @@ def done(tmp_path_factory):
     root = data_root()
     d = tmp_path_factory.mktemp("fc")
     g = graph_at_commit(root, d, COMMIT)
-    res = fc.run_all(root, g, COMMIT, RUN, d / "scratch", d / "handover", True)
+    res = fc.run_all(root, g, COMMIT, RUN, "the check file", d / "scratch", d / "handover", True)
     return dict(root=root, graph=g, res=res, d=d)
 
 
@@ -71,3 +71,35 @@ def test_a_second_write_adds_nothing_to_release(done):
     c = fc.claims_of(s)[0]
     from tools.kgraph import outcome
     assert len(outcome.releases_of(s, c)) == 1
+
+
+def test_the_inputs_are_marked_by_what_each_file_is():
+    assert fc.OUTCOME == {"signals.jsonl.gz": False, "events.jsonl.gz": True, "afterwards.jsonl.gz": True}
+
+
+def test_the_reviewer_and_the_maker_are_named_where_the_check_has_a_place_for_each(done):
+    s = GraphStore(done["root"], graph_dir=done["graph"])
+    a = verify.checks_of(s, fc.claims_of(s)[0])[0]["attrs"]
+    assert a["reviewer"] == RUN and "made by the check file" in a["method"]
+
+
+# --- the one separated section: a case the real record does not hold ---------------------------------------------------------
+# change: the real instants of run 9c738b13 are read as they are, and in ONE instant (the first skip tagged [divergence-at-tick])
+# the 20-second line is set to 0, so the falsifier of condition-4 is present there; nothing else is changed. The kept files hold
+# no instant where a falsifier is present.
+def test_an_instant_where_the_falsifier_is_present_still_gets_its_line_with_the_kept_line_quoted(tmp_path):
+    root = data_root()
+    g = graph_at_commit(root, tmp_path, COMMIT)
+
+    def change(I):
+        k = next(x for x in I if x["tag"] == "divergence-at-tick")
+        k["ex"] = 0
+        return I
+    fc.run_all(root, g, COMMIT, RUN, "the check file", tmp_path / "scratch", tmp_path / "handover", True, change)
+    s = GraphStore(root, graph_dir=g)
+    c4 = next(c for c in fc.claims_of(s) if s.node(c)["attrs"]["claim_key"] == "decider_v2/condition-4")
+    a = next(e for e in verify.checks_of(s, c4) if e["attrs"]["falsifier_index"] == 0)["attrs"]
+    line = next(o for o in a["what_was_observed"] if o.startswith("PRESENT at sequence"))
+    assert "sha256" in line and "as it reads unpacked: {" in line and "instants where the falsifier's observation is present: 1" in "".join(a["what_was_observed"])
+    assert any("PRESENT HERE" in o["event"] for o in a["observations"])
+    assert any(t["attrs"].get("verb") == "check" for t in s.nodes("Task"))      # the refusal of the structured line is kept
