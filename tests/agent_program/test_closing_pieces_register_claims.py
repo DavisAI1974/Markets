@@ -1,0 +1,105 @@
+"""Ticket 50, W1 (run 489): the registration of the 76 claims as ONE KEPT COMMAND, `python3 -m tools.decider.closing_pieces register-claims`.
+
+Real records only: a scratch copy of the real graph at markets-data commit c4495d2a (the graph as it stood when run 489's line was in the records),
+the real markets-data checkout (the decisions file the claims cite) and the real platform checkout (the rule files). The graph is written ONLY in the
+scratch copy. Whether run:0489 stands in the graph at that commit is printed; where it does not, the check runs the graph's own agent-runs ingest
+(`tools.kgraph.ingest_agent_runs.agent_runs`) on the scratch copy first, which writes run:0489 from agent-runs.jsonl.
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+MARKETS = Path(__file__).resolve().parents[2]
+DATA = Path(os.environ.get("MARKETS_DATA", "/home/user/markets-data"))
+PLATFORM = Path("/home/user/paper-trading-platform")
+GRAPH_AT = "c4495d2a"
+SCRATCH = Path("/home/user/tmp-pytest/b489w1")
+RUN = "run:0489"
+
+
+def _command(graph, out, run=RUN):
+    return [sys.executable, "-m", "tools.decider.closing_pieces", "register-claims", "--data", str(DATA), "--graph-dir", str(graph),
+            "--run", run, "--platform", str(PLATFORM), "--out", str(out)]
+
+
+def _run(*a, **k):
+    return subprocess.run(_command(*a, **k), cwd=MARKETS, capture_output=True, text=True)
+
+
+def _digest(graph):
+    h = hashlib.sha256()
+    for p in sorted(Path(graph).rglob("*")):
+        if p.is_file():
+            h.update(str(p.relative_to(graph)).encode() + p.read_bytes())
+    return h.hexdigest()
+
+
+@pytest.fixture(scope="module")
+def graph():
+    if not (DATA / ".git").exists() or subprocess.run(["git", "-C", str(DATA), "cat-file", "-e", GRAPH_AT]).returncode:
+        pytest.skip(f"markets-data at {DATA} has no commit {GRAPH_AT}")
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+    g = SCRATCH / "graph"
+    g.mkdir(parents=True)
+    arc = subprocess.run(["git", "-C", str(DATA), "archive", GRAPH_AT, "graph"], capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", str(SCRATCH)], input=arc.stdout, check=True)
+    yield g
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+
+
+def test_w1_a_run_that_is_not_in_the_graph_is_refused_with_nothing_written(graph):
+    from tools.kgraph.store import GraphStore
+    here = GraphStore(DATA, graph_dir=graph).node(RUN)
+    print("run:0489 stands in the graph at", GRAPH_AT, ":", here is not None)
+    before = _digest(graph)
+    out = SCRATCH / "out-refused"
+    r = _run(graph, out, run="run:9999")
+    assert r.returncode != 0 and "not an AgentRun" in (r.stderr + r.stdout), (r.returncode, r.stdout[-400:], r.stderr[-400:])
+    assert _digest(graph) == before and not out.exists()
+
+
+def test_w1_the_command_registers_all_76_claims_and_a_second_run_registers_nothing_new(graph):
+    from tools.kgraph.ingest_agent_runs import agent_runs
+    from tools.kgraph.store import GraphStore
+    store = GraphStore(DATA, graph_dir=graph)
+    if store.node(RUN) is None:
+        # change: run:0489 is written into the SCRATCH graph by the graph's own ingest of agent-runs.jsonl (the graph at the named commit does not hold it yet)
+        agent_runs(store)
+    assert store.node(RUN) is not None and store.node(RUN)["type"] == "AgentRun"
+    out = SCRATCH / "out"
+    r = _run(graph, out)
+    assert r.returncode == 0, (r.stdout[-800:], r.stderr[-800:])
+    assert "registered 76" in r.stdout and "refused 0" in r.stdout and "revised 0" in r.stdout and "unchanged 0" in r.stdout, r.stdout[-600:]
+    commit = subprocess.check_output(["git", "-C", str(MARKETS), "rev-parse", "HEAD"], text=True).strip()
+    assert commit in r.stdout and hashlib.sha256((MARKETS / "tools/decider/closing_pieces.py").read_bytes()).hexdigest() in r.stdout
+    claims = json.loads((out / "claims-ticket50-run489.json").read_text())
+    lines = [json.loads(l) for l in (out / "register-output.jsonl").read_text().splitlines()]
+    assert len(claims) == len(lines) == 76 and all("refused" not in l for l in lines) and [l["entry"] for l in lines] == [c["entry"] for c in claims]
+    assert all(c["claim"]["code_commit"] == commit for c in claims)
+    after_first = _digest(graph)
+    r2 = _run(graph, out)
+    assert r2.returncode == 0 and "unchanged 76" in r2.stdout and "registered 0" in r2.stdout and "refused 0" in r2.stdout, r2.stdout[-600:]
+    assert _digest(graph) == after_first                        # nothing new written
+
+
+def test_w1_a_checkout_with_uncommitted_changes_to_the_two_files_is_refused(tmp_path):
+    from tools.decider import closing_pieces as cp
+    repo = tmp_path / "checkout"
+    (repo / "tools/decider").mkdir(parents=True)
+    for n in ("closing_pieces.py", "closing_options.py"):
+        shutil.copy(MARKETS / "tools/decider" / n, repo / "tools/decider" / n)
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
+    git("init", "-q")
+    git("add", ".")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x")
+    with (repo / "tools/decider/closing_options.py").open("a") as f:
+        f.write("\n# an uncommitted change\n")
+    with pytest.raises(ValueError, match="uncommitted"):
+        cp.register_claims(DATA, PLATFORM, RUN, tmp_path / "out", checkout=repo)
+    assert not (tmp_path / "out").exists()

@@ -100,7 +100,7 @@ The consolidation step (below) for many reads, as three kept commands. `python3 
 one `reader-run-NNNN.json` each; it overwrites nothing and prints the deal and the count of readers. The main session hands each reader
 `tools/kgraph/CONSOLIDATION_READER_BRIEF.md` with its list: every part answered as its own whole visible message `{"part": K, "pairs": [...]}` (an
 empty list is a real answer). `python3 -m tools.kgraph.consolidate_driver take-all --dir <dir> --transcripts <folder of run-NNNN.jsonl[.gz] | NNNN=<file> ...>
---out graph/reads` ties each message to its part by the `part` key (by order only when the reader's pairs messages are as many as the parts dealt it),
+--out graph/reads` reads each message object by object with a JSON decoder (a reader may write several whole objects one after another in one message) and ties each object to its part by the `part` key (by order only when the reader's pairs objects are as many as the parts dealt it and none is one of several in a message; an object with no key in a message of several, text between objects that is not white space or a code fence, and one part answered twice with different pairs are refused), takes a message cut off at the limit up to the object it was cut in,
 refuses a part whose pairs are not all pairs of that part of the stored cut (wrong part) and a part whose message was cut off at the output limit, takes
 the others, and prints one line a part; it writes `run-NNNN-consolidation-<read>-part-KKK.json` and never writes over a file. `python3 -m
 tools.kgraph.consolidate_driver apply-all --dir <dir> --reads graph/reads` applies each taken part against the stored cut under the reader's run
@@ -221,3 +221,12 @@ agent id the run already has on record. `keep --later-start` keeps the transcrip
 beside the run's own (never over a kept file; a start that went on keeps its earlier bytes as `.part<n>`); `append --later-start` then adds one
 line to `later-starts.jsonl` (refused until the transcript is kept, and for the same bytes twice) and leaves `agent-runs.jsonl` as it is, so
 `missing` and `auditor_called` still see one run. Without the flag the refusal stands as before.
+
+## The claims of the options register's pieces (ticket 50, run 489)
+
+`python3 -m tools.decider.closing_pieces register-claims --data <markets-data checkout> [--graph-dir <a scratch graph>] --run run:0489 --platform <platform checkout> --out <folder>`
+builds the 76 claims of the new entries (`claims()`) at the code commit of the checkout it runs from and registers each with `tools/kgraph/defend.py`'s own registration.
+It refuses, and writes nothing, a checkout with uncommitted changes to `closing_pieces.py` or `closing_options.py` and a run that is not an AgentRun of the graph (it never writes a
+run node: on the real graph load run 489 first with `python3 -m tools.kgraph.ingest_agent_runs`). It says the commit and the file's sha256 it stamps, writes the claims file, the claim
+files and one line a claim of the tool's output into `--out`, prints registered / revised / unchanged / refused and exits non-zero if any is refused. A second run on the same graph and
+commit prints unchanged 76. Left without `--graph-dir` it writes the real graph. Check: `tests/agent_program/test_closing_pieces_register_claims.py` (a scratch copy of the graph at a named markets-data commit).

@@ -86,6 +86,19 @@ class AtTick:
     opened_before_tick: object = None   # the tick before it
     ticks_held: int | None = None       # the ticks of the walk since the opening tick
     signals_now: list | None = None     # the journal's signal rows (kind signal) written at this tick
+    line_signs_since_opening: frozenset | None = None   # the signs (-1, 1) the 20-second line has had at any tick from the opening tick to this one
+
+    def __post_init__(self):
+        """An opening tick later than this tick is refused: nothing known only afterwards is carried to a tick."""
+        if self.tick is not None:
+            now = (self.tick.received_ns, self.tick.position)
+            for what in ("opened_tick", "opened_before_tick"):
+                t = getattr(self, what)
+                if t is not None and (t.received_ns, t.position) > now:
+                    raise ValueError(f"{what} (position {t.position}) is later than the tick (position {self.tick.position}): it is known only afterwards")
+        if self.opened_tick is not None and self.opened_before_tick is not None and \
+                (self.opened_before_tick.received_ns, self.opened_before_tick.position) > (self.opened_tick.received_ns, self.opened_tick.position):
+            raise ValueError("opened_before_tick is later than opened_tick")
 
     @property
     def long(self):

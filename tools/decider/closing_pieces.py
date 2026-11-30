@@ -23,7 +23,7 @@ disposition of every entry it is handed, these included.
 
 WHAT THE RUN PROGRAM CARRIES TO THE TICK for the pieces that need it (all optional fields of `closing_options.AtTick`, `None` where it carries
 none, and the piece then says "no reading" and says why): `opened_tick` and `opened_before_tick` (the tick the trade opened at and the one before it),
-`ticks_held` (the ticks of the walk since the opening tick) and `signals_now` (the journal's signal rows written at this tick). Nothing here is run,
+`ticks_held` (the ticks of the walk since the opening tick), `signals_now` (the journal's signal rows written at this tick) and `line_signs_since_opening` (the signs the 20-second line has had at any tick from the opening tick to this one; piece 21 reads it). An opening tick later than the tick is refused when the `AtTick` is made. Nothing here is run,
 dispatched or switched on; the run program does not yet carry them.
 
 `TABLE`: one line for each piece 12 to 28 of the inventory and each question of the further-research list: the entry or entries it became, or why it is
@@ -60,6 +60,7 @@ MADE = {
     f"{FACTS}.direction": "root/calcs/move_steps.py:84-95",
     "run.ticks_held_since_the_opening_tick": "tools/decider/feed_rows.py:259-281 (the walk's ticks); the count since the opening tick is the run program's, carried as AtTick.ticks_held (not a stored column)",
     "run.opening_tick": "tools/decider/feed_rows.py:259-281 (the walk's ticks); the opening tick is the run program's, carried as AtTick.opened_tick (not a stored column)",
+    "run.line_signs_since_the_opening_tick": "tools/decider/feed_rows.py:259-281 (the walk's ticks) with root/research_columns.py:110 (the line at each tick); the set of signs the line has had from the opening tick to this one is the run program's, carried as AtTick.line_signs_since_opening (not a stored column)",
     "run.tick_before_the_opening_tick": "tools/decider/feed_rows.py:259-281; carried as AtTick.opened_before_tick (not a stored column)",
 }
 
@@ -222,12 +223,13 @@ def _line_against_dipole_with(state):
 
 
 def _ticks_held(state):
+    """A MEASURE handed to the deciders, not a saying (the record has no number of ticks after which a trade is safe): `no reading`, the count in the reading."""
     if state.side is None:
         return _no_trade()
     if state.ticks_held is None:
         return "no reading", NOT_CARRIED.format(what="the count of ticks held since the opening tick"), {}
-    return "stay", (f"the trade has been held {state.ticks_held} ticks since its opening tick: no count of ticks is made a rule (the record has "
-                    "no number of ticks after which a trade is safe)"), dict(ticks_held=state.ticks_held)
+    return "no reading", (f"a measure, not a saying: the trade has been held {state.ticks_held} ticks since its opening tick; the record has no number of "
+                          "ticks after which a trade is safe, and no count is made a rule"), dict(ticks_held=state.ticks_held)
 
 
 def _opened(state, what):
@@ -251,17 +253,17 @@ def _other_side_at_start(state):
     return "no reading", "the 20-second line at the trade's start was not on the other side from the trade", reading
 
 
-def _both_against_at_start(state):
+def _dipole_against_at_start(state):
     if state.side is None:
         return _no_trade()
     t, why = _opened(state, "start")
     if why:
         return "no reading", why, {}
     xo, do = state.flow(t, "exhaustion_20s"), state.flow(t, "dipole_60s")
-    reading = dict(exhaustion_20s_at_the_start=xo, dipole_60s_at_the_start=do)
-    if _sign(xo) == -_me(state) and _sign(do) == -_me(state):
-        return "stay", f"the line ({xo}) and the dipole ({do}) were both against the trade at its start: the record's trades of this kind went with the most ticks", reading
-    return "no reading", "the line and the dipole were not both against the trade at its start", reading
+    reading = dict(dipole_60s_at_the_start=do, exhaustion_20s_at_the_start=xo)       # the line's side is carried: it adds little (11004)
+    if _sign(do) == -_me(state):
+        return "stay", f"the 60-second dipole at the trade's start ({do}) was against the trade: the record's trades of this kind went with more ticks before the end (the line at the start, {xo}, is in the reading)", reading
+    return "no reading", "the dipole at the trade's start was not against the trade", reading
 
 
 def _dipole_before_start(state):
@@ -278,6 +280,7 @@ def _dipole_before_start(state):
 
 
 def _crossed_zero(state):
+    """Crossed SINCE the start: the line has had the other sign at any tick from the opening tick to this one (carried as `line_signs_since_opening`)."""
     if state.side is None:
         return _no_trade()
     if state.tick is None:
@@ -285,11 +288,13 @@ def _crossed_zero(state):
     t, why = _opened(state, "start")
     if why:
         return "no reading", why, {}
+    if state.line_signs_since_opening is None:
+        return "no reading", NOT_CARRIED.format(what="the signs the 20-second line has had since the opening tick"), {}
     xo, ex = state.flow(t, "exhaustion_20s"), _tick_line(state, "exhaustion_20s")
-    reading = dict(exhaustion_20s_at_the_start=xo, exhaustion_20s=ex)
-    if _sign(xo) is not None and _sign(ex) == -_sign(xo):
-        return "stay", f"the 20-second line has crossed zero since the start ({xo} then, {ex} now): the record's long trades were still open when it did", reading
-    return "no reading", "the 20-second line has not crossed zero since the trade's start", reading
+    reading = dict(exhaustion_20s_at_the_start=xo, exhaustion_20s=ex, signs_since_the_start=sorted(state.line_signs_since_opening))
+    if _sign(xo) is not None and -_sign(xo) in state.line_signs_since_opening:
+        return "stay", f"the 20-second line has been on the other side of zero since the start ({xo} at the start, {ex} now): the record's long trades were still open when it crossed", reading
+    return "no reading", "the 20-second line has not been on the other side of zero since the trade's start", reading
 
 
 # ----------------------------------------------------------------------------------------------- the entries (research pieces 12 to 23)
@@ -312,18 +317,20 @@ _put("quote_run_goes_on_with_the_larger_size", "piece 13", ("entry",), _SZ + _RU
      _run_goes_on, (DECISIONS, 10850, 10850, "WHETHER A RUN IN PROGRESS GOES ON: best bid, run up: bid's size larger, went on at", "the main session"),
      "a run going the way of its own larger size goes on to another step more often than it ends",
      "such runs end as often as they go on, or they end more often on another trade day")
+_BASE = ("THE RECORD (decisions 11307): the two quote-run direction words STAND FOR THE UPS UNDER THE EXHAUSTION-LINE BASE ONLY; for the downs by ticks they move nothing. "
+         "This entry reads no exhaustion-line base and says so: it says the word at every tick, up or down, and is offered as an option to be tested (Greg, 2026-11-30)")
 _put("bid_run_direction_word", "piece 14 (bid)", ("entry",), (_RUNS[0],),
-     "the direction of the run of the best bid is a second piece under the exhaustion-line base: for the ups it moves 174 of 277, 49 of 133 and 51 of 114 on the three research trade days; for the downs by ticks it moves nothing",
-     "up where the run of the best bid is going up, down where it is going down, no reading with no direction; the word is read at each tick from the layer that holds the run in progress",
+     "the direction of the run of the best bid is a second piece under the exhaustion-line base: for the ups it moves 174 of 277, 49 of 133 and 51 of 114 on the three research trade days. " + _BASE,
+     "up where the run of the best bid is going up, down where it is going down (the down is a widening beyond the record, kept as an option to test), no reading with no direction; no exhaustion-line base is read",
      _bid_word, (DECISIONS, 11307, 11307, "THE TWO QUOTE-RUN DIRECTION WORDS STAND FOR THE UPS UNDER THE EXHAUSTION-LINE BASE ONLY", "the main session"),
-     "a price move the way of the best bid's run follows where the 20-second line agrees with it",
-     "the run's word moves no more of the trades than the base alone on another trade day, or it moves them the other way")
+     "a price move up follows a best bid run going up where the 20-second line agrees (the record's ups under that base); the down is tested beside it, with no record that it moves anything",
+     "the run's word moves no more of the trades than the base alone on another trade day, or it moves them the other way; or the down moves nothing, as the record says by ticks")
 _put("ask_run_direction_word", "piece 14 (ask)", ("entry",), (_RUNS[1],),
-     "the direction of the run of the best ask is the other quote-run direction word: for the ups it moves 170 of 277, 50 of 133 and 47 of 114 under the exhaustion-line base; for the downs by ticks it moves nothing",
-     "up where the run of the best ask is going up, down where it is going down, no reading with no direction",
+     "the direction of the run of the best ask is the other quote-run direction word: for the ups it moves 170 of 277, 50 of 133 and 47 of 114 under the exhaustion-line base. " + _BASE,
+     "up where the run of the best ask is going up, down where it is going down (the down is a widening beyond the record, kept as an option to test), no reading with no direction; no exhaustion-line base is read",
      _ask_word, (DECISIONS, 11307, 11307, "THE TWO QUOTE-RUN DIRECTION WORDS STAND FOR THE UPS UNDER THE EXHAUSTION-LINE BASE ONLY", "the main session"),
-     "a price move the way of the best ask's run follows where the 20-second line agrees with it",
-     "the run's word moves no more of the trades than the base alone on another trade day, or it moves them the other way")
+     "a price move up follows a best ask run going up where the 20-second line agrees (the record's ups under that base); the down is tested beside it, with no record that it moves anything",
+     "the run's word moves no more of the trades than the base alone on another trade day, or it moves them the other way; or the down moves nothing, as the record says by ticks")
 _put("step_with_the_20s_line_on_its_side", "piece 15 (basis of the lead O6a)", ("entry", "exit"), (f"{FACTS}.move", f"{FACTS}.fact", f"{FACTS}.direction") + (_LINES[0],),
      "at a step of a quote's run the 20-second line on the step's side goes with the move going on: the same way in all twelve cell-days; the 60-second dipole in eleven of twelve, less strongly. "
      "No stored column parts the two results at the step's own tick",
@@ -346,13 +353,13 @@ _put("line_against_the_trade_once_the_dipole_is_with", "piece 16 (exit)", ("exit
      _line_against_dipole_with, (DECISIONS, 11013, 11013, "THE LINE AGAINST THE TRADE WHILE THE DIPOLE IS WITH IT is where trades end", "the main session"),
      "a trade in this state ends soon after, and the quote's next change goes against the trade",
      "trades in this state go on as long as the others, or the quote goes on the trade's way after it")
-_put("ticks_held_since_the_start", "piece 17", ("hold",), ("run.ticks_held_since_the_opening_tick",),
+_put("ticks_held_since_the_start", "piece 17 (a measure)", ("hold",), ("run.ticks_held_since_the_opening_tick",),
      "there is no number of ticks after which a trade is safe: half the trades end by 211 to 231 ticks; of those open at 50 ticks about five in six reach 100; at 800 about one in four reach 1,600. "
-     "A hold reading with no count made a rule",
-     "stay once the count of ticks held is carried, with the count in the reading; no count is a rule",
+     "So no count is made a rule and the entry is a MEASURE handed to the deciders, not a saying",
+     "no reading, always: the ticks held since the opening tick are carried in the reading (a measure, not a saying); no count of ticks is a rule",
      _ticks_held, (DECISIONS, 11009, 11009, "SAFE: half the trades end by 211 to 231 ticks; of those open at 50 ticks about five in six reach 100", "the main session"),
-     "a trade that has been held a number of ticks goes on, at no figure that is chosen",
-     "the ticks held tell nothing of how many more the trade will be held, on another trade day")
+     "the count of ticks held, read with the other pieces, tells a decider something of how long the trade goes on; it says nothing alone",
+     "the ticks held add nothing to the other pieces in telling how many more ticks the trade is held, on another trade day")
 _put("line_on_the_other_side_at_the_start", "piece 19 (hold)", ("hold",), (_LINES[0], "run.opening_tick"),
      "where the 20-second line stood at a trade's start goes with how long it lasts: in the longest tenth of the trades the line was more often on the OTHER side (other/own: ups 49/36, 59/32, 52/30; downs 56/33, 65/29, 68/15), "
      "in the shortest tenth on the trade's own; the middle tenths are mixed",
@@ -360,23 +367,24 @@ _put("line_on_the_other_side_at_the_start", "piece 19 (hold)", ("hold",), (_LINE
      _other_side_at_start, (DECISIONS, 10895, 10895, "in the longest tenth more often on the OTHER", "the main session"),
      "a trade begun with the line on the other side stays open longer than one begun with it on its own side",
      "such trades are no longer than the others on another trade day or by ticks and seconds alike")
-_put("line_and_dipole_both_against_at_the_start", "piece 22 (hold)", ("hold",), _LINES + ("run.opening_tick",),
-     "length in ticks with the line and the dipole: both against the trade at its start, shortest | middle | longest 91|95|120, 91|105|125, 79|70|103 (ups); the dipole's side holds in ticks, the line adds little once the tape's speed is taken out",
-     "stay where the line and the dipole at the trade's opening tick were both against the trade, no reading otherwise; both in the reading",
-     _both_against_at_start, (DECISIONS, 11004, 11004, "what stays is THE DIPOLE'S SIDE: against the trade goes with more ticks before the end", "the main session"),
+_put("dipole_against_at_the_start", "piece 22 (hold)", ("hold",), _LINES + ("run.opening_tick",),
+     "length in ticks with the line and the dipole (both against the trade at its start: shortest | middle | longest 91|95|120, 91|105|125, 79|70|103, ups): the dipole's side holds in ticks and the line adds little once the tape's speed is taken out. "
+     "This is the reading of O3c (the dipole against the trade, read NOW at an open trade, entry and hold) told by length and read AT THE TRADE'S OPENING TICK: the same dipole, read at the start; the line's side at the start is carried in the reading",
+     "stay where the 60-second dipole at the trade's opening tick was against the trade, no reading otherwise; the line's value at the start is in the reading, not in the saying",
+     _dipole_against_at_start, (DECISIONS, 11004, 11004, "what stays is THE DIPOLE'S SIDE: against the trade goes with more ticks before the end", "the main session"),
      "a trade begun with the dipole against it is held more ticks than one begun with the dipole on its side",
      "the dipole's side at the start tells nothing of the ticks held on another trade day")
 _put("dipole_against_at_the_tick_before_the_start", "piece 23 (hold, a lead)", ("hold",), (_LINES[1], "run.tick_before_the_opening_tick"),
      "the 60-second dipole against the trade at the tick before its start leans to the longest third by ticks (longest | middle | shortest 324|285|247, 344|286|259, 311|269|230). The code reading of the pre-birth moments 2 to 4 is not "
-     "checked (reviewer 471); the dipole's side at the tick before the start is not touched by that",
+     "checked (reviewer 471); the dipole's side at the tick before the start is not touched by that. A SECOND LEAD of the same record is not read by this entry: trades begun with the dipole on their side where the rule could be worked and said `not` end sooner (ups longest | middle | shortest 24|29|45, 19|26|52, 19|34|45)",
      "stay where the 60-second dipole at the tick before the opening tick was against the trade, no reading otherwise",
      _dipole_before_start, (DECISIONS, 11390, 11390, "the dipole against the trade at the tick before the start leans to the longest third", "the main session"),
      "a trade begun with the dipole against it at the tick before is held more ticks",
      "no lean to the longest third on another trade day, or the lean is the same for trades begun with the dipole on their side")
-_put("line_has_crossed_zero_since_the_start", "piece 21 (hold)", ("hold",), (_LINES[0], "run.opening_tick"),
+_put("line_has_crossed_zero_since_the_start", "piece 21 (hold)", ("hold",), (_LINES[0], "run.opening_tick", "run.line_signs_since_the_opening_tick"),
      "the long trades are the ones still open when the line crosses zero; the short ones end before it does: shortest third inside the same hump / later 204/80, 201/101, 189/78 (ups), longest 12/272, 25/277, 19/248. "
      "A hump seldom runs past 20 seconds, so a trade longer than that nearly has to outlast its hump",
-     "stay where the 20-second line has crossed zero since the trade's opening tick, no reading otherwise; the line at the start and now in the reading",
+     "stay where the 20-second line has had the other sign at any tick since the trade's opening tick (read from the signs it has had since, not from its sign now against its sign then), no reading otherwise; the line at the start and now in the reading",
      _crossed_zero, (DECISIONS, 10990, 10990, "THE LONG TRADES ARE THE ONES STILL OPEN WHEN THE LINE CROSSES ZERO", "the main session"),
      "a trade still open after the line has crossed zero is held longer than one that ended before it",
      "no difference in how long trades last after the line has crossed zero, on another trade day")
@@ -440,6 +448,31 @@ def _close_says(rule, has_close):
     return says
 
 
+RULE_ALL = ("THE 32 RULES FIRE 44,220 TIMES on trade day 2023-10-02, 35,615 of them while a historic trade is open (decisions 11264-11272)",
+            (DECISIONS, 11264, 11264, "THE 32 RULES FIRE 44,220 TIMES in the trade day", "the main session"))
+# the research counted these rules on the three research trade days: kept as RECORD beside the entry, not as a gate
+RULE_RECORD = {
+    "CX03": ("CX03 DOES NOT STAND AS TOLD: told from the first order as moving 176 of 292 exceptions on 2023-10-02 (the downs), from the corrected outputs it moves 20 of 136, none on "
+             "2023-10-03 (no lean in the base) and 15 of 139; it holds at 33, 20 and 35 trade starts of a trade day, a small piece that leans the same way on the other trade days; the "
+             "platform's own table has it firing at no historic start (decisions 11309-11310, 11357)",
+             [(DECISIONS, 11309, 11309, "CX03 DOES NOT STAND AS TOLD. Told from the first order", "the main session"),
+              (DECISIONS, 11310, 11310, "each is a SMALL piece that leans the same way on the other trade days", "the main session")]),
+    "CX04": ("CX04 holds at 16, 26 and 16 trade starts of a trade day (it moves 11, 4 and 7 for the ups), a small piece that leans the same way on the other trade days; the platform's own "
+             "table has it firing at no historic start (decisions 11310, 11357)",
+             [(DECISIONS, 11310, 11310, "each is a SMALL piece that leans the same way on the other trade days", "the main session")]),
+    "CX11": ("CX11 is one of the only two hold pieces of the 32; a hold piece of the 32 is on the trade's side in 156, 163 and 168 trades of the three research trade days (decisions 11386-11389)",
+             [(DECISIONS, 11386, 11386, "The 32 hold only two hold pieces (CX11, CX12)", "the main session")]),
+    "CX12": ("CX12 is one of the only two hold pieces of the 32; a hold piece of the 32 is on the trade's side in 156, 163 and 168 trades of the three research trade days (decisions 11386-11389)",
+             [(DECISIONS, 11386, 11386, "The 32 hold only two hold pieces (CX11, CX12)", "the main session")]),
+}
+for _r in ("CX13", "CX14"):
+    RULE_RECORD[_r] = (f"{_r}: its reading has only the words `not` and `cannot`, and what the first order credited to it as a second piece was THE DIPOLE'S SIDE COUNTED A SECOND TIME (the "
+                       "`cannot` reading withdrawn, decisions 11311-11313); the statement that CX13 and CX14 are not pieces was itself later withdrawn (11357-11358); the platform's own "
+                       "table fires CX14 at 42 and CX13 at 41 historic starts",
+                       [(DECISIONS, 11313, 11313, "THE DIPOLE'S SIDE COUNTED A SECOND TIME", "the main session"),
+                        (DECISIONS, 11358, 11358, "WHAT IS WITHDRAWN: that CX13 and CX14 are not pieces", "the main session")])
+
+
 def register_rules(platform=PLATFORM, into=None):
     """One entry for each rule's opening and each rule's close, kind from builder 470's table (the rule files' own words). `into`: the register to fill."""
     into = RULES if into is None else into
@@ -454,6 +487,7 @@ def register_rules(platform=PLATFORM, into=None):
         note = "" if kind else f"{r['kind']}: {said}"
         what = "opening" if opening else "close"
         name = f"rule_{rule}_{what}"
+        beside = f" RECORD BESIDE THE ENTRY (not a gate): {RULE_ALL[0]}" + (f"; {RULE_RECORD[rule][0]}" if rule in RULE_RECORD else "")
         if opening:
             mech = (f"{rule}'s opening, kind {r['kind']} by its rule file's own words ({said[:200]}); built from paper_platform/rules/{rule}.json by "
                     "tools/decider/research_rules_pieces.py:66-93; 32 starting rules are things to build from")
@@ -470,6 +504,7 @@ def register_rules(platform=PLATFORM, into=None):
                       if kind else "no reading: the rule file states no close condition")
             says = _close_says(rule, bool(kind))
             reads = (sig[0], sig[1], sig[3])
+        mech += beside
         register(Option(name=name, label=f"{rule} {what}", reads=reads, mechanism=mech,
                         code=f"paper_platform/rules/{rule}.json via tools/decider/research_rules_pieces.py:66-93; saying tools/decider/closing_pieces.py (_opening_says, _close_says)",
                         says=says, kind=kind, kind_note=note, saying=saying, columns_made_by={c: made[c] for c in reads}), into=into)
@@ -537,14 +572,14 @@ TABLE = [
     _line("15", "step-line read of the 20-second line at the step (basis of the lead O6a)", ["step_with_the_20s_line_on_its_side"]),
     _line("16", "the exhaustion line with the trade while the dipole is against it (hold); the line back against once the dipole is with it (exit)",
           ["line_with_the_trade_while_the_dipole_is_against", "line_against_the_trade_once_the_dipole_is_with"]),
-    _line("17", "ticks held, no safe count (hold reading, no count made a rule)", ["ticks_held_since_the_start"]),
+    _line("17", "ticks held, no safe count: entered as a MEASURE handed to the deciders (it says `no reading`, the ticks held in its reading), not a saying; no count made a rule", ["ticks_held_since_the_start"]),
     _line("18", "exhaustion shapes in four groups", why_not="a classification made afterwards: the four groups (up or down, shortest or longest extremes) are cut by the trade's length, known only at its end"),
     _line("19", "the line's side at the start by length tenth (the hold form; the tenth is known only afterwards, so the entry form names no side)", ["line_on_the_other_side_at_the_start"]),
     _line("20", "early movement of the line over the first ten reads (calm, middle, moving), with line and dipole both against",
           why_not=NOT_COLUMN + "the line's first ten reads after the trade's start carried to the tick, and a cut between calm, middle and moving, which is a place among all trades (no figure is on record and none is invented)"),
     _line("21", "a trade ends inside the hump it began in", ["line_has_crossed_zero_since_the_start"]),
-    _line("22", "length in ticks with the line and the dipole", ["line_and_dipole_both_against_at_the_start"]),
-    _line("23", "pre-birth lead: the dipole against at the tick before the start", ["dipole_against_at_the_tick_before_the_start"]),
+    _line("22", "length in ticks with the line and the dipole (the dipole's side holds, the line adds little: the entry follows the dipole, the line is in its reading)", ["dipole_against_at_the_start"]),
+    _line("23", "pre-birth lead: the dipole against at the tick before the start (the entry reads this lead); a SECOND LEAD, trades begun with the dipole on their side where the rule could be worked and said `not` end sooner (ups longest | middle | shortest 24|29|45, 19|26|52, 19|34|45), is not read: it needs the rule's `not` or `cannot` word at the start, which no stored column holds at its tick and whose code reading is not checked", ["dipole_against_at_the_tick_before_the_start"]),
     _line("24", "the whole 32 list by kind (entry, hold, exit)", _RULE_NAMES),
     _line("25", "CX03 and CX04 (re-entry after a pullback; entry pieces)", ["rule_CX03_opening", "rule_CX04_opening", "rule_CX03_close", "rule_CX04_close"]),
     _line("26", "CX13 and CX14 (withdrawn as pieces of their own; kind not said in their files)", ["rule_CX13_opening", "rule_CX14_opening", "rule_CX13_close", "rule_CX14_close"]),
@@ -606,7 +641,10 @@ def claims(platform=PLATFORM, code_commit="", artifact_sha256="", rule_commit=""
         else:
             rule = name.split("_")[1]
             rests = [dict(kind="rule", rule_id=rule, commit=rule_commit or "0" * 40, quote=_rule_quote(platform, rule))]
-            seen = dict(outcome_seen=False, what="none: the entry is made from the rule's own file and the journal's signal row format; no paper outcome of it has been seen, none exists")
+            for ln in [RULE_ALL[1]] + list(RULE_RECORD.get(rule, ("", []))[1]):
+                rests.append(dict(kind="cited", repo="markets-data", path=ln[0], line_start=ln[1], line_end=ln[2], quote=ln[3], said_by=ln[4]))
+            seen = dict(outcome_seen=True, what="the research counted the rules' firings on the three research trade days (cited lines; for CX03, CX04, CX11, CX12, CX13 and CX14 the counts "
+                                                "and their status are in the entry's mechanism, as record and not as a gate); no paper outcome of this entry has been seen, none exists")
             predicts = f"the entry says what {rule}'s own file says: its opening or its close, read from the journal's signal row at the tick"
             false_if = f"the journal holds a signal row of {rule} at a tick where the entry says no reading or stay, or the entry says up, down or close with no such row"
         claim = dict(
@@ -627,3 +665,83 @@ def claims(platform=PLATFORM, code_commit="", artifact_sha256="", rule_commit=""
             outcome_visibility=seen, inference=False, rests_on=rests, proposer=f"builder run {run}")
         out.append(dict(entry=name, reads=list(o.reads), claim=claim))
     return out
+
+
+# ----------------------------------------------------------------------------------------------- the kept command (W1)
+CODE_FILES = ("tools/decider/closing_pieces.py", "tools/decider/closing_options.py")
+
+
+def _git(repo, *args) -> str:
+    import subprocess
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+
+
+def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say=print) -> dict:
+    """Build `claims()` at the code commit of `checkout` (default: the checkout this module is run from) and register each with the graph's own
+    registration (`tools.kgraph.defend.register`). Refuses (ValueError, nothing written) a checkout with uncommitted changes to closing_pieces.py or
+    closing_options.py, and a `run` that is not an AgentRun of the graph (this command never writes a run node: on the real graph run 489 comes from
+    `python3 -m tools.kgraph.ingest_agent_runs`). Writes into `out` the claims file `claims-ticket50-run489.json`, the claim files and one line a claim
+    of the tool's output (`register-output.jsonl`). Returns the counts: registered, revised, unchanged, refused."""
+    import hashlib
+    import json
+    from tools.kgraph import schema
+    from tools.kgraph.defend import register
+    from tools.kgraph.extract import repo_dirs
+    from tools.kgraph.store import GraphStore
+    here = Path(checkout) if checkout else Path(__file__).resolve().parents[2]
+    dirty = _git(here, "status", "--porcelain", "--", *CODE_FILES).strip()
+    if dirty:
+        raise ValueError(f"the checkout {here} has uncommitted changes to {', '.join(CODE_FILES)}: commit them first\n{dirty}")
+    commit = _git(here, "rev-parse", "HEAD").strip()
+    sha = hashlib.sha256(__import__("subprocess").run(["git", "-C", str(here), "show", f"{commit}:{CODE_FILES[0]}"], check=True, capture_output=True).stdout).hexdigest()
+    store = GraphStore(data, graph_dir=graph_dir)
+    node = store.node(run)
+    if not (node and node["type"] == "AgentRun"):
+        raise ValueError(f"{run} is not an AgentRun of the graph: it is not written here; load it first (python3 -m tools.kgraph.ingest_agent_runs)")
+    platform_commit = _git(platform, "rev-parse", "HEAD").strip()
+    say(f"stamping code commit {commit}, {CODE_FILES[0]} sha256 {sha}, platform commit {platform_commit}")
+    made = claims(platform, code_commit=commit, artifact_sha256=sha, rule_commit=platform_commit)
+    out = Path(out)
+    (out / "claim-files").mkdir(parents=True, exist_ok=True)
+    (out / "claims-ticket50-run489.json").write_text(json.dumps(made, indent=1))
+    dirs = repo_dirs(Path(data), str(here), str(platform))
+    counts = dict(registered=0, revised=0, unchanged=0, refused=0)
+    with open(out / "register-output.jsonl", "w") as log:
+        for c in made:
+            f = out / "claim-files" / f"{c['entry']}.json"
+            f.write_text(json.dumps(c["claim"], indent=1))
+            try:
+                r = register(store, f, run, dirs)
+            except schema.Refused as e:
+                counts["refused"] += 1
+                log.write(json.dumps(dict(entry=c["entry"], refused=str(e))) + "\n")
+                continue
+            kind = "registered" if r.get("new") and not r.get("revised") else "revised" if r.get("revised") else "unchanged"
+            counts[kind] += 1
+            log.write(json.dumps(dict(entry=c["entry"], result=r)) + "\n")
+    say(" ".join(f"{k} {v}" for k, v in counts.items()))
+    return counts
+
+
+def main(argv=None) -> int:
+    import argparse
+    import sys
+    ap = argparse.ArgumentParser(description="the options register's pieces: their claims")
+    sub = ap.add_subparsers(dest="verb", required=True)
+    rc = sub.add_parser("register-claims", help="register the claim of every new entry with the graph's own registration")
+    rc.add_argument("--data", required=True, help="a markets-data checkout")
+    rc.add_argument("--graph-dir", help="a scratch graph (the real graph is written when this is left out)")
+    rc.add_argument("--run", required=True, help="an AgentRun of the graph, for example run:0489")
+    rc.add_argument("--platform", default=str(PLATFORM), help="a paper-trading-platform checkout")
+    rc.add_argument("--out", required=True, help="a folder for the claims file and the tool's output")
+    a = ap.parse_args(argv)
+    try:
+        counts = register_claims(a.data, a.platform, a.run, a.out, a.graph_dir)
+    except ValueError as e:
+        print(f"refused, nothing written: {e}", file=sys.stderr)
+        return 2
+    return 1 if counts["refused"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
