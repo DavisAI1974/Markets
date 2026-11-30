@@ -18,7 +18,6 @@ Two makers of merges:
   python3 -m tools.kgraph.resolve candidates --out brief.txt # the resolver's brief: what is still unmerged
   python3 -m tools.kgraph.resolve apply --merges m.json --run run:0025 [--min-confidence 0.9]
   python3 -m tools.kgraph.resolve undo --edge e:... --reason "..." --run run:0025
-  python3 -m tools.kgraph.resolve supersede --new claim:... --old claim:... --why "..." --run run:0025
 """
 
 from __future__ import annotations
@@ -262,64 +261,12 @@ def apply(store: GraphStore, merges: list[dict], run: str, min_confidence: float
 
 
 def undo(store: GraphStore, edge: str, reason: str, run: str) -> dict:
-    """Take one merge, or one later-over-earlier (SUPERSEDES) link, back. The link's earlier line stays, marked
-    withdrawn with its reason and the run; the surface form stands on its own again / the earlier claim stands unmarked.
-    Any other kind of link is refused."""
+    """Take one merge (RESOLVED_TO) back. The link's line stays, marked withdrawn with its reason and the run; the surface form
+    stands on its own again. Any other kind of link is refused."""
     last = (store.history(edge) or [None])[-1]
-    if last is None or last["type"] not in ("RESOLVED_TO", "SUPERSEDES"):
-        raise schema.Refused(f"{edge} is not a merge or a later-over-earlier link of the graph")
+    if last is None or last["type"] != "RESOLVED_TO":
+        raise schema.Refused(f"{edge} is not a merge of the graph")
     return store.withdraw_edge(edge, reason=f"{reason} (undone by {run})", written_by=code_stamp("tools.kgraph.resolve"))
-
-
-# ---- a later claim set over an earlier one (nothing is replaced) --------------------------------
-def _when(store: GraphStore, claim: dict, dirs: dict | None) -> tuple:
-    """(the date the lines give or the file's name gives, the time of the commit it was read at)."""
-    a = claim["attrs"]
-    src = a.get("source") or ""
-    # The date in the file's OWN name: a folder's date is the folder's, not the document's
-    # (`family-research-20261022/` once made a claim of 2026-11-24 read as 2026-10-22).
-    m = re.search(r"(20\d{6})", src.rsplit("/", 1)[-1])
-    day = a.get("said_on") or (f"{m.group(1)[:4]}-{m.group(1)[4:6]}-{m.group(1)[6:]}" if m else "")
-    stamp = None                                    # None: the commit time could not be read (never taken as zero)
-    repo = src.split(":", 2)[1] if src.count(":") >= 2 else None
-    if dirs and repo in dirs and a.get("source_commit"):
-        try:
-            stamp = int(git(dirs[repo], "log", "-1", "--format=%ct", a["source_commit"]))
-        except (RuntimeError, ValueError):
-            stamp = None
-    return (day, stamp, repo)
-
-
-def supersede(store: GraphStore, new_id: str, old_id: str, why: str, run: str, dirs: dict | None = None) -> str:
-    """Set a later claim over an earlier one (a SUPERSEDES link). NOTHING IS REPLACED: the earlier claim
-    stays in the graph and in reach; the session context marks it "a later claim says otherwise" and
-    calls it last, and the grounding check says so. The link can be taken back like any other."""
-    new, old = store.node(new_id), store.node(old_id)
-    if not new or not old or new["type"] != "Claim" or old["type"] != "Claim":
-        raise schema.Refused("both ends of a SUPERSEDES link are claims of the graph")
-    if not why or not why.strip():
-        raise schema.Refused("a SUPERSEDES link says why the later claim stands over the earlier one")
-    maker = store.node(run)
-    if not (run.startswith("code:") or (maker and maker["type"] == "AgentRun")):
-        raise schema.Refused(f"{run} is not an AgentRun of the graph: record the run first")
-    for standing in store.edges("SUPERSEDES"):
-        if standing["src"] == old_id and standing["dst"] == new_id:
-            raise schema.Refused(f"{old_id} already stands over {new_id} by the link {standing['id']}: a pair and its reverse are "
-                                 "never both applied (take that link back with `resolve undo` first)")
-    a, b = _when(store, new, dirs), _when(store, old, dirs)
-    if a[0] and a[0] == b[0]:                       # the same date: the commit time says which is later, so it must be readable
-        for cid, w in ((new_id, a), (old_id, b)):
-            if w[1] is None:
-                raise schema.Refused(f"{new_id} and {old_id} have the same date ({a[0]}) and the commit time of {cid} could not be read: "
-                                     f"its repository {w[2]!r} is not among the folders given (or the commit is not in it); "
-                                     "give that folder so the order does not depend on where a checkout sits")
-    a, b = (a[0], a[1] or 0), (b[0], b[1] or 0)
-    if a[0] and b[0] and a < b:
-        raise schema.Refused(f"{new_id} was made earlier than {old_id} ({a[0]} against {b[0]}): only a later claim takes "
-                             "the place of an earlier one")
-    e = link("SUPERSEDES", new_id, old_id, why=why, made_by=run)
-    store.write([], [e], written_by=run if run.startswith("run:") else code_stamp("tools.kgraph.resolve"))
-    return e["id"]
 
 
 # ---- the resolver's brief ----------------------------------------------------------------------
@@ -367,12 +314,7 @@ def main(argv=None) -> int:
     p.add_argument("--merges", required=True)
     p.add_argument("--run", required=True)
     p.add_argument("--min-confidence", type=float, default=0.9)
-    p = sub.add_parser("supersede")
-    p.add_argument("--new", required=True)
-    p.add_argument("--old", required=True)
-    p.add_argument("--why", required=True)
-    p.add_argument("--run", required=True)
-    p = sub.add_parser("undo", help="take back one merge (RESOLVED_TO) or one later-over-earlier link (SUPERSEDES); nothing is deleted")
+    p = sub.add_parser("undo", help="take back one merge (RESOLVED_TO); nothing is deleted")
     p.add_argument("--edge", required=True)
     p.add_argument("--reason", required=True)
     p.add_argument("--run", required=True)
@@ -389,8 +331,6 @@ def main(argv=None) -> int:
         raw = Path(a.merges).read_text(encoding="utf-8")
         merges = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])["merges"]
         print(json.dumps(apply(store, merges, a.run, a.min_confidence), indent=1, ensure_ascii=False))
-    elif a.verb == "supersede":
-        print(supersede(store, a.new, a.old, a.why, a.run, dirs))
     elif a.verb == "undo":
         print(json.dumps(undo(store, a.edge, a.reason, a.run)))
     return 0

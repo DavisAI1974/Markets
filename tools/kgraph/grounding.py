@@ -69,7 +69,7 @@ def _norm(s: str) -> str:
 HOLDS_A_READING_UP = ("CalcOutput", "Metric", "Evaluation", "DipoleEvent", "Peak")
 
 
-def _result(target: dict, checked, observed, open_, paths, required, reason, adverse=(), superseded_by=(),
+def _result(target: dict, checked, observed, open_, paths, required, reason, adverse=(),
             decision=None) -> dict:
     decision = decision or ("revise" if required else None)
     return {
@@ -83,7 +83,6 @@ def _result(target: dict, checked, observed, open_, paths, required, reason, adv
         "what_remains_open": list(open_),
         "supporting_paths": [list(p) for p in paths],
         "adverse": list(adverse),
-        "superseded_by": list(superseded_by),
     }
 
 
@@ -147,7 +146,7 @@ def check_claim(store: GraphStore, claim_id: str, dirs: dict | None = None, _dep
             if state == "gone":
                 reason = said + "; the claim rests on a wording that is no longer there"
                 required.append(f"the current wording of {store.node(own_source)['attrs']['path']} that states it, "
-                                "or a later claim that takes this one's place (a SUPERSEDES link)")
+                                "or another claim that states it")
             elif state == "not read":
                 open_.append(said)
                 unread.append(said)
@@ -210,15 +209,11 @@ def check_claim(store: GraphStore, claim_id: str, dirs: dict | None = None, _dep
     if adverse:
         checked.append("CONTRADICTS links")
         open_.append(f"{len(adverse)} claim(s) contradict this one; both stand until someone decides")
-    superseded = [e["src"] for e in into if e["type"] == "SUPERSEDES"]
-    if superseded:
-        observed.append("a later claim says otherwise: " + ", ".join(superseded) + " (nothing is replaced: this one stays, "
-                        "marked, and is called last)")
     decision = None
     if not required and unread:
         decision = "unread"
         reason = "the link is there but the words could not be read again here: " + "; ".join(unread)
-    return _result(claim, checked, observed, open_, paths, required, reason, adverse, superseded, decision)
+    return _result(claim, checked, observed, open_, paths, required, reason, adverse, decision=decision)
 
 
 def check_node(store: GraphStore, node_id: str, dirs: dict | None = None) -> dict:
@@ -283,7 +278,6 @@ def check_text(store: GraphStore, text: str, dirs: dict | None = None, top: int 
     numbers, words = _tokens(text)
     checked = ["claims of the graph that carry every number of the sentence",
                "claims of the graph that carry the sentence's own words and names"]
-    superseded = {e["dst"] for e in store.edges("SUPERSEDES")}
     tied = platform_scope.members(store)
     cands = []
     for c in store.nodes("Claim"):
@@ -301,12 +295,12 @@ def check_text(store: GraphStore, text: str, dirs: dict | None = None, top: int 
         cands.append({"claim": c["id"], "text": a["text"], "quote": a.get("quote"),
                       "where": f"{src['attrs']['path']}:{a['line_start']}" if src else "an inference with no source line",
                       "said_by": a.get("said_by"), "inference": a["inference"],
-                      "numbers_carried": n_hit, "words_carried": w_hit, "superseded": c["id"] in superseded,
+                      "numbers_carried": n_hit, "words_carried": w_hit,
                       "platform_issue": c["id"] in tied})
-    cands.sort(key=lambda x: (x["platform_issue"], x["superseded"], -len(x["words_carried"]), x["inference"], x["claim"]))
+    cands.sort(key=lambda x: (x["platform_issue"], -len(x["words_carried"]), x["inference"], x["claim"]))
     target = {"id": "text:" + sha(text), "rev": 0, "type": "text", "attrs": {"text": text}}
     observed, open_, required, reason = [], [], [], None
-    usable = [c for c in cands if not c["platform_issue"] and not c["superseded"]]
+    usable = [c for c in cands if not c["platform_issue"]]
     decision = None
     if usable:
         decision = "read"
@@ -318,15 +312,10 @@ def check_text(store: GraphStore, text: str, dirs: dict | None = None, top: int 
             open_.append("every candidate is itself marked as a reading")
     elif cands:
         n_plat = sum(c["platform_issue"] for c in cands)
-        n_sup = sum(c["superseded"] and not c["platform_issue"] for c in cands)
-        observed.append(f"{len(cands)} claim(s) carry it: {n_plat} tied to a tastytrade platform issue, {n_sup} with a later "
-                        "claim set over it (they stay in the graph and are listed)")
+        observed.append(f"{len(cands)} claim(s) carry it: {n_plat} tied to a tastytrade platform issue (they stay in the graph and are listed)")
         reason = ("the only claims that carry it are tied to a tastytrade platform issue (the sandbox or its thin "
-                  "feed, which Greg parked) or have a later claim set over them: they are not taken as evidence")
-        if n_plat:
-            required.append("evidence that does not come from the tastytrade sandbox or its thin feed")
-        if n_sup:
-            required.append("a claim that states it and has no later claim set over it")
+                  "feed, which Greg parked): they are not taken as evidence")
+        required.append("evidence that does not come from the tastytrade sandbox or its thin feed")
     else:
         have_all = set()
         for c in store.nodes("Claim"):
