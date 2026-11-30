@@ -85,43 +85,31 @@ def real_graph_scratch(world, tmp_path):
     return d / "graph"
 
 
-def test_only_unread_leaves_out_the_lines_the_graph_holds_claims_for_at_the_documents_current_commit_and_says_which(world, tmp_path, capsys):
+def _text_lines(world):
+    return (world["cut"] / DOC).read_text(encoding="utf-8").splitlines()
+
+
+def test_only_unread_offers_again_every_line_no_claim_cites_and_names_the_blank_and_rule_ranges_it_skips(world, tmp_path, capsys):
     g = real_graph_scratch(world, tmp_path)
     _, res = planned(world, tmp_path, only_unread=True, graph=g)
-    assert res["pieces"] == [] and res["left_out"]                           # the real claims of runs 478 to 482 at dec328955c cite the whole range
-    assert all(x["reason"] and x["last"] - x["first"] < read_driver.GAP_LINES for x in res["left_out"])
-    # the same graph, the document as it stands at another commit (the checkout at AT): nothing is held at that commit, every line is dealt
+    text = _text_lines(world)
+    store = GraphStore(world["cut"], graph_dir=g)
+    src = extract.source_node("markets-data", world["cut"], DOC)
+    cited = {i for a, b in read_driver._held_lines(store, src["id"], src["attrs"]["commit"]) for i in range(a, b + 1)}
+    offered = {i for p in res["pieces"] for i in range(p["first"], p["last"] + 1)}
+    skipped = {i for x in res["left_out"] for i in range(x["first"], x["last"] + 1)}
+    uncited = set(range(FIRST, LAST + 1)) - cited
+    assert uncited and uncited <= offered | skipped                              # nothing is left out in silence
+    assert all(not text[i - 1].strip() or read_driver._RULE.fullmatch(text[i - 1]) for i in skipped)       # what is skipped is blank or a rule line
+    assert not {i for i in uncited if text[i - 1].strip() and not read_driver._RULE.fullmatch(text[i - 1])} - offered      # every other uncited line is offered
+    capsys.readouterr()
+    # at another commit nothing is held: every line is dealt
     store = GraphStore(world["at"], graph_dir=g)
     dirs = extract.repo_dirs(world["at"], None, None)
     other = read_driver.plan_read(store, dirs, f"markets-data:{DOC}#L{FIRST}-L{LAST}", N, tmp_path / "other", 5, 478, True)
     src = extract.source_node("markets-data", dirs["markets-data"], DOC)
-    assert not src["attrs"]["commit"].startswith(CUT)                          # the document's current commit here is not the one the claims were read at
+    assert not src["attrs"]["commit"].startswith(CUT)
     assert other["left_out"] == [] and len(other["pieces"]) == 9
-
-
-def test_t3_a_piece_a_reader_was_given_and_lost_is_offered_again_not_counted_read_because_it_sits_inside_the_readers_range(world, tmp_path, capsys):
-    out, _ = planned(world, tmp_path)
-    reassign(out, HAND)                              # run 479 holds L10741 and L11186, run 481 holds L10944 and L11111: both span L11028
-    reads = tmp_path / "reads"
-    read_driver.take_all(out, [str(world["tr"])], reads)
-    store = GraphStore(world["at"], graph_dir=tmp_path / "scratch-graph")
-    ingest_agent_runs.agent_runs(store)
-    dirs = extract.repo_dirs(world["at"], None, None)
-    read_driver.load_all(store, dirs, out, reads)         # the eight taken pieces; run 482's L11028-L11110 is lost
-    held = {n["attrs"]["line_start"] for n in store.nodes("Claim")}
-    assert not any(11030 <= i <= 11105 for i in held)      # nothing the graph holds stands on the lost piece
-    cut_store = GraphStore(world["cut"], graph_dir=tmp_path / "scratch-graph")
-    cut_dirs = extract.repo_dirs(world["cut"], None, None)
-    plan = read_driver.plan_read(cut_store, cut_dirs, f"markets-data:{DOC}#L{FIRST}-L{LAST}", N, tmp_path / "again", 3, 600, True)
-    lines = [(p["first"], p["last"]) for p in plan["pieces"]]
-    assert lines and min(a for a, _ in lines) <= 11030 and max(b for _, b in lines) >= 11105           # the lost piece is offered again
-    assert all(11000 <= a and b <= 11125 for a, b in lines)                                            # and nothing else is
-    assert all(x["reason"] and x["last"] - x["first"] < read_driver.GAP_LINES for x in plan["left_out"])
-    capsys.readouterr()
-    assert read_driver.main(["--data", str(world["cut"]), "--graph-dir", str(tmp_path / "scratch-graph"), "plan-read", "--doc", f"markets-data:{DOC}#L{FIRST}-L{LAST}",
-                             "--max-bytes", str(N), "--out", str(tmp_path / "again2"), "--readers", "3", "--first-run", "600", "--only-unread"]) == 0
-    said = capsys.readouterr().out
-    assert said.count("LEFT OUT L") == len(plan["left_out"]) and "uncited line" in said
 
 
 # ==== THE CASE THE REAL RECORD DOES NOT HOLD ====
@@ -216,3 +204,97 @@ def test_t2_a_piece_that_fails_with_any_error_is_listed_not_loaded_with_the_erro
     assert read_driver.main(["--data", str(world["at"]), "--graph-dir", str(tmp_path / "g3"), "load-all", "--dir", str(out), "--reads", str(reads)]) == 0
     said = capsys.readouterr().out
     assert "NOT LOADED" in said and "JSONDecodeError" in said and said.strip().splitlines()[-1].startswith("still not loaded: ") and "L10944" in said.strip().splitlines()[-1]
+
+
+# ==== E5: many documents as one deal; E4: nothing left out ====
+BRIEF_DOC = f"{PAPER}/BRIEF_STANDING_20261124.md"
+
+
+@pytest.fixture(scope="module")
+def two_docs(tmp_path_factory):
+    base = tmp_path_factory.mktemp("e5")
+    return scratch_markets_data(base, AT, (DOC, BRIEF_DOC))
+
+
+def _pieces_of(res):
+    return [(p["piece"].split("#")[0], p["first"], p["last"]) for p in res["pieces"]]
+
+
+def test_e5_whole_documents_and_ranges_in_one_deal_every_line_in_exactly_one_piece_a_readers_pieces_of_different_documents(two_docs, tmp_path, capsys):
+    store = GraphStore(two_docs, graph_dir=tmp_path / "g")
+    dirs = extract.repo_dirs(two_docs, None, None)
+    brief_lines = len((two_docs / BRIEF_DOC).read_text(encoding="utf-8").splitlines())
+    f = tmp_path / "docs.txt"
+    f.write_text(f"markets-data:{BRIEF_DOC}\nmarkets-data:{DOC}#L{FIRST}-L{LAST}\n", encoding="utf-8")
+    assert read_driver.main(["--data", str(two_docs), "--graph-dir", str(tmp_path / "g"), "plan-read", "--docs-file", str(f), "--max-bytes", str(N),
+                             "--out", str(tmp_path / "deal"), "--pieces-per-reader", "3", "--first-run", "600"]) == 0
+    said = capsys.readouterr().out
+    deal = sorted((tmp_path / "deal").glob("reader-run-*.json"))
+    readers = [json.loads(x.read_text(encoding="utf-8")) for x in deal]
+    pieces = [(p["piece"].split("#")[0].split("@")[0], p["first"], p["last"]) for r in readers for p in r["pieces"]]
+    mine = [x for x in pieces if x[0].endswith("BRIEF_STANDING_20261124.md")]
+    other = [x for x in pieces if x[0].endswith("ROOT_GAMEPLAN_DECISIONS.md")]
+    assert mine and other and mine[0][1] == 1 and mine[-1][2] == brief_lines                          # the whole document
+    assert all(b + 1 == a2 for (_, _, b), (_, a2, _) in zip(mine, mine[1:])) and all(b + 1 == a2 for (_, _, b), (_, a2, _) in zip(other, other[1:]))     # each line once
+    assert other[0][1] <= FIRST and other[-1][2] >= LAST                                                # the range (widened to whole entries)
+    assert all(len(r["pieces"]) <= 3 for r in readers) and [r["run"] for r in readers] == list(range(600, 600 + len(readers)))
+    assert any(len({p["piece"].split("#")[0] for p in r["pieces"]}) == 2 for r in readers)           # a reader holds pieces of two documents
+    assert f"{len(pieces)} pieces" in said and f"{len(readers)} readers" in said
+
+
+def test_e5_all_unread_writes_the_docs_file_from_the_coverage_rule_and_prints_the_counts(two_docs, tmp_path, capsys):
+    root = data_root()
+    gdir = tmp_path / "g"
+    tar = subprocess.run(["git", "-C", str(root), "archive", AT, "graph"], capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", str(tmp_path)], input=tar.stdout, check=True)
+    shutil.move(str(tmp_path / "graph"), gdir)
+    store = GraphStore(two_docs, graph_dir=gdir)
+    dirs = extract.repo_dirs(two_docs, None, None)                                                       # as the command line builds it
+    un = read_driver.unread_documents(store, dirs)
+    by = {x["path"]: x for x in un["documents"]}
+    claims = store.nodes("Claim")
+    for d in extract.documents(dirs):                                                                   # the oracle: coverage's own three states
+        try:
+            src = extract.source_node(d["repo"], dirs[d["repo"]], d["path"])
+        except RuntimeError:
+            assert any(x["path"] == d["path"] for x in un["not_committed"])                              # listed, not dropped
+            continue
+        cl = [c for c in claims if c["attrs"].get("source") == src["id"]]
+        if not cl:
+            assert by[d["path"]]["state"] == "not read" and by[d["path"]]["lines"] == d["lines"]          # a document not read: whole
+        elif any(c["attrs"].get("source_commit") == src["attrs"]["commit"] for c in cl):
+            assert d["path"] not in by                                                                   # read as it stands
+        else:
+            assert by[d["path"]]["state"] == "changed since read" and 0 <= by[d["path"]]["lines"] <= d["lines"]
+    assert extract.coverage is not None and un["specs"]
+    capsys.readouterr()
+    assert read_driver.main(["--data", str(two_docs), "--graph-dir", str(gdir), "plan-read", "--all-unread", "--max-bytes", str(N), "--out", str(tmp_path / "deal"),
+                             "--pieces-per-reader", "3", "--first-run", "700"]) == 0
+    said = capsys.readouterr().out
+    assert (tmp_path / "deal" / "docs-unread.txt").read_text(encoding="utf-8").split() == un["specs"]
+    assert f"{len(un['documents'])} documents" in said and " pieces," in said and " readers; the deal" in said
+    assert read_driver.main(["--data", str(two_docs), "--graph-dir", str(gdir), "plan-read", "--all-unread", "--max-bytes", str(N), "--out", str(tmp_path / "deal"),
+                             "--pieces-per-reader", "3", "--first-run", "700"]) == 2                    # nothing is overwritten
+
+
+def test_e3_load_all_writes_every_claim_it_refuses_beside_its_read_whole_and_a_second_load_writes_nothing_new(world, tmp_path):
+    out, _ = planned(world, tmp_path)
+    reassign(out, HAND)
+    reads = tmp_path / "reads"
+    read_driver.take_all(out, [str(world["tr"])], reads)
+    store = GraphStore(world["at"], graph_dir=tmp_path / "scratch-graph")
+    ingest_agent_runs.agent_runs(store)
+    dirs = extract.repo_dirs(world["at"], None, None)
+    lines = read_driver.load_all(store, dirs, out, reads)
+    loaded = [x for x in lines if x["state"] == "loaded"]
+    files = sorted(reads.glob("*.thrown-out.json"))
+    got = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+    assert sum(x["thrown_out"] for x in loaded) == sum(len(g["thrown_out"]) for g in got)         # the count and the kept claims agree: none only counted
+    assert len(files) == len([x for x in loaded if x["thrown_out"]])
+    for g in got:
+        assert g["run"] in RUNS and g["piece"].startswith("src:markets-data:") and all(x["reason"] and "quote" in x["claim"] or x["reason"] for x in g["thrown_out"])
+        returned = json.loads((reads / g["read_file"]).read_text(encoding="utf-8"))["pieces"][0]["claims"]
+        assert all(returned[x["index"]] == x["claim"] for x in g["thrown_out"])                    # the whole JSON, as the reader returned it
+    before = {f.name: f.read_bytes() for f in reads.glob("*.thrown-out*.json")}
+    read_driver.load_all(store, dirs, out, reads)
+    assert {f.name: f.read_bytes() for f in reads.glob("*.thrown-out*.json")} == before

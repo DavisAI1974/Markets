@@ -1,12 +1,17 @@
 """The reading of a whole document into the graph as one kept driver: three commands, whatever the number of pieces.
 
-  python3 -m tools.kgraph.read_driver plan-read --doc <repo>:<path>[#L<a>-L<b>] --max-bytes N --out <dir> --readers K --first-run NNNN [--only-unread]
+  python3 -m tools.kgraph.read_driver plan-read --doc <repo>:<path>[#L<a>-L<b>] --max-bytes N --out <dir> --readers K | --pieces-per-reader N --first-run NNNN [--only-unread]
       makes the pieces as `extract prompt --max-bytes` does (one brief and one pieces file each) and deals them, in order, to K readers
       (reader 1 gets piece 1, reader 2 piece 2, ... round and round, so each reader's list is in the document's order): one file a
       reader, `reader-run-NNNN.json`, the piece files it reads in order and the run number it is recorded under (first-run, first-run + 1 ...).
-      --only-unread: the lines the graph already holds claims for AT THE DOCUMENT'S CURRENT COMMIT (the lines each claim cites, not a
-      run's span from its first claim to its last) are not cut; an uncited stretch of at most 10 lines is left out too, and every range
-      left out is printed with its reason (LEFT OUT L<a>-L<b>); without it every line of the range is dealt.
+      --only-unread: the lines the graph already holds claims for AT THE DOCUMENT'S CURRENT COMMIT (the lines each claim cites) are not cut;
+      EVERY other line is offered again: only a stretch of blank lines and pure rule lines (`---`) alone is named and skipped, each range
+      printed (LEFT OUT <document> L<a>-L<b>: reason). Without it every line of the range is dealt.
+      Many documents as one deal: --docs-file F (one `<repo>:<path>[#L<a>-L<b>]` a line, whole documents and ranges together) in place of
+      --doc, and --pieces-per-reader N (each reader gets N pieces in a row, of whatever documents) in place of --readers K;
+      --all-unread writes that docs file itself from the coverage rule (every document not read, whole; every document changed since it was
+      read, the lines of today's text no claim cites: a claim read at an earlier commit cites the lines where its quote is found today, by the
+      named tests "exact" and "white space") into <out>/docs-unread.txt and prints the counts of documents, lines, pieces and readers.
   python3 -m tools.kgraph.read_driver take-all --dir <dir> --transcripts <folder | NNNN=file ...> --out <graph/reads folder>
       `extract take` for every dealt piece, from its own reader's transcript; one line a piece, taken (with its claims) or refused (with
       the reason); never stops at a refusal; a refused piece is listed to be read again. A taken piece is written as
@@ -14,6 +19,14 @@
   python3 -m tools.kgraph.read_driver load-all --dir <dir> --reads <folder>
       `extract load` for every taken piece, in the document's order, one line a piece (claims written, thrown out), then the pieces of
       the deal that are still not loaded. Writes into the graph given (--graph-dir): a scratch copy unless it is the real run.
+      EVERY claim the loader refuses is written beside its read, with its whole JSON, the piece, the run and the reason, as
+      `run-NNNN-<piece name>.thrown-out.json` (never written over). --retry-thrown-out admits again, under the named exact test
+      "relocated" (the quote's words, whole and in a row, are on the piece's lines but not on the lines the reader gave), the claims that
+      test admits, and says which test admitted each.
+  python3 -m tools.kgraph.read_driver thrown-out --reads <graph/reads> [--from-graph] [--write-files] [--retry-thrown-out]
+      lists every claim ever thrown out (the `.thrown-out.json` files and, with --from-graph, the graph's own `task:thrown-out:` Tasks):
+      count by reason, by run, by piece, and how many each named test would admit; --write-files writes the graph's ones beside their reads;
+      --retry-thrown-out loads those a named test admits and writes which test admitted each (`retried.json`). The rest stay listed.
 """
 
 from __future__ import annotations
@@ -49,12 +62,12 @@ def _held_lines(store: GraphStore, source_id: str, commit: str) -> list[tuple[in
     return out
 
 
-GAP_LINES = 10      # a stretch of uncited lines no longer than this (headings, blank lines, a line no claim stands on) is not offered again
+_RULE = re.compile(r"\s*(-{3,}|\*{3,}|_{3,}|={3,})\s*")
 
 
-def _unread_ranges(first: int, last: int, held: list[tuple[int, int]], gap_lines: int = GAP_LINES) -> tuple[list[tuple[int, int]], list[dict]]:
-    """(the ranges to read, every range left out and why). The lines of first..last no claim cites are the gaps; a gap longer than
-    `gap_lines` is read; a gap of `gap_lines` or fewer is left out, and said."""
+def _unread_ranges(first: int, last: int, held: list[tuple[int, int]], text_lines: list[str]) -> tuple[list[tuple[int, int]], list[dict]]:
+    """(the ranges to read, every range left out and why). The lines of first..last no claim cites are the gaps; EVERY gap is read,
+    except one made only of blank lines and pure rule lines (`---`), which has nothing to read and is named and skipped."""
     gaps, cur = [], first
     for a, b in sorted(held):
         if b < cur or a > last:
@@ -66,37 +79,144 @@ def _unread_ranges(first: int, last: int, held: list[tuple[int, int]], gap_lines
         gaps.append((cur, last))
     out, left = [], []
     for a, b in gaps:
-        if b - a + 1 > gap_lines:
-            out.append((a, b))
+        body = text_lines[a - 1:b]
+        if all(not x.strip() or _RULE.fullmatch(x) for x in body):
+            kinds = "blank lines" if all(not x.strip() for x in body) else "blank lines and rule lines"
+            left.append({"first": a, "last": b, "reason": f"{b - a + 1} uncited line(s), only {kinds}: nothing to read"})
         else:
-            left.append({"first": a, "last": b, "reason": f"{b - a + 1} uncited line(s) between lines the graph holds claims for (at most {gap_lines} are not offered again)"})
+            out.append((a, b))
     return out, left
 
 
-def plan_read(store: GraphStore, dirs: dict, doc: str, max_bytes: int, out: Path, readers: int, first_run: int, only_unread: bool = False, gap_lines: int = GAP_LINES) -> dict:
-    if readers < 1:
-        raise schema.Refused("--readers is at least 1")
+def _spec(dirs: dict, doc: str) -> tuple[str, str, int, int, list[str]]:
     repo, rel = doc.split(":", 1)
     m = re.fullmatch(r"(.+)#L(\d+)-L(\d+)", rel)
     path, rng = (m.group(1), (int(m.group(2)), int(m.group(3)))) if m else (rel, None)
-    nlines = len((Path(dirs[repo]) / path).read_text(encoding="utf-8").splitlines())
-    first, last = rng or (1, nlines)
-    docs = [f"{repo}:{path}#L{first}-L{last}"]
-    left_out = []
-    if only_unread:
-        src = extract.source_node(repo, dirs[repo], path)
-        held = _held_lines(store, src["id"], src["attrs"]["commit"])
-        ranges, left_out = _unread_ranges(first, last, held, gap_lines)
-        docs = [f"{repo}:{path}#L{a}-L{b}" for a, b in ranges]
+    lines = (Path(dirs[repo]) / path).read_text(encoding="utf-8").splitlines()
+    first, last = rng or (1, len(lines))
+    return repo, path, first, last, lines
+
+
+def _located_lines(store: GraphStore, source_id: str, commit: str, text_lines: list[str]) -> tuple[set, dict]:
+    """The lines of the document AS IT STANDS cited by its claims: a claim read at this commit cites its own lines; a claim read at an
+    EARLIER commit cites the lines where its quote is found in today's text, by the first of two named tests that finds it: "exact"
+    (the quote is a substring of the text) and "white space" (the same after every run of white space, line breaks included, is one
+    space). A quote found by neither cites nothing (its lines stay to be read). Never a looser match. Returns (the lines, counts)."""
+    text = "\n".join(text_lines)
+    starts = [0]
+    for ln in text_lines:
+        starts.append(starts[-1] + len(ln) + 1)
+    flat, idx = [], []                                   # the text with white space collapsed, and each char's offset in `text`
+    prev_space = False
+    for i, ch in enumerate(text):
+        sp = ch.isspace()
+        if sp and prev_space:
+            continue
+        flat.append(" " if sp else ch)
+        idx.append(i)
+        prev_space = sp
+    flat = "".join(flat)
+    import bisect
+    cited, n = set(), {"this commit": 0, "exact": 0, "white space": 0, "not found": 0}
+    for c in store.nodes("Claim"):
+        a = c["attrs"]
+        if a.get("source") != source_id:
+            continue
+        if str(a.get("source_commit", "")) == commit:
+            cited.update(range(a["line_start"], a["line_end"] + 1))
+            n["this commit"] += 1
+            continue
+        q = a.get("quote") or ""
+        lo = hi = None
+        if q and (k := text.find(q)) >= 0:
+            lo, hi, how = k, k + len(q) - 1, "exact"
+        elif q and (k := flat.find(" ".join(q.split()))) >= 0 and q.strip():
+            lo, hi, how = idx[k], idx[min(k + len(" ".join(q.split())) - 1, len(idx) - 1)], "white space"
+        if lo is None:
+            n["not found"] += 1
+            continue
+        n[how] += 1
+        cited.update(range(bisect.bisect_right(starts, lo), bisect.bisect_right(starts, hi) + 1))
+    return cited, n
+
+
+def _to_ranges(lines: set) -> list[tuple[int, int]]:
+    out = []
+    for i in sorted(lines):
+        if out and i == out[-1][1] + 1:
+            out[-1] = (out[-1][0], i)
+        else:
+            out.append((i, i))
+    return out
+
+
+def unread_documents(store: GraphStore, dirs: dict) -> dict:
+    """What `extract coverage` calls not read or changed since read, as `<repo>:<path>#L<a>-L<b>` lines: a document not read at all, whole;
+    a document changed since it was read, the lines of today's text no claim cites (located as `_located_lines` says). A document read at its
+    current commit is read. Nothing is written. A document that is not a committed file is listed with its reason, not dropped."""
+    specs, docs, bad = [], [], []
+    for d in extract.documents(dirs):
+        try:
+            src = extract.source_node(d["repo"], dirs[d["repo"]], d["path"])
+        except RuntimeError as e:
+            bad.append({**d, "why": str(e)})
+            continue
+        cl = [c for c in store.nodes("Claim") if c["attrs"].get("source") == src["id"]]
+        now = src["attrs"]["commit"]
+        text_lines = (Path(dirs[d["repo"]]) / d["path"]).read_text(encoding="utf-8").splitlines()
+        if not cl:
+            state, ranges, left, n = "not read", [(1, len(text_lines))] if text_lines else [], [], {}
+        elif any(str(c["attrs"].get("source_commit", "")) == now for c in cl):
+            continue
+        else:
+            cited, n = _located_lines(store, src["id"], now, text_lines)
+            ranges, left = _unread_ranges(1, len(text_lines), _to_ranges(cited), text_lines)
+            state = "changed since read"
+        lines = sum(b - a + 1 for a, b in ranges)
+        docs.append({"repo": d["repo"], "path": d["path"], "state": state, "lines": lines, "of": len(text_lines), "left_out": left, "located": n})
+        specs += [f"{d['repo']}:{d['path']}#L{a}-L{b}" for a, b in ranges]
+    return {"specs": specs, "documents": docs, "not_committed": bad}
+
+
+def deal_pieces(pieces: list, readers: int | None, pieces_per_reader: int | None, first_run: int) -> dict:
+    """run -> its pieces, in order: round and round to `readers`, or `pieces_per_reader` in a row (a reader's pieces may be of
+    several documents)."""
+    if (readers is None) == (pieces_per_reader is None):
+        raise schema.Refused("exactly one of --readers and --pieces-per-reader is given")
+    if (readers or pieces_per_reader) < 1:
+        raise schema.Refused("--readers and --pieces-per-reader are at least 1")
+    if readers:
+        deal = {first_run + i: [] for i in range(readers)}
+        for i, p in enumerate(pieces):
+            deal[first_run + i % readers].append(p)
+        return deal
+    return {first_run + j: pieces[j * pieces_per_reader:(j + 1) * pieces_per_reader] for j in range(-(-len(pieces) // pieces_per_reader))}
+
+
+def plan_read(store: GraphStore, dirs: dict, doc, max_bytes: int, out: Path, readers: int | None, first_run: int, only_unread: bool = False,
+              pieces_per_reader: int | None = None) -> dict:
+    """`doc`: one `<repo>:<path>[#L<a>-L<b>]` or a list of them (whole documents and ranges together). See the module's docstring."""
+    specs, docs, left_out = [doc] if isinstance(doc, str) else list(doc), [], []
+    if (readers is None) == (pieces_per_reader is None):
+        raise schema.Refused("exactly one of --readers and --pieces-per-reader is given")
+    for spec in specs:
+        repo, path, first, last, text_lines = _spec(dirs, spec)
+        if only_unread:
+            src = extract.source_node(repo, dirs[repo], path)
+            ranges, left = _unread_ranges(first, last, _held_lines(store, src["id"], src["attrs"]["commit"]), text_lines)
+            left_out += [{**x, "document": f"{repo}:{path}"} for x in left]
+            docs += [f"{repo}:{path}#L{a}-L{b}" for a, b in ranges]
+        else:
+            docs.append(f"{repo}:{path}#L{first}-L{last}")
     made, seen = [], set()
-    for d in docs:
-        for name, brief, l in extract.build_briefs(store, dirs, [d], max_bytes):
-            if (l["first"], l["last"]) not in seen:               # a gap's widened ends may meet the next gap's: one piece, once
-                seen.add((l["first"], l["last"]))
-                made.append((name, brief, l))
+    for name, brief, l in (extract.build_briefs(store, dirs, docs, max_bytes) if docs else []):
+        if (l["piece"]) not in seen:                              # an unread range's widened ends may meet the next one's: one piece, once
+            seen.add(l["piece"])
+            made.append((name, brief, l))
     out = Path(out)
     files = [(out / (name + ".txt")) for name, _, _ in made]
-    have = [str(f) for f in files + [_deal_file(out, first_run + i) for i in range(readers)] if f.exists()]
+    n_readers = readers if readers else -(-len(made) // pieces_per_reader)
+    have = [str(f) for f in files + [_deal_file(out, first_run + i) for i in range(n_readers)] if f.exists()]
     if have:
         raise schema.Refused("not overwriting " + ", ".join(have) + ": nothing was written")
     out.mkdir(parents=True, exist_ok=True)
@@ -107,9 +227,7 @@ def plan_read(store: GraphStore, dirs: dict, doc: str, max_bytes: int, out: Path
             [{**{k: v for k, v in l.items() if k != "source"}, "source_id": l["source"]["id"]}], indent=1) + "\n", encoding="utf-8")
         pieces.append({"piece": l["piece"], "name": name, "brief": str(f), "pieces_file": str(f) + ".pieces.json",
                        "first": l["first"], "last": l["last"], "bytes": len(brief.encode())})
-    deal = {first_run + i: [] for i in range(readers)}
-    for i, p in enumerate(pieces):
-        deal[first_run + i % readers].append(p)
+    deal = deal_pieces(pieces, readers, pieces_per_reader, first_run)
     for run, ps in deal.items():
         if ps:
             _deal_file(out, run).write_text(json.dumps({"run": run, "pieces": ps}, indent=1) + "\n", encoding="utf-8")
@@ -167,7 +285,28 @@ def take_all(d: Path, transcripts: list[str], reads: Path) -> list[dict]:
     return lines
 
 
-def load_all(store: GraphStore, dirs: dict, d: Path, reads: Path) -> list[dict]:
+def _thrown_file(f: Path) -> Path:
+    return f.with_name(f.stem + ".thrown-out.json")
+
+
+def _write_thrown(f: Path, run: int, piece_id: str, details: list) -> bool:
+    """Every claim the loader refused, beside the read file, with its whole JSON, the piece, the run and the reason. Never written over:
+    a file that already holds the same list is left; a different one is not touched (the new list goes to a numbered file)."""
+    if not details:
+        return False
+    body = {"run": run, "piece": piece_id, "read_file": f.name, "thrown_out": [
+        {"index": x["index"], "reason": x["reason"], "claim": x["claim"]} for x in details]}
+    target, n = _thrown_file(f), 1
+    while target.exists():
+        if json.loads(target.read_text(encoding="utf-8")) == body:
+            return False
+        n += 1
+        target = f.with_name(f"{f.stem}.thrown-out.{n}.json")
+    target.write_text(json.dumps(body, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return True
+
+
+def load_all(store: GraphStore, dirs: dict, d: Path, reads: Path, retry_thrown_out: bool = False) -> list[dict]:
     reads = Path(reads)
     lines = []
     for run, p in _dealt(d):
@@ -177,10 +316,101 @@ def load_all(store: GraphStore, dirs: dict, d: Path, reads: Path) -> list[dict]:
             continue
         try:
             listed = [{k: v for k, v in json.loads(Path(p["pieces_file"]).read_text(encoding="utf-8"))[0].items()}]
-            rep = extract.load_result(store, dirs, json.loads(f.read_text(encoding="utf-8")), f"run:{run:04d}", listed)
-            lines.append({"piece": p["name"], "run": run, "state": "loaded", "claims_written": rep["claims_written"], "thrown_out": rep["thrown_out"]})
+            rep = extract.load_result(store, dirs, json.loads(f.read_text(encoding="utf-8")), f"run:{run:04d}", listed, retry_thrown_out=retry_thrown_out)
+            _write_thrown(f, run, p["piece"], rep["thrown_details"])
+            lines.append({"piece": p["name"], "run": run, "state": "loaded", "claims_written": rep["claims_written"], "thrown_out": rep["thrown_out"],
+                          "admitted": rep["admitted"]})
         except Exception as e:           # a refusal or any other fault (a malformed reads file): this piece is not loaded, the next one is tried
             lines.append({"piece": p["name"], "run": run, "state": "not loaded", "reason": f"{type(e).__name__}: {e}"[:300]})
+    return lines
+
+
+CATEGORIES = (("no line numbers", "no line numbers"), ("are outside the piece", "lines outside the piece"),
+              ("fewer than", "no quote, or fewer than 6 words"), ("not on those lines", "the quote is not on its lines word for word"),
+              ("no text", "no text"), ("statement_kind", "statement_kind not one of the kinds"), ("inference", "inference not true or false"))
+
+
+def _category(reason: str) -> str:
+    return next((name for key, name in CATEGORIES if key in reason), "other: " + reason[:60])
+
+
+def thrown_out_records(reads: Path, store: GraphStore | None = None) -> list[dict]:
+    """Every claim the loader refused, from the `*.thrown-out*.json` files beside the reads and, with a store, from the graph's own
+    `task:thrown-out:` Tasks (the loader has always kept those, whole): {run, piece, reason, claim, index, source}. A claim in both is listed once."""
+    out, seen = [], set()
+    for f in sorted(Path(reads).glob("*.thrown-out*.json")):
+        d = json.loads(f.read_text(encoding="utf-8"))
+        for x in d["thrown_out"]:
+            key = json.dumps([d["piece"], x["claim"]], sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                out.append({"run": d["run"], "piece": d["piece"], "reason": x["reason"], "claim": x["claim"], "index": x["index"], "file": f.name})
+    if store is not None:
+        runs = {e["dst"]: e["src"] for e in store.edges("PRODUCED") if e["dst"].startswith("task:thrown-out:")}
+        for t in store.nodes("Task"):
+            a = t["attrs"]
+            if not t["id"].startswith("task:thrown-out:"):
+                continue
+            key = json.dumps([a.get("piece"), a.get("returned")], sort_keys=True)
+            if key in seen:
+                continue
+            seen.add(key)
+            run = runs.get(t["id"], "")
+            out.append({"run": int(run.split(":")[1]) if run.startswith("run:") else None, "piece": a.get("piece"), "reason": a.get("reason"),
+                        "claim": a.get("returned"), "index": None, "file": None, "task": t["id"]})
+    return out
+
+
+def thrown_out_report(store: GraphStore, dirs: dict, recs: list[dict]) -> dict:
+    """Counts by reason, by run and by piece, and how many each named test would admit (nothing is loaded here)."""
+    from collections import Counter
+    would = Counter()
+    for r in recs:
+        r["test"] = None
+        try:
+            pp = extract._prepare_piece(dirs, {"piece": r["piece"]})
+            got = extract.retry_claim(r["claim"], pp["lines"], pp["first"], pp["last"])
+        except (schema.Refused, KeyError, TypeError, RuntimeError, ValueError):
+            got = None
+        if got:
+            r["test"] = got[1]
+            would[got[1]] += 1
+    return {"total": len(recs), "by_reason": Counter(_category(r["reason"]) for r in recs), "by_run": Counter(r["run"] for r in recs),
+            "by_piece": Counter(r["piece"].rsplit("#", 1)[-1] + " " + str(r["piece"].split(":", 2)[2].split("@")[0].rsplit("/", 1)[-1]) for r in recs),
+            "would_load": would, "tests": extract.RETRY_TESTS}
+
+
+def retry_thrown_out(store: GraphStore, dirs: dict, recs: list[dict], reads: Path) -> list[dict]:
+    """Load the thrown-out claims a named test admits (extract.retry_claim), piece by piece, each under the run that returned it;
+    write beside the reads which test admitted each (`retried.json`). The rest stay listed. Returns one line a piece."""
+    by: dict = {}
+    for r in recs:
+        if r["run"] is not None:
+            by.setdefault((r["run"], r["piece"]), []).append(r)
+    lines, admitted_all = [], []
+    for (run, piece), rs in sorted(by.items(), key=lambda x: (x[0][0], x[0][1])):
+        try:
+            pp = extract._prepare_piece(dirs, {"piece": piece})
+        except Exception as e:
+            lines.append({"run": run, "piece": piece, "state": "not retried", "reason": f"{type(e).__name__}: {e}"[:200]})
+            continue
+        mine = [(r, extract.retry_claim(r["claim"], pp["lines"], pp["first"], pp["last"])) for r in rs]
+        mine = [(r, g) for r, g in mine if g]
+        if not mine:
+            continue
+        try:
+            rep = extract.load_result(store, dirs, {"pieces": [{"piece": piece, "claims": [{**g[0], "admitted_by_test": g[1]} for _, g in mine]}]}, f"run:{run:04d}")
+        except Exception as e:
+            lines.append({"run": run, "piece": piece, "state": "not retried", "reason": f"{type(e).__name__}: {e}"[:200]})
+            continue
+        admitted_all += [{"run": run, "piece": piece, "test": g[1], "claim_before": r["claim"], "claim_after": g[0]} for r, g in mine]
+        lines.append({"run": run, "piece": piece, "state": "loaded", "admitted": len(mine), "claims_written": rep["claims_written"], "thrown_out": rep["thrown_out"]})
+    if admitted_all:
+        target, n = Path(reads) / "retried.json", 1
+        while target.exists():
+            n += 1
+            target = Path(reads) / f"retried.{n}.json"
+        target.write_text(json.dumps({"tests": extract.RETRY_TESTS, "admitted": admitted_all}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     return lines
 
 
@@ -192,10 +422,13 @@ def main(argv=None) -> int:
     ap.add_argument("--graph-dir")
     sub = ap.add_subparsers(dest="verb", required=True)
     p = sub.add_parser("plan-read")
-    p.add_argument("--doc", required=True, help="<repo>:<path>[#L<a>-L<b>]")
+    p.add_argument("--doc", help="<repo>:<path>[#L<a>-L<b>]")
+    p.add_argument("--docs-file", help="a file with one `<repo>:<path>[#L<a>-L<b>]` a line (whole documents and ranges together)")
+    p.add_argument("--all-unread", action="store_true", help="every document not read whole, every changed document's unread lines (from coverage); writes <out>/docs-unread.txt")
     p.add_argument("--max-bytes", type=int, required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--readers", type=int, required=True)
+    p.add_argument("--readers", type=int)
+    p.add_argument("--pieces-per-reader", type=int)
     p.add_argument("--first-run", type=int, required=True)
     p.add_argument("--only-unread", action="store_true")
     p = sub.add_parser("take-all")
@@ -205,17 +438,46 @@ def main(argv=None) -> int:
     p = sub.add_parser("load-all")
     p.add_argument("--dir", required=True)
     p.add_argument("--reads", required=True)
+    p.add_argument("--retry-thrown-out", action="store_true", help="a claim thrown out is admitted again when the named exact test (relocated) admits it")
+    p = sub.add_parser("thrown-out")
+    p.add_argument("--reads", required=True, help="the graph/reads folder (the `*.thrown-out.json` files beside the reads)")
+    p.add_argument("--from-graph", action="store_true", help="also the graph's own `task:thrown-out:` Tasks (every refusal the loader ever kept)")
+    p.add_argument("--write-files", action="store_true", help="write each graph Task's claim beside its read as `<read>.thrown-out.json`")
+    p.add_argument("--retry-thrown-out", action="store_true", help="load the claims a named test admits and write which test admitted each")
     a = ap.parse_args(argv)
     store = GraphStore(a.data, graph_dir=a.graph_dir)
     dirs = extract.repo_dirs(store.data_root, a.markets, a.platform)
     try:
         if a.verb == "plan-read":
-            r = plan_read(store, dirs, a.doc, a.max_bytes, Path(a.out), a.readers, a.first_run, a.only_unread)
+            if sum(bool(x) for x in (a.doc, a.docs_file, a.all_unread)) != 1:
+                raise schema.Refused("exactly one of --doc, --docs-file and --all-unread is given")
+            out = Path(a.out)
+            if a.all_unread:
+                un = unread_documents(store, dirs)
+                docs_file = out / "docs-unread.txt"
+                if docs_file.exists():
+                    raise schema.Refused(f"not overwriting {docs_file}")
+                out.mkdir(parents=True, exist_ok=True)
+                docs_file.write_text("\n".join(un["specs"]) + "\n", encoding="utf-8")
+                for x in un["not_committed"]:
+                    print(f"NOT A COMMITTED FILE (listed, not read): {x['repo']}:{x['path']}  {x['why']}")
+                for x in un["documents"]:
+                    for l in x["left_out"]:
+                        print(f"LEFT OUT {x['repo']}:{x['path']} L{l['first']}-L{l['last']}: {l['reason']}")
+                print(f"{len(un['documents'])} documents ({sum(x['state'] == 'not read' for x in un['documents'])} not read, "
+                      f"{sum(x['state'] != 'not read' for x in un['documents'])} changed since read), {sum(x['lines'] for x in un['documents'])} lines to read; "
+                      f"the docs file: {docs_file}")
+                docs = un["specs"]
+            elif a.docs_file:
+                docs = [x.strip() for x in Path(a.docs_file).read_text(encoding="utf-8").splitlines() if x.strip()]
+            else:
+                docs = a.doc
+            r = plan_read(store, dirs, docs, a.max_bytes, out, a.readers, a.first_run, a.only_unread, a.pieces_per_reader)
             for x in r["left_out"]:
-                print(f"LEFT OUT L{x['first']}-L{x['last']}: {x['reason']}")
+                print(f"LEFT OUT {x.get('document', '')} L{x['first']}-L{x['last']}: {x['reason']}")
             for p in r["pieces"]:
                 print(f"L{p['first']}-L{p['last']}  {p['bytes']} bytes  {p['brief']}")
-            print(f"{len(r['pieces'])} pieces, {sum(p['bytes'] for p in r['pieces'])} bytes; the deal:")
+            print(f"{len(r['pieces'])} pieces, {sum(p['bytes'] for p in r['pieces'])} bytes, {len(r['deal'])} readers; the deal:")
             for run, names in r["deal"].items():
                 print(f"  {run}: " + (", ".join(names) or "no piece"))
         elif a.verb == "take-all":
@@ -229,10 +491,45 @@ def main(argv=None) -> int:
                     print(f"REFUSED  run {x['run']:04d} {x['piece']}  {x['reason']}")
             again = [x["piece"] for x in res if x["state"] != "taken"]
             print(f"{len(res) - len(again)} taken, {len(again)} refused" + (": to be read again: " + ", ".join(again) if again else ""))
+        elif a.verb == "thrown-out":
+            reads = Path(a.reads)
+            recs = thrown_out_records(reads, store if a.from_graph else None)
+            if a.write_files:
+                placed, unplaced = {}, []
+                stems = {}
+                for pf in reads.glob("run-*.pieces.json"):
+                    stems[(int(pf.name.split("-")[1]), json.loads(pf.read_text(encoding="utf-8"))[0]["piece"])] = reads / pf.name.replace(".pieces.json", ".json")
+                for r in recs:
+                    f = stems.get((r["run"], r["piece"])) if r["file"] is None else None
+                    if r["file"] is None:
+                        (placed.setdefault(f, []) if f else unplaced).append(r)
+                for f, rs in placed.items():
+                    _write_thrown(f, rs[0]["run"], rs[0]["piece"], [{"index": i, "reason": r["reason"], "claim": r["claim"]} for i, r in enumerate(rs)])
+                if unplaced:
+                    (reads / "thrown-out-unplaced.json").write_text(json.dumps(unplaced, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+                print(f"wrote {len(placed)} .thrown-out.json files beside their reads; {sum(len(v) for v in placed.values())} claims placed, {len(unplaced)} with no read file here (thrown-out-unplaced.json)")
+            rep = thrown_out_report(store, dirs, recs)
+            print(f"{rep['total']} claims thrown out")
+            print("by reason:")
+            for k, v in sorted(rep["by_reason"].items(), key=lambda x: (-x[1], x[0])):
+                print(f"  {v:5d}  {k}")
+            print("by run:")
+            for k, v in sorted(rep["by_run"].items(), key=lambda x: (str(x[0]))):
+                print(f"  {v:5d}  run {k}")
+            print("by piece:")
+            for k, v in sorted(rep["by_piece"].items()):
+                print(f"  {v:5d}  {k}")
+            for t, n in rep["would_load"].items():
+                print(f"WOULD LOAD under the named test \"{t}\": {n}   ({rep['tests'][t]})")
+            print(f"stay listed for a second reading of their lines: {rep['total'] - sum(rep['would_load'].values())}")
+            if a.retry_thrown_out:
+                for x in retry_thrown_out(store, dirs, recs, reads):
+                    print(f"RETRIED  run {x['run']} {x['piece'].rsplit('#', 1)[-1]}  " + (f"admitted {x['admitted']}, written {x['claims_written']}" if x["state"] == "loaded" else x["reason"]))
         else:
-            res = load_all(store, dirs, Path(a.dir), Path(a.reads))
+            res = load_all(store, dirs, Path(a.dir), Path(a.reads), a.retry_thrown_out)
             for x in res:
                 print((f"LOADED   run {x['run']:04d} {x['piece']}  claims written {x['claims_written']}, thrown out {x['thrown_out']}"
+                       + (f", admitted again by a named test {len(x['admitted'])}" if x["admitted"] else "")
                        if x["state"] == "loaded" else f"NOT LOADED run {x['run']:04d} {x['piece']}  {x['reason']}"))
             left = [x["piece"] for x in res if x["state"] != "loaded"]
             print("still not loaded: " + (", ".join(left) if left else "none"))
