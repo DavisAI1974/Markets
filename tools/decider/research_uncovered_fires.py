@@ -1,7 +1,7 @@
 """THE FIRES WITH NO HISTORIC TRADE OPEN (ticket 48, run 470 P11; Greg: "see what types of trades our initial list covers ... and start building for a new group").
 
-Over each trade day's rules-say table: every fire of an ENTRY piece of the 32 (a rule whose file says `"role": "entry"`, its `fires` column) at a tick where no historic
-trade is open (research_rules_pieces' own reading of open). ONE LINE A FIRE (rule, tick, side; a `buy+sell` word is one fire on both sides and gets one line for each side,
+Over each trade day's rules-say table: every fire of a rule of the 32 (its `fires` column; each line says the kind of the rule's opening piece: entry, hold, exit or not said in its file,
+so the entry pieces and the others are told apart and none is left out) at a tick where no historic trade is open (research_rules_pieces' own reading of open). ONE LINE A FIRE (rule, tick, side; a `buy+sell` word is one fire on both sides and gets one line for each side,
 marked by `fire_word`): the stretch it falls in (ticks, tape trades and seconds since the historic trade before ended and until the next one starts, and whether the next one is
 on its side), the 60-second dipole's and the 20-second exhaustion line's side relative to the fire's side at that tick (with, against or zero: the stored `research_columns`
 values), and what the quote did next from that tick (the stored `after.` columns, known only afterwards; the best bid for a buy fire, the best ask for a sell fire, with the
@@ -28,7 +28,7 @@ from tools.decider import research_tick_reads as tr
 
 DAYS = ("20231002", "20231003", "20231017")
 HEAD = ("READ FIRST\n"
-        "An entry piece of the 32 is a rule whose own file says its role is entry; a fire is a tick where its `fires` column speaks. A fire counts here only where no historic trade is open "
+        "A fire is a tick where a rule's `fires` column speaks; `kind_of_its_opening_piece` is what the rule's own file says (entry, hold, exit, or not said in its file). A fire counts here only where no historic trade is open "
         "(a trade is open from its start tick to its stored end tick, both counted). A `buy+sell` word is one fire on both sides: it has one line for each side (`fire_word` says so) and the "
         "per-side counts count it on each. The quote's next change is read from the stored `after.` columns (known only afterwards): the best bid for a buy fire, the best ask for a sell "
         "fire. `none` is no next change stored. The dipole and the line are the stored values at the fire's own tick, relative to the fire's side. `followed by a historic trade on its side` "
@@ -36,7 +36,7 @@ HEAD = ("READ FIRST\n"
 RESULTS = ("with", "against", "none")
 
 
-def fire_lines(d, entry_cols):
+def fire_lines(d, entry_cols, kind_of=None):
     """One line a fire with no trade open."""
     table, pos, rec, first, last, trades = d["table"], d["pos"], d["rec"], d["first"], d["last"], d["trades"]
     lastmax = np.maximum.accumulate(last)
@@ -52,7 +52,7 @@ def fire_lines(d, entry_cols):
             e = int(lastmax[j - 1]) if j > 0 else None
             word = "buy+sell" if buy[i] and sell[i] else "buy" if buy[i] else "sell"
             for side in (("buy", "sell") if word == "buy+sell" else (word,)):
-                l = dict(trade_day=d["day"], rule=rule, position_on_tape=int(pos[i]), side=side, fire_word=word)
+                l = dict(trade_day=d["day"], rule=rule, kind_of_its_opening_piece=(kind_of or {}).get(rule, ""), position_on_tape=int(pos[i]), side=side, fire_word=word)
                 if e is None:
                     l.update(stretch_ticks_since_the_trade_before_ended="", stretch_tape_trades_since="", stretch_seconds_since="")
                 else:
@@ -129,11 +129,12 @@ def run(rows_root, out, days=DAYS, platform=rp.PLATFORM):
     made, allc, summary = {}, [], {}
     for day in days:
         d = tr.load_day(rows_root / day, keep_table=True)
-        entry = sorted(nm for nm in d["names"] if nm.endswith("__fires") and kind_of[tuple(nm.split("__"))] == rp.ENTRY)
-        lines = fire_lines(d, entry)
+        entry = sorted(nm for nm in d["names"] if nm.endswith("__fires"))        # every rule's fires: the 8,605 / 8,083 / 9,424 the main session counted; the kind is on each line
+        kinds = {nm.split("__")[0]: kind_of[tuple(nm.split("__"))] for nm in entry}
+        lines = fire_lines(d, entry, kinds)
         made[f"research-uncovered-fires-{day}.csv"] = _write(out / f"research-uncovered-fires-{day}.csv", lines)
         allc += counts(day, lines)
-        summary[day] = dict(entry_rules=len(entry), lines=len(lines), fires=len({(l["rule"], l["position_on_tape"]) for l in lines}),
+        summary[day] = dict(rules=len(entry), fires_by_kind=dict(collections.Counter(kinds[r] for r, _p in {(l["rule"], l["position_on_tape"]) for l in lines})), lines=len(lines), fires=len({(l["rule"], l["position_on_tape"]) for l in lines}),
                             ticks_with_no_trade_open=int(d["none_open"].sum()))
         del d
     made["research-uncovered-fires-counts.csv"] = _write(out / "research-uncovered-fires-counts.csv", allc)
