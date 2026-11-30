@@ -665,3 +665,83 @@ def claims(platform=PLATFORM, code_commit="", artifact_sha256="", rule_commit=""
             outcome_visibility=seen, inference=False, rests_on=rests, proposer=f"builder run {run}")
         out.append(dict(entry=name, reads=list(o.reads), claim=claim))
     return out
+
+
+# ----------------------------------------------------------------------------------------------- the kept command (W1)
+CODE_FILES = ("tools/decider/closing_pieces.py", "tools/decider/closing_options.py")
+
+
+def _git(repo, *args) -> str:
+    import subprocess
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+
+
+def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say=print) -> dict:
+    """Build `claims()` at the code commit of `checkout` (default: the checkout this module is run from) and register each with the graph's own
+    registration (`tools.kgraph.defend.register`). Refuses (ValueError, nothing written) a checkout with uncommitted changes to closing_pieces.py or
+    closing_options.py, and a `run` that is not an AgentRun of the graph (this command never writes a run node: on the real graph run 489 comes from
+    `python3 -m tools.kgraph.ingest_agent_runs`). Writes into `out` the claims file `claims-ticket50-run489.json`, the claim files and one line a claim
+    of the tool's output (`register-output.jsonl`). Returns the counts: registered, revised, unchanged, refused."""
+    import hashlib
+    import json
+    from tools.kgraph import schema
+    from tools.kgraph.defend import register
+    from tools.kgraph.extract import repo_dirs
+    from tools.kgraph.store import GraphStore
+    here = Path(checkout) if checkout else Path(__file__).resolve().parents[2]
+    dirty = _git(here, "status", "--porcelain", "--", *CODE_FILES).strip()
+    if dirty:
+        raise ValueError(f"the checkout {here} has uncommitted changes to {', '.join(CODE_FILES)}: commit them first\n{dirty}")
+    commit = _git(here, "rev-parse", "HEAD").strip()
+    sha = hashlib.sha256(__import__("subprocess").run(["git", "-C", str(here), "show", f"{commit}:{CODE_FILES[0]}"], check=True, capture_output=True).stdout).hexdigest()
+    store = GraphStore(data, graph_dir=graph_dir)
+    node = store.node(run)
+    if not (node and node["type"] == "AgentRun"):
+        raise ValueError(f"{run} is not an AgentRun of the graph: it is not written here; load it first (python3 -m tools.kgraph.ingest_agent_runs)")
+    platform_commit = _git(platform, "rev-parse", "HEAD").strip()
+    say(f"stamping code commit {commit}, {CODE_FILES[0]} sha256 {sha}, platform commit {platform_commit}")
+    made = claims(platform, code_commit=commit, artifact_sha256=sha, rule_commit=platform_commit)
+    out = Path(out)
+    (out / "claim-files").mkdir(parents=True, exist_ok=True)
+    (out / "claims-ticket50-run489.json").write_text(json.dumps(made, indent=1))
+    dirs = repo_dirs(Path(data), str(here), str(platform))
+    counts = dict(registered=0, revised=0, unchanged=0, refused=0)
+    with open(out / "register-output.jsonl", "w") as log:
+        for c in made:
+            f = out / "claim-files" / f"{c['entry']}.json"
+            f.write_text(json.dumps(c["claim"], indent=1))
+            try:
+                r = register(store, f, run, dirs)
+            except schema.Refused as e:
+                counts["refused"] += 1
+                log.write(json.dumps(dict(entry=c["entry"], refused=str(e))) + "\n")
+                continue
+            kind = "registered" if r.get("new") and not r.get("revised") else "revised" if r.get("revised") else "unchanged"
+            counts[kind] += 1
+            log.write(json.dumps(dict(entry=c["entry"], result=r)) + "\n")
+    say(" ".join(f"{k} {v}" for k, v in counts.items()))
+    return counts
+
+
+def main(argv=None) -> int:
+    import argparse
+    import sys
+    ap = argparse.ArgumentParser(description="the options register's pieces: their claims")
+    sub = ap.add_subparsers(dest="verb", required=True)
+    rc = sub.add_parser("register-claims", help="register the claim of every new entry with the graph's own registration")
+    rc.add_argument("--data", required=True, help="a markets-data checkout")
+    rc.add_argument("--graph-dir", help="a scratch graph (the real graph is written when this is left out)")
+    rc.add_argument("--run", required=True, help="an AgentRun of the graph, for example run:0489")
+    rc.add_argument("--platform", default=str(PLATFORM), help="a paper-trading-platform checkout")
+    rc.add_argument("--out", required=True, help="a folder for the claims file and the tool's output")
+    a = ap.parse_args(argv)
+    try:
+        counts = register_claims(a.data, a.platform, a.run, a.out, a.graph_dir)
+    except ValueError as e:
+        print(f"refused, nothing written: {e}", file=sys.stderr)
+        return 2
+    return 1 if counts["refused"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
