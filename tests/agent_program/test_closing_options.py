@@ -248,3 +248,22 @@ def test_p4_the_journal_line_of_a_real_call_holds_every_entry_with_its_reading_a
             assert keys <= set(e) and isinstance(e["reading"], dict) and e["disposition"]
         # the two journals agree entry for entry (the platform's hold-call row and the run program's holds.jsonl)
         assert h["entries"] == c["options"]
+
+
+def test_p6_the_platforms_hold_call_row_names_every_entry_with_its_reading_in_the_question_and_its_disposition_in_the_answer(run):
+    _, rows, holds, _ = run
+    calls = [r for r in rows if r["kind"] == "hold call"]
+    assert calls
+    for c in calls:
+        q = c["question"]
+        offered = q["offered"]
+        assert [e["name"] for e in offered] == [n for n in EXPECTED if n not in ("rule_close", "give_back")]
+        assert set(q) >= {"rule_close", "give_back"}                       # the two the platform reads itself
+        for e in offered:
+            assert {"says", "reason", "read", "reading"} <= set(e) and "disposition" not in e   # a reading, before any picking
+        answered = {e["name"]: e for e in c["options"]}
+        assert list(answered) == EXPECTED
+        for e in offered:                                                  # the question's reading is the answer's entry's reading
+            a = answered[e["name"]]
+            assert all(a[k] == e[k] for k in ("says", "reason", "read", "reading"))
+            assert a["disposition"] == "picked" or a["disposition"].startswith("not picked: ")
