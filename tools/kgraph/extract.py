@@ -439,6 +439,7 @@ class Taken(list):
     None) and `.passed_over` (the newer claims-JSON messages that were not this answer: (position, [their piece ids]))."""
     stated: dict
     passed_over: list
+    also_held: list        # the other pieces the same (whole) message held entries for: named, never taken
     cut_off: list          # the messages cut off at the output limit that were the answer for other pieces: (position, [piece ids they name])
 
 
@@ -478,7 +479,9 @@ def _stated_counts(handbacks: list[str], wanted: list[str]) -> dict:
 def take(transcript, pieces_file, out) -> Taken:
     """A reader's answer, taken from its transcript: the newest plain (assistant text) message that is the claims JSON for exactly
     the pieces of `pieces_file` (the <brief>.pieces.json `prompt` wrote), written to `out`. Returns (piece id, number of claims) for
-    each piece. A newer claims JSON for other pieces (a reader answers several pieces, one message each) is passed over and named in
+    each piece. A whole message that holds an entry for each piece asked for (each once) beside entries for other pieces
+    (a reader that answered two pieces in ONE JSON) gives only the asked pieces' entries, and the others are named in `.also_held`.
+    A newer claims JSON for other pieces (a reader answers several pieces, one message each) is passed over and named in
     `.passed_over`, with its position; a message cut off at the output limit that was the answer for OTHER pieces is named in
     `.cut_off` and blocks nothing. Refused, and nothing written, when: the message cut off at the output limit is the answer for
     a piece asked for (it names it) and is newer than the answer (an older, smaller answer is never taken in its place); no message is claims JSON at all (a
@@ -523,15 +526,19 @@ def take(transcript, pieces_file, out) -> Taken:
             cut_off.append((position, named))                       # a cut-off answer for another piece: named, and it blocks nothing
             continue
         ids = [p.get("piece") if isinstance(p, dict) else None for p in d["pieces"]]
-        extra = [str(i).rsplit("#", 1)[-1] for i in ids if i not in wanted]
         gone = [w.rsplit("#", 1)[-1] for w in wanted if w not in ids]
         dup = len(set(ids)) != len(ids)
-        if not extra and not gone and not dup:
+        extra = [str(i).rsplit("#", 1)[-1] for i in ids if i not in wanted]
+        if not gone and not dup and (extra or ids):
+            # an entry for every piece asked for, each once; entries for other pieces in the same message (a reader that answered several
+            # pieces in one JSON) are not taken, and are named
+            d = {**d, "pieces": [p for p in d["pieces"] if p.get("piece") in wanted]} if extra else d
             Path(out).write_text(json.dumps(d, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
             res = Taken((p["piece"], len(p.get("claims") or [])) for p in d["pieces"])
             res.stated = _stated_counts(handbacks, [p["piece"] for p in d["pieces"]])
             res.passed_over = passed
             res.cut_off = cut_off
+            res.also_held = extra
             return res
         passed.append((position, [str(i).rsplit("#", 1)[-1] for i in ids]))
         if why is None:
@@ -773,6 +780,8 @@ def main(argv=None) -> int:
                 print(f"{pid}  claims {n}  hand-back states " + ("not stated" if m is None else f"{m}" + ("  differs: the JSON is what is loaded" if m != n else "")))
             for position, ids in got.passed_over:
                 print(f"passed over a newer claims JSON (plain message {position}) for {', '.join(ids)}")
+            if got.also_held:
+                print("the same message also held entries for " + ", ".join(got.also_held) + " (not taken here: take them from their own pieces file)")
             for position, ids in got.cut_off:
                 print(f"a message was cut off at the output limit (plain message {position}), the answer for "
                       + (", ".join(ids) or "a piece it did not get to name") + ": not this piece's answer, read it again as smaller pieces")

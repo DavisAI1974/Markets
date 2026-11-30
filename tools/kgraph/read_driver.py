@@ -161,7 +161,7 @@ def take_all(d: Path, transcripts: list[str], reads: Path) -> list[dict]:
         try:
             got = extract.take(tr[run], p["pieces_file"], out)
             lines.append({"piece": p["name"], "run": run, "state": "taken", "claims": sum(n for _, n in got), "file": str(out),
-                          "stated": [got.stated.get(pid) for pid, _ in got], "passed_over": got.passed_over})
+                          "stated": [got.stated.get(pid) for pid, _ in got], "passed_over": got.passed_over, "also_held": got.also_held})
         except schema.Refused as e:
             lines.append({"piece": p["name"], "run": run, "state": "refused", "reason": str(e)})
     return lines
@@ -223,7 +223,8 @@ def main(argv=None) -> int:
             for x in res:
                 if x["state"] == "taken":
                     print(f"TAKEN    run {x['run']:04d} {x['piece']}  claims {x['claims']}  hand-back states {x['stated']}"
-                          + (f"  passed over {len(x['passed_over'])} newer JSON" if x["passed_over"] else ""))
+                          + (f"  passed over {len(x['passed_over'])} newer JSON" if x["passed_over"] else "")
+                          + (f"  the same message also held {', '.join(x['also_held'])}" if x["also_held"] else ""))
                 else:
                     print(f"REFUSED  run {x['run']:04d} {x['piece']}  {x['reason']}")
             again = [x["piece"] for x in res if x["state"] != "taken"]
