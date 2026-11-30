@@ -104,6 +104,20 @@ def test_P9_with_no_answer_inside_a_short_wait_the_journal_line_says_none(folder
     assert given and given[0]["action"] == "none" and "no answer within 0.3 seconds" in json.dumps(given[0])
 
 
+def test_R5_a_failed_write_of_closed_json_does_not_raise_the_answer_is_none_and_the_reason_says_it(real, tmp_path, platform):
+    from paper_platform.answers import MailboxDecider
+    box, seqs = real
+    question = json.loads((box / f"q-{seqs[0]}" / "question.json").read_text())
+    folder_ = tmp_path / f"q-{question['sequence']}"
+    ticks = iter(range(0, 100))
+    # change: while it waits, a folder is put where closed.json goes, so the move into place fails (OSError)
+    answer = MailboxDecider(tmp_path, 3, clock=lambda: next(ticks), sleep=lambda s: (folder_ / "closed.json").mkdir(exist_ok=True)).ask(question)  # must not raise
+    assert answer["action"] == "none" and answer["by"] == "mailbox"
+    # the reason is what the journal line carries (test_P9 reads it there): the wait, and the failed write in its own words
+    assert "no answer within 3 seconds" in answer["reason"] and "closed.json could not be written" in answer["reason"]
+    assert not (folder_ / "closed.json.part").exists()      # nothing half written is left
+
+
 # ---------------------------------------------------------------------------------------------------- P12, the platform's side
 def test_P12_when_the_decider_gives_up_it_writes_a_small_file_into_the_questions_folder_with_the_time(real, tmp_path, platform):
     from paper_platform.answers import MailboxDecider
@@ -253,6 +267,30 @@ def test_P11_the_journal_is_only_added_to_a_longer_file_goes_out_beside_the_shor
     assert "journal/events.jsonl" in report["refused"] and report["journal_bytes_on_the_branch"] == len(whole)
     on_branch = subprocess.run(["git", "--git-dir", remote, "show", f"{BRANCH}:journal/events.jsonl"], capture_output=True).stdout
     assert on_branch == whole
+
+
+def test_R4_a_refused_journal_pushes_nothing_and_names_the_first_differing_byte_offset(kept_journal, real, tmp_path):
+    box, seqs = real
+    whole = kept_journal.read_bytes()
+    remote, runner = _bare(tmp_path), tmp_path / "rbox"
+    runner.mkdir()
+    cut = whole.rfind(b"\n", 0, len(whole) // 2) + 1
+    part = tmp_path / "part.jsonl"
+    part.write_bytes(whole[:cut])
+    mg.runner_pass(runner, tmp_path / "rw", remote, BRANCH, journal=part)
+    # change: ONE byte of the first line of the real journal ("r" of "run" becomes "R"), offset 2; and a real question is now waiting
+    changed = tmp_path / "changed.jsonl"
+    changed.write_bytes(b"{\"Run" + whole[5:])
+    assert whole[2:3] == b"r"
+    (runner / f"q-{seqs[0]}").mkdir()
+    (runner / f"q-{seqs[0]}" / "question.json").write_bytes((box / f"q-{seqs[0]}" / "question.json").read_bytes())
+    report = mg.runner_pass(runner, tmp_path / "rw", remote, BRANCH, journal=changed)
+    assert report["questions_pushed"] == [] and f"q-{seqs[0]}/question.json" not in _tree(remote)
+    why = report["refused"]["journal/events.jsonl"]
+    assert "offset 2" in why and "nothing was pushed" in why
+    # the same pass again says the same and still pushes nothing
+    again = mg.runner_pass(runner, tmp_path / "rw", remote, BRANCH, journal=changed)
+    assert again["questions_pushed"] == [] and "offset 2" in again["refused"]["journal/events.jsonl"]
 
 
 def test_P11_serve_reads_the_carried_journal_when_it_is_given_one_and_the_question_names_the_runners_path(kept_journal, tmp_path):

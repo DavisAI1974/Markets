@@ -12,8 +12,11 @@ name: Paced run with a decider's mailbox carried by git, by hand only
 #   1. A credential that can read the private repositories paper-trading-platform and markets-data (the stored tape and the go file).
 #      The two clone steps below try an anonymous clone and FAIL CLOSED, as ratchet_loop_dispatch.yml's does, until he decides.
 #   2. The run's own credentials, which paper_platform.run refuses to start without: the Pushover app token and user key (the phone
-#      notices). No workflow of this repository names them today, so this file cannot; with `--no-phone-page` the run still needs them.
-#   3. That the default token's `contents: write` below, for this repository's branch `decider-mailbox/<run>`, is accepted.
+#      notices). paper_platform/run.py:323 requires both keys even with --no-phone-page, so a first dispatch refuses there until
+#      Greg has supplied them or said the run may go without (run.py is not changed). No workflow of this repository names them today,
+#      so this file cannot.
+#   3. That the default token's `contents: write`, held by the one job below (not by the workflow) and handed only to the step that
+#      starts the carrier, for this repository's branch `decider-mailbox/<run>`, is accepted. The run's own step never has the token.
 #   4. The go file of the run in markets-data, written by the main session on Greg's word (the run refuses without it).
 # ratchet_loop_dispatch.yml is not touched.
 on:
@@ -47,11 +50,12 @@ on:
         description: 'Seconds the carrier keeps passing (longer than the run)'
         required: true
         type: string
-permissions:
-  contents: write
+permissions: {}
 jobs:
   paced:
     if: github.repository == 'DavisAI1974/Markets'
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -80,29 +84,55 @@ jobs:
               exit 1
             fi
           done
-      - name: Start the carrier and the paced run
+      - name: Start the carrier (the only step that holds the token)
         env:
           BRANCH: ${{ inputs.mailbox_branch }}
-          TRADE_DAY: ${{ inputs.trade_day }}
-          EXECUTION_PLAN: ${{ inputs.execution_plan }}
-          GO_FILE: ${{ inputs.go_file }}
-          STOP_AFTER_MINUTES: ${{ inputs.stop_after_minutes }}
-          DECIDER_TIMEOUT_S: ${{ inputs.decider_timeout_s }}
           CARRIER_STOP_AFTER_S: ${{ inputs.carrier_stop_after_s }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           MAILBOX="$RUNNER_TEMP/decider-mailbox"
           DATA="$RUNNER_TEMP/markets-data"
-          REMOTE="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          # git reads the credential from the carrier's own environment as a header: it is on no command line and in no URL
+          HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          echo "::add-mask::${HEADER#AUTHORIZATION: basic }"
           (
-            # the run's journal appears once the run has started; the carrier takes it as soon as it is there
-            until compgen -G "$DATA/paper-trading/*/events.jsonl" > /dev/null; do sleep 2; done
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$HEADER"
+            unset GITHUB_TOKEN HEADER
+            # the run's journal appears once the run has started; the carrier takes it as soon as it is there. If the run has exited
+            # (its step writes run-exited on every exit) and no journal has appeared, the wait ends and the carrier fails
+            until compgen -G "$DATA/paper-trading/*/events.jsonl" > /dev/null; do
+              if [ -e "$RUNNER_TEMP/run-exited" ]; then
+                echo "the run exited and no journal (events.jsonl) was ever written: the carrier stops." >&2
+                exit 1
+              fi
+              sleep 2
+            done
             JOURNAL="$(compgen -G "$DATA/paper-trading/*/events.jsonl" | head -n 1)"
-            exec python -m tools.decider.mailbox_git runner --mailbox "$MAILBOX" --work "$RUNNER_TEMP/mailbox-work" --remote "$REMOTE" \
+            exec python -m tools.decider.mailbox_git runner --mailbox "$MAILBOX" --work "$RUNNER_TEMP/mailbox-work" \
+              --remote "https://github.com/${GITHUB_REPOSITORY}.git" \
               --branch "$BRANCH" --journal "$JOURNAL" --watch --poll-s 2 --stop-after-s "$CARRIER_STOP_AFTER_S"
-          ) &
+          ) > "$RUNNER_TEMP/carrier.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/carrier.pid"
+          disown
+      - name: The paced run (no token in this step)
+        env:
+          TRADE_DAY: ${{ inputs.trade_day }}
+          EXECUTION_PLAN: ${{ inputs.execution_plan }}
+          GO_FILE: ${{ inputs.go_file }}
+          STOP_AFTER_MINUTES: ${{ inputs.stop_after_minutes }}
+          DECIDER_TIMEOUT_S: ${{ inputs.decider_timeout_s }}
+        run: |
+          MAILBOX="$RUNNER_TEMP/decider-mailbox"
+          DATA="$RUNNER_TEMP/markets-data"
+          # on every exit of this step the carrier is told the run is over, and its log is shown
+          trap 'touch "$RUNNER_TEMP/run-exited"; cat "$RUNNER_TEMP/carrier.log" >&2 || true' EXIT
           cd "$RUNNER_TEMP/paper-trading-platform"
           python -B -m paper_platform.run --agent-plan "$EXECUTION_PLAN" --greg-go --go "$DATA/$GO_FILE" --data "$DATA" \
             --trade-day "$TRADE_DAY" --stop-after-minutes "$STOP_AFTER_MINUTES" --message-budget 1000000000 --event-budget 1000000000 \
             --decider-mailbox "$MAILBOX" --decider-timeout-s "$DECIDER_TIMEOUT_S" --no-phone-page --keep-tape-pace
-          wait
+          if ! compgen -G "$DATA/paper-trading/*/events.jsonl" > /dev/null; then
+            echo "the run ended without writing a journal (events.jsonl): this step fails; nothing more is waited for." >&2
+            exit 1
+          fi
+          # the carrier ends by itself (--stop-after-s); the job's own time limit bounds this wait too
+          while kill -0 "$(cat "$RUNNER_TEMP/carrier.pid")" 2> /dev/null; do sleep 2; done

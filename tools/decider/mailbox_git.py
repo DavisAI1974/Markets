@@ -124,7 +124,12 @@ def push_files(work, remote, branch, wanted_for, message, journal=None):
             elif there.read_bytes().startswith(mine):
                 pass                                   # the branch is ahead of this file: nothing is taken back
             else:
-                refused[JOURNAL] = "the branch holds a journal that is not the first bytes of this one: neither is rewritten"
+                # a journal that is not the first bytes of the kept one: nothing at all is pushed in this pass (not even the questions),
+                # and every later pass says the same until the file is the kept one again
+                at = next(i for i, (a, b) in enumerate(zip(mine, there.read_bytes())) if a != b)
+                refused[JOURNAL] = (f"the branch holds a journal that is not the first bytes of this one (first differing byte offset {at}): "
+                                    "nothing was pushed in this pass, and neither file is rewritten")
+                return [], refused
         if not new:
             return [], refused
         for rel, src in new.items():

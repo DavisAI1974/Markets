@@ -6,6 +6,7 @@ Each rule is a function of the file's text, and each is shown to fail when the t
 (a schedule, a default, a push trigger, another branch name, a secret) and the same function must then name a violation.
 """
 
+import json
 import os
 import re
 import shutil
@@ -111,6 +112,56 @@ def shell_violations(text):
     return bad
 
 
+def _steps(text):
+    return next(iter(_doc(text)["jobs"].values()))["steps"]
+
+
+def _logical_lines(run):
+    return re.sub(r"\\\n\s*", " ", _code(run)).splitlines()
+
+
+def permission_violations(text):
+    """R1: no write permission for the whole workflow; the one job holds it; the token is in the carrier's step only, never in the
+    run's step, and never on a command line (the carrier's git gets it from its own environment as a header)."""
+    doc, bad = _doc(text), []
+    (job,) = doc["jobs"].values()
+    if doc.get("permissions") not in (None, {}):
+        bad.append(f"the whole workflow holds permissions: {doc.get('permissions')}")
+    if job.get("permissions") != {"contents": "write"}:
+        bad.append(f"the job's permissions: {job.get('permissions')}")
+    for step in job["steps"]:
+        run, mentions = step.get("run", ""), "github.token" in json.dumps(step) or "GITHUB_TOKEN" in json.dumps(step)
+        if mentions and "mailbox_git" not in run:
+            bad.append(f"the token is in a step that does not carry the mailbox: {step.get('name')}")
+        if mentions and "paper_platform.run" in run:
+            bad.append("the token is in the run's step")
+        for line in _logical_lines(run):
+            if "GITHUB_TOKEN" in line and "| base64" not in line and not line.strip().startswith("unset "):
+                bad.append(f"the token is on a line: {line.strip()[:60]}")
+            if "--remote" in line and ("@" in line or "TOKEN" in line or "token" in line):
+                bad.append("the token is in the remote handed to the carrier on its command line")
+    if "github.token" not in text:
+        bad.append("the carrier is given no token at all")
+    return bad
+
+
+def wait_violations(text):
+    """R2: the wait for the journal ends when the run's own process has exited (a marker written by an exit trap), and the run's step
+    fails plainly if the run ended without writing one."""
+    bad = []
+    steps = _steps(text)
+    carry = next(s["run"] for s in steps if "mailbox_git" in s.get("run", ""))
+    run = next(s["run"] for s in steps if "paper_platform.run" in s.get("run", ""))
+    until = re.search(r"until compgen[^\n]*events\.jsonl[^\n]*\n(?P<body>.*?)\n\s*done", carry, re.S)
+    if not until or "run-exited" not in until.group("body") or "exit 1" not in until.group("body"):
+        bad.append("the wait for the journal does not stop when the run has exited")
+    if not re.search(r"trap '[^']*run-exited[^']*' EXIT", run):
+        bad.append("the run's step does not write the marker on every exit")
+    if not re.search(r"if ! compgen -G [^\n]*events\.jsonl[^\n]*; then.*?exit 1", run, re.S):
+        bad.append("the run's step does not fail when the run left no journal")
+    return bad
+
+
 FILE_TEXT = FILE.read_text(encoding="utf8") if FILE.is_file() else ""
 
 
@@ -118,13 +169,17 @@ def test_the_file_exists_parses_and_is_a_job_of_this_repository_only():
     assert FILE.is_file(), f"{FILE} is not there"
     job = next(iter(_doc(FILE_TEXT)["jobs"].values()))
     assert job["if"] == "github.repository == 'DavisAI1974/Markets'"
-    assert _doc(FILE_TEXT)["permissions"] == {"contents": "write"}     # the default token, for the one mailbox branch (the step below)
+    assert permission_violations(FILE_TEXT) == []
 
 
 def test_the_head_says_what_must_be_supplied_and_that_the_first_dispatch_is_gregs():
     head = FILE_TEXT.split("\non:")[0].lower()
     for words in ("not dispatched", "token decision", "greg", "first dispatch", "paper-trading-platform", "markets-data", "pushover"):
         assert words in head, words
+    # R3: said plainly that run.py asks for both Pushover keys even with --no-phone-page, so a first dispatch refuses there
+    flat = " ".join(head.replace("#", " ").split())
+    for words in ("paper_platform/run.py:323", "even with --no-phone-page", "refuses there", "until greg has supplied them or said the run may go without"):
+        assert words in flat, words
 
 
 def test_the_dispatch_workflow_of_the_ratchet_is_left_as_it_was():
@@ -155,6 +210,21 @@ def test_inputs_reach_the_shell_only_through_env_and_nothing_pushes_but_mailbox_
     assert shell_violations(FILE_TEXT) == []
     run = "\n".join(s.get("run", "") for s in next(iter(_doc(FILE_TEXT)["jobs"].values()))["steps"])
     assert "tools.decider.mailbox_git runner" in run and "--decider-mailbox" in run and '--branch "$BRANCH"' in run
+
+
+def test_R1_the_permission_is_the_one_job_s_and_the_token_is_the_carrier_s_only():
+    assert permission_violations(FILE_TEXT) == []
+
+
+def test_R2_the_wait_for_the_journal_ends_when_the_run_has_exited_and_the_step_fails_plainly():
+    assert wait_violations(FILE_TEXT) == []
+
+
+def test_the_carrier_is_started_in_a_step_before_the_step_of_the_run():
+    texts = [s.get("run", "") for s in _steps(FILE_TEXT)]
+    carry = next(i for i, t in enumerate(texts) if "mailbox_git" in t)
+    run = next(i for i, t in enumerate(texts) if "paper_platform.run" in t)
+    assert carry < run and carry != run
 
 
 def test_the_branch_step_comes_before_the_step_that_carries_and_the_run():
@@ -190,15 +260,30 @@ def _put_back(how):
     # change: an input reaches the shell directly
     if how == "input_in_shell":
         return text.replace('"$BRANCH"', "${{ inputs.mailbox_branch }}", 1)
+    # change: the permission stands for the whole workflow again
+    if how == "whole_workflow":
+        return text.replace("jobs:\n", "permissions:\n  contents: write\njobs:\n", 1)
+    # change: the run's step is given the token in its environment
+    if how == "token_in_run":
+        return text.replace("          GO_FILE: ${{ inputs.go_file }}\n", "          GO_FILE: ${{ inputs.go_file }}\n          GITHUB_TOKEN: ${{ github.token }}\n", 1)
+    # change: the token is inside the remote URL handed to python as an argument
+    if how == "token_in_url":
+        return text.replace('"https://github.com/${GITHUB_REPOSITORY}.git"', '"https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"', 1)
+    # change: the wait for the journal has no end again
+    if how == "unbounded_wait":
+        return text.replace("run-exited", "never-written")
     raise AssertionError(how)
 
 
 @pytest.mark.parametrize("how, rule", [("schedule", "trigger"), ("push", "trigger"), ("default", "input"), ("not_required", "input"),
-                                        ("secret", "secret"), ("input_in_shell", "shell")])
+                                        ("secret", "secret"), ("input_in_shell", "shell"),
+                                        ("whole_workflow", "permission"), ("token_in_run", "permission"), ("token_in_url", "permission"),
+                                        ("unbounded_wait", "wait")])
 def test_a_thing_put_back_is_named(how, rule):
     text = _put_back(how)
     assert text != FILE_TEXT, f"the put-back {how} changed nothing"
-    found = dict(trigger=trigger_violations, input=input_violations, secret=secret_violations, shell=shell_violations)[rule](text)
+    found = dict(trigger=trigger_violations, input=input_violations, secret=secret_violations, shell=shell_violations,
+                 permission=permission_violations, wait=wait_violations)[rule](text)
     assert found, f"the rule {rule} did not notice {how}"
 
 
