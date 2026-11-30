@@ -49,7 +49,10 @@ unchanged.
   happening and not just seeing the patterns. There has to be markers that are making the difference. Weather? Storage? Options?"): for each pattern the marker that makes the
   difference is looked for, first among the outside columns the daily files already hold (section G: weather, storage, positioning, wind, gas burn, the curve); options data is
   not held and nothing is pulled for it without his word. THOSE THREE ARE EXAMPLES, NOT THE LIST ("there are more things for us to inspect I was only naming a few"): every column of the
-  daily files, everything the research has made, the calendar, the time of the trade day and the other contract months are candidates; what is not held is listed and put to him.
+  daily files, everything the research has made, the calendar, the time of the trade day and the other contract months are candidates; what is not held is listed and put to him. TWO JOBS ("Weather and storage and the like can't prove anything but they might tell us why market
+  conditions changed ... We'll have to look at full book and mbo data and other layers to see how they differ which is what we should do regardless"): the outside figures say WHY
+  conditions changed; the difference itself is looked for in the full book, the MBO messages and the other layers, so it is known how trades will behave on a trade day and which
+  strategies will work better on it.
 - **RESEARCH FIRST. NOTHING IS CODED FROM A FINDING UNTIL HE SAYS.** The 32 starting rules are things to build from; a half answer is not coded beside the full
   answer that uses it. NO RUN (of the rules, the stretch, with deciders, on paper) until the strategies and the engine have been updated. The order of the work:
   the research on what we already have, taken as far as it goes; then what it leaves uncovered decides the paused tickets.
