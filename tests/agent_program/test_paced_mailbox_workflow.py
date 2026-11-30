@@ -120,6 +120,36 @@ def _logical_lines(run):
     return re.sub(r"\\\n\s*", " ", _code(run)).splitlines()
 
 
+# the ONE line that may name the token in a script: it builds the header the carrier's git is given; and an unset of the names
+HEADER_LINE = re.compile(r"HEADER=\"AUTHORIZATION: basic \$\(printf 'x-access-token:%s' \"\$GITHUB_TOKEN\" \| base64 -w0\)\"")
+UNSET_LINE = re.compile(r"unset GITHUB_TOKEN HEADER")
+
+
+def run_user_violations(text):
+    """S1: the paced run is started as its own unix user (not the runner's user, no sudo), with only the named variables."""
+    bad, steps = [], _steps(text)
+    run_step = next(s["run"] for s in steps if "paper_platform.run" in s.get("run", ""))
+    lines = [l for l in _logical_lines(run_step) if "paper_platform.run" in l]
+    if len(lines) != 1:
+        return [f"the run is started on {len(lines)} lines"]
+    line = lines[0]
+    if not re.search(r'sudo -u "\$RUN_USER" env -i PATH="\$PATH" HOME="/home/\$RUN_USER" LANG=C\.UTF-8 ', line):
+        bad.append("the run is not started by sudo -u $RUN_USER env -i with only PATH, HOME and LANG")
+    whole = "\n".join(_code(s.get("run", "")) for s in steps)
+    users = set(re.findall(r"(?m)^\s*RUN_USER=(\S+)", whole))
+    if len(users) != 1 or users & {"runner", "root", "$USER", '"$USER"', "$(id -un)", '"$(id -un)"'} or not re.fullmatch(r"[a-z][a-z0-9-]+", next(iter(users), "")):
+        bad.append(f"the run's user is not a user of its own: {users}")
+    if not re.search(r'sudo useradd --system [^\n]*"\$RUN_USER"', whole):
+        bad.append("the run's user is not made in the file")
+    if re.search(r"sudoers|NOPASSWD|visudo|(?:-aG|-G|--groups|--append|gpasswd -a|adduser)[^\n]*\b(?:sudo|wheel|admin|adm|docker|root)\b", whole):
+        bad.append("the run's user is given sudo or a privileged group")
+    for l in _logical_lines(whole):
+        if re.search(r"\bsudo\b", l) and not re.match(r'\s*sudo (?:groupadd|useradd|chown|chmod|find|setfacl) |\s*sudo -u "\$RUN_USER" env -i ', l) \
+                and not re.match(r'\s*p="\$\(dirname|\s*while ', l):
+            bad.append(f"sudo used for something else: {l.strip()[:60]}")
+    return bad
+
+
 def permission_violations(text):
     """R1: no write permission for the whole workflow; the one job holds it; the token is in the carrier's step only, never in the
     run's step, and never on a command line (the carrier's git gets it from its own environment as a header)."""
@@ -136,13 +166,13 @@ def permission_violations(text):
         if mentions and "paper_platform.run" in run:
             bad.append("the token is in the run's step")
         for line in _logical_lines(run):
-            if "GITHUB_TOKEN" in line and "| base64" not in line and not line.strip().startswith("unset "):
+            if "GITHUB_TOKEN" in line and not (HEADER_LINE.fullmatch(line.strip()) or UNSET_LINE.fullmatch(line.strip())):
                 bad.append(f"the token is on a line: {line.strip()[:60]}")
             if "--remote" in line and ("@" in line or "TOKEN" in line or "token" in line):
                 bad.append("the token is in the remote handed to the carrier on its command line")
     if "github.token" not in text:
         bad.append("the carrier is given no token at all")
-    return bad
+    return bad + run_user_violations(text)
 
 
 def wait_violations(text):
@@ -272,12 +302,21 @@ def _put_back(how):
     # change: the wait for the journal has no end again
     if how == "unbounded_wait":
         return text.replace("run-exited", "never-written")
+    # change: the run is started under the runner's own user again (no sudo -u)
+    if how == "run_as_runner":
+        return text.replace('sudo -u "$RUN_USER" env -i', 'env -i', 1)
+    # change: the run's user is given sudo
+    if how == "run_user_sudo":
+        return text.replace('sudo groupadd', 'sudo usermod -aG sudo "$RUN_USER"\n          sudo groupadd', 1)
+    # change: the token is echoed through base64 into the log (the exemption must not pass any line that holds `| base64`)
+    if how == "echo_token":
+        return text.replace('          (\n            export GIT_CONFIG_COUNT', '          echo "$GITHUB_TOKEN" | base64\n          (\n            export GIT_CONFIG_COUNT', 1)
     raise AssertionError(how)
 
 
 @pytest.mark.parametrize("how, rule", [("schedule", "trigger"), ("push", "trigger"), ("default", "input"), ("not_required", "input"),
                                         ("secret", "secret"), ("input_in_shell", "shell"),
-                                        ("whole_workflow", "permission"), ("token_in_run", "permission"), ("token_in_url", "permission"),
+                                        ("whole_workflow", "permission"), ("run_as_runner", "permission"), ("run_user_sudo", "permission"), ("echo_token", "permission"), ("token_in_run", "permission"), ("token_in_url", "permission"),
                                         ("unbounded_wait", "wait")])
 def test_a_thing_put_back_is_named(how, rule):
     text = _put_back(how)
