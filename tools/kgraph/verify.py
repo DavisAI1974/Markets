@@ -8,6 +8,8 @@ Nothing here adds up, averages, ranks, caps or calls anything passed or failed. 
 
 from __future__ import annotations
 
+import gzip
+import io
 import hashlib
 import json
 from pathlib import Path
@@ -41,6 +43,19 @@ def checks_of(store: GraphStore, claim_id: str) -> list[dict]:
             if e and e["attrs"].get("rubric") == FALSIFIER_RUBRIC]
 
 
+def _holds_afterwards_header(raw: bytes) -> bool:
+    """What the file HOLDS: its first line is the header the afterwards writer puts first (tools/decider/afterwards.py
+    `write_lines`, after_stretch.py `write`): a JSON object with `header` true and `known_only_afterwards` true. A gzipped
+    file is read through its gzip. Anything else (not gzip, not JSON, no such keys) is not taken for one; no guess."""
+    try:
+        if raw[:2] == b"\x1f\x8b":
+            raw = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(65536)
+        first = json.loads(raw.split(b"\n", 1)[0].decode("utf-8"))
+    except (OSError, EOFError, ValueError):
+        return False
+    return isinstance(first, dict) and first.get("header") is True and first.get("known_only_afterwards") is True
+
+
 def _is_outcome_record(store: GraphStore, dirs: dict, repo: str, path: str, commit: str) -> bool:
     """What the input IS, whatever the check file says of it (plan 05 [9]: each input that is an outcome record is named in
     a release). It is one when (a) its repo and path are one of the records of ANY outcome release of the graph (any claim,
@@ -51,6 +66,11 @@ def _is_outcome_record(store: GraphStore, dirs: dict, repo: str, path: str, comm
     if any((x["repo"], x["path"]) == (repo, path) for t in store.nodes("Task") if t["attrs"].get("outcome_release")
            for x in t["attrs"]["records"]):
         return True
+    try:
+        if _holds_afterwards_header(defend._blob(dirs[repo], commit, path)):       # by what it holds, whatever its path is called
+            return True
+    except RuntimeError:
+        pass
     parts = path.split("/")
     if parts[-1] == "afterwards_layers.json" or any(p.endswith("-afterwards") or p.startswith("afterwards-") for p in parts[:-1]):
         return True

@@ -300,6 +300,29 @@ def test_a_record_under_an_afterwards_root_or_a_trials_kept_folder_is_an_outcome
         assert verify.checks_of(fresh(w), cid)
 
 
+# A real kept after-the-fact file of run 9c738b13 (its afterwards.jsonl.gz, in a folder that holds no `trial-id` file and has no
+# folder named `afterwards-*` or `*-afterwards`), read at markets-data 532abd56: it is an outcome record by what it HOLDS (the
+# header line the afterwards writer puts first: `known_only_afterwards` true), whatever its path. The control is the same trial's
+# signals.jsonl.gz, which holds no such header and is named in no release: it is not one (no change of the record).
+TRIAL = f"{PAPER}/trials-20261129/30-minute-test-from-the-sheet-9c738b138d67400ab24718466c34041f"
+
+
+@pytest.mark.parametrize("name, refused", [("afterwards.jsonl.gz", True), ("signals.jsonl.gz", False)])
+def test_a_kept_file_that_holds_the_afterwards_header_is_an_outcome_record_whatever_its_path(w, name, refused):
+    cid = reg(w)
+    ready(w, cid)
+    put = lambda d: d["inputs"][1].update(what=f"{name} of the trial", path=f"{TRIAL}/{name}", commit="532abd56")
+    put_flag = lambda d: (put(d), d["inputs"][1].pop("outcome_record", None))
+    f = check_file(w, cid, "t.json", put_flag)
+    if refused:
+        with pytest.raises(defend.schema.Refused, match="not named in a release"):
+            run_check(w, cid, f)
+        assert not verify.checks_of(fresh(w), cid)
+    else:
+        run_check(w, cid, f)
+        assert verify.checks_of(fresh(w), cid)
+
+
 def test_a_check_answers_the_released_revision_not_the_one_current_later(w):
     cid = reg(w)
     ready(w, cid)
