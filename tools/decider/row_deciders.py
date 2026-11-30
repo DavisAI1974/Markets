@@ -289,17 +289,17 @@ class Driver:
     def on_event(self, event):
         self.rows.append(event)
 
-    def hold(self, question):
-        """THE HAND-OVER (ticket 50, P3): the platform's hold call, asked at every tick of an open trade under the decider-call plan
-        (paper_execution.ask_hold_calls). Every entry of the register (tools/decider/closing_options.py) is read at this tick and the
-        answer holds every entry with its disposition; HOW IT PICKS is `closing_options.picking_as_run_9c738b13`, unchanged from the
-        run 9c738b13. A stay is journaled by the platform like a close. The record of the call, with the entries' sayings against the
-        second decider's own answer on the whole packet at this tick, goes to holds.jsonl."""
+    def _read(self, question):
+        """Every entry of the register read at this tick: (state, lines, entries). Kept for the call's own `hold`, so that the
+        readings in the question and the answer are the same readings."""
+        key = (question["rule"], question["trade_id"], question["received"])
+        if getattr(self, "_read_key", None) == key:
+            return self._read_value
         tick = self.tick
         ex = self.session.execution
-        rule, key = question["rule"], question["trade_id"]
+        rule, tid = question["rule"], question["trade_id"]
         sig = next((r for r in reversed(self.rows) if r["kind"] == "signal" and r.get("action") == "open"
-                    and r.get("trade_id") == key and r.get("rule") == rule), None)
+                    and r.get("trade_id") == tid and r.get("rule") == rule), None)
         lines = None
         if tick is not None and sig is not None:
             lines = build_packet(sig, self.rows, sig["run"], tick, self.prev_tick, None)["lines"]
@@ -307,12 +307,30 @@ class Driver:
             from paper_platform.rulebook import catalogue
             self._catalogue = catalogue()
         venue = ex.venues[rule]
-        held = venue.inventory[key]
+        held = venue.inventory[tid]
         quote = question["best_bid"] if held > 0 else question["best_offer"]
         state = co.AtTick(question=question, tick=tick, before_tick=self.prev_tick, lines=lines, rule_spec=self._catalogue.get(rule),
                           stretch_end_ns=self.to_ns,
-                          also_before_profit=lambda: ex._give_back_state(venue, key, held, quote, ex.decider_give_back, True))
-        entries = co.read_all(state)
+                          also_before_profit=lambda: ex._give_back_state(venue, tid, held, quote, ex.decider_give_back, True))
+        self._read_key, self._read_value = key, (state, lines, co.read_all(state))
+        return self._read_value
+
+    def hold_readings(self, question):
+        """P6: the readings of every option the platform does not read itself (all but rule_close and give_back), handed to the platform
+        with the question: it records them in the question of its own hold-call row. A reading, before any picking."""
+        _, _, entries = self._read(question)
+        return [e for e in entries if e["name"] not in ("rule_close", "give_back")]
+
+    def hold(self, question):
+        """THE HAND-OVER (ticket 50, P3): the platform's hold call, asked at every tick of an open trade under the decider-call plan
+        (paper_execution.ask_hold_calls). Every entry of the register (tools/decider/closing_options.py) is read at this tick (the
+        readings the question carries) and the answer holds every entry with its disposition; HOW IT PICKS is
+        `closing_options.picking_as_run_9c738b13`, unchanged from the run 9c738b13. A stay is journaled by the platform like a close.
+        The record of the call, with the entries' sayings against the second decider's own answer on the whole packet at this tick,
+        goes to holds.jsonl."""
+        tick = self.tick
+        rule, key = question["rule"], question["trade_id"]
+        state, lines, entries = self._read(question)
         action, picked, options = co.picking_as_run_9c738b13(entries)
         record = dict(trade_id=key, rule=rule, position=None if tick is None else tick.position,
                       received=question["received"], entries=options,   # every entry with its saying, reason, columns read, reading and disposition: the platform's own journal line holds the same
