@@ -25,9 +25,11 @@ P4  MANY COLUMNS TOGETHER: in each cell the column that leaves the fewest ticks 
 P5  THE GUARD: the same taking with the units' results slid along the cell's units in time order, --slides evenly spaced
     slides, each its own line. Slide 0 is the real results.
 P6  --lay-groups: the groups of another trade day's file counted on this trade day, beside that trade day's counts.
-P7  THE COLUMNS ADDED TO THE DAILY FILES: `after-ticks-research-<day>-partNNN.parquet`, one per part, in the daily
-    files' order with `after.position_on_tape`, every other column beginning `after.research.` (they hold results:
-    known only afterwards, never handed to a decider). An --out inside --rows (or --after) is refused.
+P7  THE COLUMNS ADDED TO THE DAILY FILES, two files for each part, in the daily files' order: (a)
+    `calc-research_together-<day>-partNNN.parquet` (`position_on_tape`, each cell's joint reading at each depth, as it stands at
+    the tick: no result, no `after.` column; placed beside the rows) and (b) `after-ticks-research-<day>-partNNN.parquet`
+    (`after.position_on_tape` and each cell's result `after.research.<quote>.<run|whole>.result`: known only afterwards;
+    placed in `afterwards/`). An --out inside --rows (or --after) is refused.
 
 Nothing is averaged, pooled, smoothed, capped, ranked or dropped without a count. PROVISIONAL AND GROSS. Stored files
 only; ticks reach this program only through the rows gate (root.tape.rows_for_calculations).
@@ -716,40 +718,61 @@ def _csv_gz(path, fields, rows, as_dict=True):
     return len(rows)
 
 
-def added_columns(res, families, real, depth, k):
-    """P7: the columns of one part, in the daily files' order."""
+def takings_of(real):
+    """The columns taken in each cell, by name, in the order taken (found from this trade day's own results)."""
+    return {name: [cands[j][0].name for j in t["taken"]] for name, (_cell, cands, t) in real.items()}
+
+
+def together_columns(res, takings, depth, a, b):
+    """P7 (a): for each cell the tick is in (by what the stored run columns and the quote hold AT the tick), its joint reading
+    at each depth: the words of the columns taken, as they stand at that tick. No result, no count, nothing known only
+    afterwards: the same bytes when every row after the tick is cut off, given the columns taken."""
+    cols = {c.name: c for c in res["columns"]}
+    m = b - a
+    out = {tape.ROW_POSITION: pa.array(res["gp"][a:b], pa.int64())}
+    for q in QUOTES:
+        dc = cols["%s.%s" % (RUN_TABLE, RUN_COLUMNS[q][0])]
+        dirword = np.array(dc.words, object)[dc.codes[a:b].astype(np.int64)]
+        for kind in ("run", "whole"):
+            names = list(dict.fromkeys(
+                ["%s | the run in progress | %s" % (q, d) for d in sorted(set(dirword.tolist()) - {NONE})] if kind == "run"
+                else ["%s | the quote whole" % q]))
+            label = np.full(m, -1, np.int64)
+            for ci, nm in enumerate(names):
+                label[(dirword == nm.rsplit(" | ", 1)[1]) if kind == "run" else slice(None)] = ci if nm in takings else -1
+            base = "%s_%s" % (q, kind)
+            out[base + "_cell"] = pa.DictionaryArray.from_arrays(pa.array(label, pa.int32(), mask=label < 0), pa.array(names, pa.string()))
+            for d in range(depth):
+                joint = np.full(m, -1, np.int64)
+                words = []
+                for ci, nm in enumerate(names):
+                    taken = takings.get(nm, [])
+                    idx = np.nonzero(label == ci)[0]
+                    if d >= len(taken) or len(idx) == 0:
+                        continue
+                    stack = np.stack([cols[x].codes[a:b][idx].astype(np.int64) for x in taken[:d + 1]], 1)
+                    uniq, inv = np.unique(stack, axis=0, return_inverse=True)
+                    joint[idx] = inv.reshape(-1) + len(words)
+                    words += [" ; ".join("%s = %s" % (x, cols[x].words[int(c)]) for x, c in zip(taken, row)) for row in uniq]
+                out["%s_depth%d" % (base, d + 1)] = pa.DictionaryArray.from_arrays(pa.array(joint, pa.int32(), mask=joint < 0),
+                                                                                    pa.array(words, pa.string()))
+    checks.need(not any(c.startswith("after.") for c in out), "a column of the together file begins `after.`")
+    return pa.table(out)
+
+
+def result_columns(res, families, k):
+    """P7 (b): the tick's result for each cell, known only afterwards: the result word, or the named group the tick is in
+    where no result lies inside the table. Every column begins `after.`."""
     _n, a, b = res["part_ranges"][k]
-    N = len(res["gp"])
     cols = {"after.position_on_tape": pa.array(res["gp"][a:b], pa.int64())}
     for fam in families:
-        base = "after.research.%s.%s" % (fam["quote"], "run" if fam["kind"] == "run" else "whole")
-        label = np.full(N, -1, np.int64)
-        names = list(fam["slot_names"]) + list(fam["group_names"])
-        label[fam["slot"] >= 0] = fam["slot"][fam["slot"] >= 0]
-        label[fam["group_of"] >= 0] = len(fam["slot_names"]) + fam["group_of"][fam["group_of"] >= 0]
-        cols[base + "_cell"] = pa.DictionaryArray.from_arrays(pa.array(label[a:b], pa.int32(), mask=label[a:b] < 0), pa.array(names, pa.string()))
-        rw = RESULT_WORDS[fam["kind"]]
-        r = fam["result"]
-        cols[base + "_result"] = pa.DictionaryArray.from_arrays(pa.array(r[a:b], pa.int32(), mask=r[a:b] < 0), pa.array(list(rw), pa.string()))
-        joint = [np.full(N, -1, np.int64) for _ in range(depth)]
-        words = [[] for _ in range(depth)]
-        for cell in fam["cells"]:
-            _c, cands, t = real[cell["name"]]
-            mem = cell["members"]
-            for d, g in enumerate(t["groups"]):
-                G = int(g.max()) + 1
-                first = np.zeros(G, np.int64)
-                first[g[::-1]] = np.arange(len(g))[::-1]
-                off = len(words[d])
-                for gi in range(G):
-                    words[d].append(" ; ".join("%s = %s" % (cands[t["taken"][j]][0].name,
-                                                            cands[t["taken"][j]][0].words[int(cands[t["taken"][j]][0].codes[mem[first[gi]]])])
-                                               for j in range(d + 1)))
-                joint[d][mem] = g + off
-        for d in range(depth):
-            j = joint[d][a:b]
-            cols["%s_depth%d" % (base, d + 1)] = pa.DictionaryArray.from_arrays(pa.array(j, pa.int32(), mask=j < 0),
-                                                                                 pa.array(words[d], pa.string()))
+        name = "after.research.%s.%s.result" % (fam["quote"], fam["kind"])
+        words = list(RESULT_WORDS[fam["kind"]]) + list(fam["group_names"])
+        code = np.full(b - a, -1, np.int64)
+        r, g = fam["result"][a:b], fam["group_of"][a:b]
+        code[r >= 0] = r[r >= 0]
+        code[g >= 0] = 2 + g[g >= 0]
+        cols[name] = pa.DictionaryArray.from_arrays(pa.array(code, pa.int32(), mask=code < 0), pa.array(words, pa.string()))
     checks.need(all(c.startswith("after.") for c in cols), "a column does not begin `after.`")
     return pa.table(cols)
 
@@ -799,15 +822,18 @@ def run(day, rows_folder, after_folder, out, depth=6, slides=20, lay=None, first
         if laid is not None:
             p = out / ("research-daily-laid-groups-%s.csv.gz" % day)
             note(p, _csv_gz(p, list(laid[0]) if laid else ["cell"], laid))
+        takings = takings_of(real)
         for k, (name, a, b) in enumerate(res["part_ranges"]):
             if a == b:
                 continue
-            p = out / ("after-ticks-research-%s-part%03d.parquet" % (day, k))
-            made.append(p)
-            t = added_columns(res, families, real, depth, k)
-            pq.write_table(t, p, compression="zstd")
-            written.append(dict(path=p.name, rows=b - a, bytes=p.stat().st_size, sha256=_sha256(p), source=SOURCE,
-                                sheet_part=name))
+            for stem, table, where in (("calc-research_together", together_columns(res, takings, depth, a, b),
+                                        "beside the rows, in the daily files"),
+                                       ("after-ticks-research", result_columns(res, families, k), "afterwards/")):
+                p = out / ("%s-%s-part%03d.parquet" % (stem, day, k))
+                made.append(p)
+                pq.write_table(table, p, compression="zstd")
+                written.append(dict(path=p.name, rows=b - a, bytes=p.stat().st_size, sha256=_sha256(p), source=SOURCE,
+                                    sheet_part=name, to_be_placed=where))
     except BaseException:
         for p in made:
             p.unlink(missing_ok=True)
@@ -821,12 +847,15 @@ def run(day, rows_folder, after_folder, out, depth=6, slides=20, lay=None, first
         columns_of_the_daily_files_and_tables=sum(c.kind == "base" for c in res["columns"]),
         readings=len(res["columns"]), readings_laid=sum(c.laid for c in res["columns"]),
         named_groups={"%s %s" % (f["quote"], f["kind"]): f["named_groups"] for f in families},
+        research_together_note="which columns are taken together was found from this trade day's own results; the values in the "
+                               "calc-research_together files are known at the tick; whether the finding holds is read on another "
+                               "trade day (--lay-groups), not on this one",
         cells=facts, files=written,
         seconds=dict(read=round(t_read, 1), one_column_done_at=round(t_one, 1), together_done_at=round(t_together, 1),
                      all=round(time.monotonic() - started, 1)),
         peak_memory_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1))
     (out / ("research-daily-RECEIPT-%s.json" % day)).write_text(json.dumps(receipt, indent=1, default=str))
-    return dict(receipt=receipt, res=res, families=families, rows=rows, cell_disp=cell_disp, one=one, laid=laid, disp=disp)
+    return dict(receipt=receipt, res=res, families=families, rows=rows, cell_disp=cell_disp, real=real, one=one, laid=laid, disp=disp)
 
 
 def main(argv=None):
