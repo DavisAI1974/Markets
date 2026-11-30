@@ -1,11 +1,10 @@
-"""Agent runs into the graph and the paper runs into the experiment record (the first load of
-stages 2 and 4, named in handoff X). No model is used: every value is read from a saved record.
+"""Agent runs into the graph (the first load of stage 4, named in handoff X). No model is used: every value is read
+from a saved record.
 
   python3 -m tools.kgraph.ingest_agent_runs [--data <markets-data checkout>]
 
 Reads, in markets-data tasks/family-research-20261022/research-union-current/paper-trading-20261123/:
   agent-runs.jsonl                one AgentRun node for each line, tied to the file and its line
-  live-runs/<run>/receipt.json    one trial for each run folder, with the figures its receipt counts
 
 The harness reports one token figure for a run (input and output together); it is stored as `tokens_reported`.
 Lines written from run 107 on also carry input_tokens and output_tokens, read from the run's own transcript
@@ -19,8 +18,7 @@ import argparse
 import json
 from pathlib import Path
 
-from tools.exp_dag import ExpDag
-from .sources import code_stamp, commit_node, link, source_node
+from .sources import code_stamp, link, source_node
 from .store import GraphStore
 
 WORK = "tasks/family-research-20261022/research-union-current"
@@ -102,65 +100,12 @@ def _not_standing(store: GraphStore, items: list) -> list:
     return out
 
 
-def _figures(prefix: str, obj, out: list) -> None:
-    """Each counted figure of a receipt as its own line. Lists and texts are left in the receipt."""
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            _figures(f"{prefix}.{k}" if prefix else k, v, out)
-    elif isinstance(obj, (int, float)) and not isinstance(obj, bool):
-        out.append({"name": prefix, "value": obj, "unit": None, "note": "as counted in the run's receipt.json"})
-
-
-def paper_runs(dag: ExpDag, store: GraphStore, platform_dir: str | None) -> list[str]:
-    root = dag.data_root
-    by = code_stamp("tools.kgraph.ingest_agent_runs")
-    ids, first = [], None
-    # in the order they were made: the folder name ends with its start time
-    for folder in sorted((root / PAPER / "live-runs").iterdir(), key=lambda p: p.name.rsplit("-", 1)[-1]):
-        receipt = folder / "receipt.json"
-        rel = str(folder.relative_to(root))
-        if receipt.exists():
-            r = json.loads(receipt.read_text(encoding="utf-8"))
-            figures: list = []
-            _figures("counts", r.get("counts"), figures)
-            figures.append({"name": "trades_in_ledger", "value": r.get("trades_in_ledger"), "unit": "ledger lines",
-                            "note": "as counted in the run's receipt.json"})
-            mode = r.get("mode") or {}
-            hyp = (f"paper run {folder.name}: {r.get('what')}; orders sent to the sandbox: "
-                   f"{mode.get('orders_sent_to_sandbox')}; stopped by: {r.get('stopped_by')}")
-            change = {"repo": "DavisAI1974/paper-trading-platform", "commit": r["code_commit"]}
-            env = {"where": "tastytrade sandbox", "arguments": {k: v for k, v in (r.get("arguments") or {}).items() if k != "out"},
-                   "record": rel}
-            seconds = (r.get("arguments") or {}).get("seconds")
-            note = f"{r.get('not_scored')}. Seconds asked for: {seconds}."
-            if platform_dir:
-                try:
-                    c = commit_node("paper-trading-platform", platform_dir, r["code_commit"])
-                    store.write([c], written_by=by)
-                except RuntimeError:
-                    note += " The code commit is not in the local paper-trading-platform checkout."
-        else:
-            # a folder with no receipt (the close-out by hand): written down as what it is
-            files = sorted(p.name for p in folder.iterdir())
-            hyp = f"paper record {folder.name}: no receipt.json in the folder; files: {', '.join(files)}"
-            change, figures, env = None, [], {"where": "tastytrade sandbox", "record": rel}
-            note = "No figure is read from this folder: it has no receipt."
-        tid = dag.push(hypothesis=hyp, status="recorded", parent=first, change=change, metrics=figures,
-                       environment=env, note=note, key=f"paper-run:{folder.name}", written_by=by)
-        first = first or tid   # the later folders of the evening follow the first run with orders
-        ids.append(tid)
-    dag.rebuild()
-    return ids
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data")
-    ap.add_argument("--platform", help="a paper-trading-platform checkout, for the runs' code commits")
     a = ap.parse_args(argv)
     store = GraphStore(a.data)
     print("agent runs:", agent_runs(store))
-    print("paper runs:", paper_runs(ExpDag(a.data), store, a.platform))
     print("graph:", store.counts())
     return 0
 

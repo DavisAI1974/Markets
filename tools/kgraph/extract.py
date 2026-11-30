@@ -46,7 +46,6 @@ SCOPE = (
     ("markets-data", f"{WORK}/paper-trading-20261123/*.md"),
     ("markets-data", f"{WORK}/strategy-20261123-claude/*.md"),
     ("markets-data", f"{WORK}/root-redesign-20261116/*.md"),
-    ("paper-trading-platform", "tasty/RUNNING_LIST.md"),
     ("Markets", "research/kalshi/frankie_boss/*20261123.md"),
     ("Markets", "SESSION_HANDOFF_*.md"),
     ("Markets", "KICKOFF_*.md"),

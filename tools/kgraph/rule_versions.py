@@ -1,25 +1,17 @@
-"""Stage 7f: the loop and the grounding check on rule versions, using the paper record.
+"""Stage 7f: the grounding check on rule versions, using the own platform's rule files.
 
   python3 -m tools.kgraph.rule_versions load  [--data <markets-data>] [--platform <paper-trading-platform>]
   python3 -m tools.kgraph.rule_versions check [--record] [--reviewer run:00NN]
 
-load   Each edit of the paper runner's rules is one git commit of DavisAI1974/paper-trading-platform that
-       changed a rule file. Each becomes a trial of the experiment record (plan 7a: "each version is a
-       node in the stage-2 DAG"), in the order it was made, each on the one before. It carries no
-       figure: the feed is not scored. Each paper run is tied to the rule version it ran under (the
-       last rule commit that is in the history of the run's own code commit), in the record (the
-       version's `links`) and in the graph (each `rulever:` node of that run points at that commit).
-       The old runner's two rule files are read from the platform's branch RULE_REF by name (the command
-       refuses, naming the ref, when it is not in the checkout). The own platform's rule files
-       (paper_platform/rules) are followed on the checkout's own head, as a separate chain after the old one:
-       each edit is a trial too. Each graph rule version of the own platform is tied to the trial of the commit
-       that last changed its rule file (the trial's environment lists the Entity ids) or named in a Task; the
-       report prints entities_of_the_own_platform = tied + named_in_a_task.
+load   The own platform's rule files (paper_platform/rules) are followed on the checkout's own head: each edit is one
+       git commit that changed a rule file, and becomes a trial of the experiment record (plan 7a: "each version is a
+       node in the stage-2 DAG"), in the order it was made, each on the one before. It carries no figure. Each graph
+       rule version of the own platform is tied to the trial of the commit that last changed its rule file (the
+       trial's environment lists the Entity ids) or named in a Task; the report prints
+       entities_of_the_own_platform = tied + named_in_a_task.
 check  The grounding check of stage 4c on every rule version: which claim or finding does the rule
-       rest on? With --record each check is kept as an Evaluation node. No link from a rule to a
-       claim is ever made here: a missing one is what the check reports.
-
-The loop itself is tools/ratchet with the control file LOOP_PROGRAM. It is not run from here.
+       rest on? With --record each check is kept as an Evaluation node. No link from a rule to a claim is ever
+       made here: a missing one is what the check reports.
 """
 
 from __future__ import annotations
@@ -27,51 +19,20 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from pathlib import Path
 
 from tools.exp_dag import ExpDag
 from . import grounding
 from .extract import repo_dirs
-from .sources import REPOS, code_stamp, commit_node, git, link
+from .sources import REPOS, code_stamp, commit_node, git
 from .store import GraphStore, sha
 
-RULE_FILES = ("tasty/paper/rules_cl.py", "tasty/paper/rules_cx.py")
-# The old runner's two rule files live on this branch of the platform, not in the history of the checkout's head.
-RULE_REF = "origin/claude/tasty-runner"
 OWN_RULES_DIR = "paper_platform/rules"      # the own platform's rule files, followed on the checkout's own head
 REPO = "paper-trading-platform"
-LOOP_PROGRAM = Path(__file__).resolve().parents[1] / "ratchet" / "programs" / "paper_rules.md"
 
 
 def load(dag: ExpDag, store: GraphStore, platform_dir) -> dict:
     by = code_stamp("tools.kgraph.rule_versions")
-    try:
-        git(platform_dir, "rev-parse", "--verify", "--quiet", RULE_REF + "^{commit}")
-    except RuntimeError:
-        raise RuntimeError(f"refused: the ref {RULE_REF} is not in the checkout {platform_dir}; the old runner's rule "
-                           f"files are read from that branch by name and are not walked without it") from None
-    commits = git(platform_dir, "log", "--reverse", "--format=%H", RULE_REF, "--", *RULE_FILES).split()
-    runs = [t for t in dag.log() if (t.get("key") or "").startswith("paper-run:") and t.get("change")]
-    in_force = {}
-    for run in runs:
-        c = run["change"]["commit"]
-        try:
-            in_force[c] = git(platform_dir, "log", "-1", "--format=%H", c, "--", *RULE_FILES) or None
-        except RuntimeError:
-            in_force[c] = None          # the run's commit is not in this checkout: said in the report
     before, parent, ids = len(dag.lines()), None, {}
-    for c in commits:
-        files = git(platform_dir, "show", "--format=", "--name-only", c).split()
-        under = sorted(r["id"] for r in runs if in_force.get(r["change"]["commit"]) == c)
-        parent = dag.push(
-            hypothesis=git(platform_dir, "log", "-1", "--format=%s", c), status="recorded", parent=parent,
-            change={"repo": REPOS[REPO], "commit": c}, metrics=[], links=under,
-            environment={"what": "one edit of the paper runner's rules", "rule_files_changed": [f for f in files if f in RULE_FILES],
-                         "files_changed": len(files)},
-            note="A rule version. It carries no figure: nothing from the sandbox feed is scored. "
-                 "Linked: the paper runs that ran under it.",
-            key=f"rule-version:{c}", written_by=by)
-        ids[c] = parent
     own = git(platform_dir, "log", "--reverse", "--format=%H", "--", OWN_RULES_DIR).split()
     # Each graph rule version of the own platform: tied to the record node of the commit that last changed its
     # rule file at its own commit, or named in a Task node.
@@ -88,7 +49,7 @@ def load(dag: ExpDag, store: GraphStore, platform_dir) -> dict:
             tied.setdefault(last, []).append(rv["id"])
         else:
             not_tied.append(rv)
-    parent = None                                   # a separate chain after the old one
+    parent = None
     for c in own:
         files = [f for f in git(platform_dir, "show", "--format=", "--name-only", c).split()
                  if f.startswith(OWN_RULES_DIR + "/")]
@@ -98,19 +59,11 @@ def load(dag: ExpDag, store: GraphStore, platform_dir) -> dict:
             environment={"what": "one edit of the own paper platform's rule files", "platform": "own paper platform",
                          "rule_files_changed": files, "files_changed": len(files),
                          "graph_rule_versions": sorted(tied.get(c, []))},
-            note="A rule version of the own platform. It carries no figure: nothing from the sandbox feed is scored.",
+            note="A rule version of the own platform. It carries no figure.",
             key=f"rule-version:{c}", written_by=by)
         ids[c] = parent
-    nodes = {n["id"]: n for n in (commit_node(REPO, platform_dir, c) for c in commits + own)}
+    nodes = {n["id"]: n for n in (commit_node(REPO, platform_dir, c) for c in own)}
     edges = []
-    for rv in store.nodes("Entity"):
-        if rv["attrs"].get("entity_kind") != "rule version":
-            continue
-        version = in_force.get(rv["attrs"]["commit"])
-        if version:
-            edges.append(link("DERIVED_FROM", rv["id"], f"commit:{REPO}:{version[:10]}", key="rule version in force",
-                              what="the commit that last changed the rule files before the run's own code commit",
-                              found_by="git log -1 <run commit> -- " + " ".join(RULE_FILES)))
     for rv in not_tied:
         reason = (f"the graph rule version {rv['id']} (rule {rv['attrs']['rule']} at commit {rv['attrs']['commit']}) "
                   f"is not the last edit of {OWN_RULES_DIR}/{rv['attrs']['rule']}.json in any of the own platform's "
@@ -119,25 +72,13 @@ def load(dag: ExpDag, store: GraphStore, platform_dir) -> dict:
             "id": f"task:rule-version-not-tied:{sha([rv['id']])}", "type": "Task",
             "attrs": {"text": reason, "state": "open", "reason": reason, "rule_version": rv["id"],
                       "left_out_by": "tools.kgraph.rule_versions"}}
-    # What could not be placed is kept in the graph too (open, with the reason), not only in the report.
-    for run in runs:
-        c = run["change"]["commit"]
-        if in_force.get(c) is None:
-            reason = (f"the code commit {c} of the paper run {run['id']} is not in this checkout of "
-                      f"{REPOS[REPO]}, so the rule version it ran under cannot be found and its rule versions "
-                      "are not tied to a commit")
-            nodes[f"task:run-commit-not-in-checkout:{sha([run['id'], c])}"] = {
-                "id": f"task:run-commit-not-in-checkout:{sha([run['id'], c])}", "type": "Task",
-                "attrs": {"text": reason, "state": "open", "reason": reason, "trial": run["id"],
-                          "code_commit": c, "left_out_by": "tools.kgraph.rule_versions"}}
     graph = store.write(list(nodes.values()), edges, written_by=by)
     if len(dag.lines()) != before:
         dag.rebuild()
     n_tied = sum(len(v) for v in tied.values())
-    return {"rule_versions": commits, "own_rule_versions": own,
+    return {"own_rule_versions": own,
             "own_platform_rule_versions": {"entities_of_the_own_platform": n_tied + len(not_tied), "tied": n_tied,
-                                           "named_in_a_task": len(not_tied)}, "trial_ids": ids, "in_force": in_force,
-            "runs_whose_commit_is_not_in_the_checkout": sorted(c for c, v in in_force.items() if v is None),
+                                           "named_in_a_task": len(not_tied)}, "trial_ids": ids,
             "written": {"trials_new_or_revised": len(dag.lines()) - before, "graph": graph}}
 
 
