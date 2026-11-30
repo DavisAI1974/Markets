@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-PLATFORM = Path(os.environ.get("PLATFORM_DIR", "/home/user/wt/b475-platform"))
+PLATFORM = Path(os.environ.get("PLATFORM_DIR", "/home/user/wt/paper-trading-platform"))
 BEFORE = "8cfba00"
 DAY = "2023-10-02"
 
