@@ -14,6 +14,7 @@ The scout (Haiku) reads; this code does everything that needs no model:
 
   python3 -m tools.kgraph.extract plan
   python3 -m tools.kgraph.extract prompt --doc markets-data:<path> [--doc ...] --out brief.txt
+  python3 -m tools.kgraph.extract take --transcript T.jsonl[.gz] --pieces brief.txt.pieces.json --out returned.json
   python3 -m tools.kgraph.extract load --result returned.json --run run:0017 [--pieces brief.txt.pieces.json]
   python3 -m tools.kgraph.extract recheck
   python3 -m tools.kgraph.extract coverage
@@ -374,6 +375,61 @@ def recheck(store: GraphStore, dirs: dict[str, Path]) -> dict:
     return rep
 
 
+def _claims_json_of(text: str) -> dict | None:
+    """The claims JSON a reader's plain message holds ({"pieces": [...]}, bare or inside a code fence, with or without words
+    around it), or None."""
+    t = text.strip()
+    for i, ch in enumerate(t):
+        if ch == "{":
+            try:
+                d = json.JSONDecoder().raw_decode(t[i:])[0]
+            except ValueError:
+                continue
+            if isinstance(d, dict) and isinstance(d.get("pieces"), list):
+                return d
+    return None
+
+
+def take(transcript, pieces_file, out) -> list[tuple[str, int]]:
+    """A reader's answer, taken from its transcript: the newest plain (assistant text) message that is the claims JSON for exactly
+    the pieces of `pieces_file` (the <brief>.pieces.json `prompt` wrote), written to `out`. Returns (piece id, number of claims) for
+    each piece. Refused, and nothing written, when no message of the transcript is claims JSON at all (a reader that composed its
+    answer in its thinking writes nothing), when the newest JSON names a piece the pieces file does not, or leaves one out."""
+    import gzip
+    wanted = [p["piece"] for p in json.loads(Path(pieces_file).read_text(encoding="utf-8"))]
+    opener = gzip.open if str(transcript).endswith(".gz") else open
+    found = []
+    with opener(transcript, "rt", encoding="utf-8") as fh:
+        for ln in fh:
+            try:
+                r = json.loads(ln)
+            except ValueError:
+                continue
+            c = (r.get("message") or {}).get("content")
+            if r.get("type") != "assistant" or not isinstance(c, list):
+                continue
+            for it in c:
+                d = _claims_json_of(it["text"]) if it.get("type") == "text" and isinstance(it.get("text"), str) else None
+                if d is not None:
+                    found.append(d)
+    if not found:
+        raise schema.Refused("no message of the transcript is claims JSON at all (a reader that composed its answer in its "
+                             "thinking writes nothing): the pieces " + ", ".join(w.rsplit("#", 1)[-1] for w in wanted) + " have no answer")
+    why = None
+    for d in reversed(found):                                       # newest first
+        ids = [p.get("piece") if isinstance(p, dict) else None for p in d["pieces"]]
+        extra = [str(i).rsplit("#", 1)[-1] for i in ids if i not in wanted]
+        gone = [w.rsplit("#", 1)[-1] for w in wanted if w not in ids]
+        dup = len(set(ids)) != len(ids)
+        if not extra and not gone and not dup:
+            Path(out).write_text(json.dumps(d, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+            return [(p["piece"], len(p.get("claims") or [])) for p in d["pieces"]]
+        if why is None:
+            why = (f"the newest claims JSON names {', '.join(extra) or 'no piece'} (not in the pieces file) and leaves out "
+                   f"{', '.join(gone) or 'no piece'} (missing from it)" + ("; it names a piece twice" if dup else ""))
+    raise schema.Refused("no message of the transcript is the claims JSON for exactly the pieces of the pieces file: " + why)
+
+
 def _prepare_piece(dirs, piece) -> dict:
     """Everything a piece needs, checked: raises Refused before anything is written."""
     m = re.fullmatch(r"(src:([^:@]+):(.+))@([0-9a-f]{10})#L(\d+)-L(\d+)", str(piece.get("piece", "")))
@@ -587,11 +643,23 @@ def main(argv=None) -> int:
     p.add_argument("--result", required=True)
     p.add_argument("--run", required=True)
     p.add_argument("--pieces", help="the <brief>.pieces.json that `prompt` wrote")
+    p = sub.add_parser("take")
+    p.add_argument("--transcript", required=True, help="the reader's transcript (.jsonl or .jsonl.gz)")
+    p.add_argument("--pieces", required=True, help="the <brief>.pieces.json that `prompt` wrote")
+    p.add_argument("--out", required=True)
     sub.add_parser("coverage")
     sub.add_parser("recheck")
     a = ap.parse_args(argv)
     store = GraphStore(a.data, graph_dir=a.graph_dir)
     dirs = repo_dirs(store.data_root, a.markets, a.platform)
+    if a.verb == "take":
+        try:
+            for pid, n in take(a.transcript, a.pieces, a.out):
+                print(f"{pid}  claims {n}")
+        except schema.Refused as e:
+            print(f"REFUSED: {e}", file=sys.stderr)
+            return 2
+        return 0
     if a.verb == "plan":
         docs = documents(dirs)
         for d in docs:
