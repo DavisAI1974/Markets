@@ -75,7 +75,7 @@ def test_the_combination_table_has_the_thirds_by_all_three_lengths_the_endings_a
         for m in ("ticks", "tape_trades", "seconds"):
             larger = [r[f"larger_third_by_{m}_{d}"] for d in DAYS]
             want = ("not on all three trade days" if any(int(r[f"trades_{d}"]) == 0 for d in DAYS) else
-                    "too few to say" if any(int(r[f"trades_{d}"]) < 3 for d in DAYS) else
+                    "too few to say" if any(int(r[f"trades_{d}"]) < 15 for d in DAYS) else
                     "yes" if len(set(larger)) == 1 and "tie" not in larger else "no")
             assert r[f"larger_third_the_same_by_{m}"] == want
 
@@ -110,9 +110,9 @@ def test_the_first_exit_on_its_side_is_counted_in_the_trades_own_thirds_and_ever
 
 # ---------------------------------------------------------------- run 470, reviewer 471's R4 and R5
 def test_a_larger_third_is_said_too_few_to_say_where_a_trade_day_holds_fewer_trades_than_the_three_thirds(made):
-    r = [x for x in made["joined"] if all(int(x[f"trades_{d}"]) > 0 for d in DAYS) and any(int(x[f"trades_{d}"]) < 3 for d in DAYS)]
+    r = [x for x in made["joined"] if all(int(x[f"trades_{d}"]) > 0 for d in DAYS) and any(int(x[f"trades_{d}"]) < 15 for d in DAYS)]
     assert r and all(x[f"larger_third_the_same_by_{m}"] == "too few to say" for x in r for m in ("ticks", "tape_trades", "seconds"))
-    big = [x for x in made["joined"] if all(int(x[f"trades_{d}"]) >= 3 for d in DAYS)]
+    big = [x for x in made["joined"] if all(int(x[f"trades_{d}"]) >= 15 for d in DAYS)]
     assert big and all(x["larger_third_the_same_by_ticks"] in ("yes", "no") for x in big)
 
 

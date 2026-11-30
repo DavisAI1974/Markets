@@ -18,7 +18,7 @@ Counts only, each trade day its own and side by side (three trade days):
  (e) against what the QUOTE did next from the tick (the stored `after.` columns, known only afterwards; the best bid for a buy, the best ask for a sell; with the trade, against it, or none):
      `research-exhaustion-quote.csv` (at every open tick, by part) and the marks file (at the mark).
 The stored program ends its trades on turns of this same line, so a state's lean on how long a trade went on is partly the program's own rule: the quote's next change is laid beside it.
-`research-exhaustion-lean.csv` lays each day's counts side by side with `too few to say` where any trade day's cell holds fewer trades than values. Nothing is coded as a rule or option.
+`research-exhaustion-lean.csv` lays each day's counts side by side with `too few to say` where any trade day's cell holds fewer than five trades for each of its values (a choice of ours). Nothing is coded as a rule or option.
 
     python3 -m tools.decider.research_exhaustion_hold --rows-root /home/user/out/rows --out <a folder>
 """
@@ -174,7 +174,7 @@ def _write(path, rows):
 
 def lean_marks(by_day, days=DAYS):
     """In the state against not in it, at each mark and group: the counts of each trade day, and whether the state's share still open is larger, smaller or the same as the rest's
-    (cross-multiplied counts, no ratio); the same on all three trade days, or too few to say where a cell holds fewer trades than values (two)."""
+    (cross-multiplied counts, no ratio); the same on all three trade days, or too few to say where a cell holds fewer than five trades for each of its two values (ten; the floor of five is a choice of ours, not a figure of Greg's)."""
     out = []
     for g in GROUPS:
         for m in MARKS:
@@ -190,7 +190,7 @@ def lean_marks(by_day, days=DAYS):
                     row[f"in_the_state_ended_open_{day}"] = f"{e_in} / {o_in}"
                     row[f"not_in_it_ended_open_{day}"] = f"{e_out} / {o_out}"
                     n_in, n_out = e_in + o_in, e_out + o_out
-                    few = few or n_in < 2 or n_out < 2
+                    few = few or n_in < tr.FLOOR * 2 or n_out < tr.FLOOR * 2
                     if n_in == 0 or n_out == 0:
                         w = "no trades in one of the two"
                     else:

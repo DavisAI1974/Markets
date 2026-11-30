@@ -31,6 +31,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 
 from root import checks
+from tools.decider import research_tick_reads as tr
 
 DAYS = ("20231002", "20231003", "20231017")
 THIRDS = ("shortest", "middle", "longest")
@@ -48,8 +49,8 @@ HEAD = ("READ FIRST\n"
         "How a close's side is decided: the union of that rule's fires since its previous close; a close with nothing fired before it has no side; a `buy+sell` word counts on both sides.\n"
         "'" + WENT_ON + "' is, by construction, the first part plus the middle part of where the first exit piece spoke (so 1,375 + 202 and the like): it is not a second finding. "
         "The count that is not by construction is the ticks after the first exit piece, in thirds of that count (what `" + TICKS_AFTER + "` holds).\n"
-        "A `yes` or `no` for the larger third being the same is written only where every trade day's cell holds at least as many trades as there are values (three thirds); "
-        "else `too few to say`. Counts only.\n")
+        "A `yes` or `no` for the larger third being the same is written only where every trade day's cell holds at least five trades for each of its three values (fifteen trades; "
+        "the floor of five is a choice of ours, not a figure of Greg's); else `too few to say`. Counts only.\n")
 
 
 def _tokens(cells):
@@ -128,7 +129,7 @@ def joined(data, days=DAYS):
         for m, _f in LENGTHS:
             larger = [row[f"larger_third_by_{m}_{d}"] for d in days]
             row[f"larger_third_the_same_by_{m}"] = ("not on all three trade days" if any(row[f"trades_{d}"] == 0 for d in days) else
-                                                    "too few to say" if any(row[f"trades_{d}"] < len(THIRDS) for d in days) else
+                                                    "too few to say" if any(row[f"trades_{d}"] < tr.FLOOR * len(THIRDS) for d in days) else
                                                     "yes" if len(set(larger)) == 1 and "tie" not in larger else "no")
         rows.append(row)
     return rows, trade_rows

@@ -160,3 +160,10 @@ def test_a_yes_in_the_lean_file_says_the_counts_and_says_too_few_to_say_where_a_
                    pb.DAYS)
     # change: three real-shaped cells of two values each; the last day holds one trade, fewer than the two values
     assert rows[0]["larger_the_same_on_all_three_days"] == "too few to say" and rows[0]["trades_20231017"] == 1
+    # V4: five trades for each of the two values is the floor (ten): nine says nothing, ten may say yes
+    nine = pb.lean([dict(trade_day=d, split="all trades", reading="r", reading_value="own", against="direction", against_value=v, trades=n)
+                    for d in pb.DAYS for v, n in (("up", 9), ("down", 0))], pb.DAYS)
+    ten = pb.lean([dict(trade_day=d, split="all trades", reading="r", reading_value="own", against="direction", against_value=v, trades=n)
+                   for d in pb.DAYS for v, n in (("up", 10), ("down", 0))], pb.DAYS)
+    assert nine[0]["larger_the_same_on_all_three_days"] == "too few to say" and ten[0]["larger_the_same_on_all_three_days"] == "yes"
+    assert "floor of five" in pb.FLOOR_NOTE

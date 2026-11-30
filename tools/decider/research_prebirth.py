@@ -52,6 +52,9 @@ LINES = (("dipole 60s", "lean-60s", "flow"), ("exhaustion 20s", "line-20s", "flo
          ("20s flow sum", "line-20s", "sum"))
 AGAINST = (("direction", "direction"), ("third by ticks", "third_by_ticks"), ("kind of ending", "kind_of_ending"))
 AMOUNT_WORDS = ("low", "middle", "high")
+FLOOR = 5
+FLOOR_NOTE = ("the floor of five: `too few to say` stands where any trade day's cell holds fewer than five trades for each of its values (two values need ten trades, three fifteen); "
+              "the floor is a choice of ours (reviewer 471), not a figure of Greg's")
 AM_DAY = "amount placed among the day's trades"                 # placed among every trade of the trade day, later ones included
 AM_BEFORE = "amount placed among the trades before this one"    # placed among the trades of the direction that came before this one only
 AM_ITSELF = "amount itself"
@@ -326,7 +329,7 @@ def lean(rows, days):
             larger.append(row[f"larger_{d}"])
         for d in days:
             row[f"trades_{d}"] = sum(int(x) for x in row[f"counts_{d}"].split("|"))
-        few = any(row[f"trades_{d}"] < len(vals) for d in days)
+        few = any(row[f"trades_{d}"] < FLOOR * len(vals) for d in days)
         row["larger_the_same_on_all_three_days"] = ("not on all three trade days" if "" in larger else "too few to say" if few else "no: a tie" if "tie" in larger
                                                     else "yes" if len(set(larger)) == 1 else "no")
         out.append(row)

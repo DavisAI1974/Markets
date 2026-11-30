@@ -100,7 +100,7 @@ def test_the_exit_state_counts_every_trade_once_either_where_it_first_stood_or_n
 
 def test_the_lean_says_too_few_to_say_for_a_small_cell_and_the_table_names_where_each_piece_comes_from(made):
     for r in made["rd"]("research-exhaustion-lean.csv"):
-        small = any(sum(int(x) for x in r[f"in_the_state_ended_open_{d}"].split(" / ")) < 2 or sum(int(x) for x in r[f"not_in_it_ended_open_{d}"].split(" / ")) < 2 for d in DAYS)
+        small = any(sum(int(x) for x in r[f"in_the_state_ended_open_{d}"].split(" / ")) < 10 or sum(int(x) for x in r[f"not_in_it_ended_open_{d}"].split(" / ")) < 10 for d in DAYS)
         none = any(r[f"word_{d}"].startswith("no trades") for d in DAYS)
         if small and not none:
             assert r["the_same_on_all_three_days"] == "too few to say"

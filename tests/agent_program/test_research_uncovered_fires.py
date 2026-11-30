@@ -62,7 +62,7 @@ def test_the_counts_add_up_to_the_lines_and_the_lean_says_too_few_where_a_cell_i
         counts = [r for r in made["rd"]("research-uncovered-fires-counts.csv") if r["trade_day"] == d and r["split"] == "all fires" and r["what"] == "quote_next_change"]
         assert sum(int(r["fires"]) for r in counts) == len(lines)
     for r in made["rd"]("research-uncovered-fires-lean.csv"):
-        small = any(int(r[f"fires_{d}"]) < 2 for d in DAYS)
+        small = any(int(r[f"fires_{d}"]) < 10 for d in DAYS)
         if small and "" not in [r[f"larger_{d}"] for d in DAYS]:
             assert r["larger_the_same_on_all_three_days"] == "too few to say"
         assert all(f"counts_{d}" in r for d in DAYS)
@@ -122,7 +122,7 @@ def test_the_lean_against_the_base_writes_the_four_counts_and_the_word_follows_f
                 l, rr = rw * (bw + ba), bw * (rw + ra)
                 assert w == ("above the base" if l > rr else "below the base" if l < rr else "the same share as the base"), (r["rule"], d)
             else:
-                assert min(rw + ra, bw + ba) < 2
+                assert min(rw + ra, bw + ba) < 10
         words = [r[f"against_base_a_{d}"] for d in DAYS]
         if "too few to say" in words:
             assert r["the_same_side_of_the_base_on_all_three_days"] == "too few to say"
