@@ -14,6 +14,7 @@ The scout (Haiku) reads; this code does everything that needs no model:
 
   python3 -m tools.kgraph.extract plan
   python3 -m tools.kgraph.extract prompt --doc markets-data:<path> [--doc ...] --out brief.txt
+  python3 -m tools.kgraph.extract prompt --doc markets-data:<path>[#L<a>-L<b>] --max-bytes 15500 --out <folder>   (a brief and pieces file for each piece)
   python3 -m tools.kgraph.extract take --transcript T.jsonl[.gz] --pieces brief.txt.pieces.json --out returned.json
   python3 -m tools.kgraph.extract load --result returned.json --run run:0017 [--pieces brief.txt.pieces.json]
   python3 -m tools.kgraph.extract recheck
@@ -130,8 +131,36 @@ One entry in "pieces" for each piece below, in order, even when it has no claim.
 """
 
 
-def build_brief(store: GraphStore, dirs: dict[str, Path], docs: list[str]) -> tuple[str, list[dict]]:
-    """The scout's brief for the named documents ("<repo>:<path>") and the list of pieces in it."""
+def _entry_starts(lines: list[str]) -> list[int]:
+    return [i for i, l in enumerate(lines, 1) if i == 1 or l.startswith("#") or l.startswith("- ")]
+
+
+def cuts_by_bytes(lines: list[str], first: int, last: int, max_bytes: int) -> list[tuple[int, int]]:
+    """Runs of whole entries (first, last), 1-based, each of at most `max_bytes` bytes of the document's own text (every line
+    with its newline); an entry that is longer than that stays whole, alone in its piece. Lines first..last must already begin
+    and end at entry boundaries."""
+    starts = [x for x in _entry_starts(lines) if first <= x <= last]
+    out, cur, size = [], first, 0
+    for a, b in zip(starts, starts[1:] + [last + 1]):
+        sz = sum(len(lines[i - 1].encode("utf-8")) + 1 for i in range(a, b))
+        if size and size + sz > max_bytes:
+            out.append((cur, a - 1))
+            cur, size = a, 0
+        size += sz
+    out.append((cur, last))
+    return out
+
+
+def _widened(lines: list[str], only: tuple[int, int]) -> tuple[int, int]:
+    """whole entries only: the range is widened to the entry boundaries it falls in"""
+    starts = _entry_starts(lines)
+    return max(x for x in starts if x <= only[0]), min([x - 1 for x in starts if x > only[1]] + [len(lines)])
+
+
+def build_brief(store: GraphStore, dirs: dict[str, Path], docs: list[str],
+                max_bytes: int | None = None) -> tuple[str, list[dict]]:
+    """The scout's brief for the named documents ("<repo>:<path>") and the list of pieces in it. With `max_bytes` the
+    pieces are cut by bytes instead of by lines (see `cuts_by_bytes`)."""
     body, listing = [BRIEF_HEAD], []
     for spec in docs:
         repo, rel = spec.split(":", 1)
@@ -141,14 +170,15 @@ def build_brief(store: GraphStore, dirs: dict[str, Path], docs: list[str]) -> tu
             rel, only = m.group(1), (int(m.group(2)), int(m.group(3)))
         src = source_node(repo, dirs[repo], rel)
         lines = (dirs[repo] / rel).read_text(encoding="utf-8").splitlines()
-        cuts = pieces(lines)
-        if only:
-            # whole entries only: the range is widened to the entry boundaries it falls in
-            starts = [i for i, l in enumerate(lines, 1) if i == 1 or l.startswith("#") or l.startswith("- ")]
-            first = max(x for x in starts if x <= only[0])
-            last = min([x - 1 for x in starts if x > only[1]] + [len(lines)])
-            sub = pieces(lines[first - 1:last])
-            cuts = [(a + first - 1, b + first - 1) for a, b in sub]
+        if max_bytes:
+            f, l = _widened(lines, only) if only else (1, len(lines))
+            cuts = cuts_by_bytes(lines, f, l, max_bytes) if lines else []
+        else:
+            cuts = pieces(lines)
+            if only:
+                first, last = _widened(lines, only)
+                sub = pieces(lines[first - 1:last])
+                cuts = [(a + first - 1, b + first - 1) for a, b in sub]
         for a, b in cuts:
             pid = f"{src['id']}@{src['attrs']['commit'][:10]}#L{a}-L{b}"   # the wording it was cut from
             listing.append({"piece": pid, "source": src, "repo": repo, "path": rel, "first": a, "last": b})
@@ -156,6 +186,20 @@ def build_brief(store: GraphStore, dirs: dict[str, Path], docs: list[str]) -> tu
             body.extend(f"{n}| {lines[n - 1]}" for n in range(a, b + 1))
     body.append("\n===== END =====\nReturn the JSON now.")
     return "\n".join(body), listing
+
+
+def build_briefs(store: GraphStore, dirs: dict[str, Path], docs: list[str], max_bytes: int) -> list[tuple[str, str, dict]]:
+    """One brief for EACH piece of at most `max_bytes` bytes: (name, brief, the piece's listing entry), the name made from the
+    document and its lines (`<document stem>-L<first>-<last>`)."""
+    _, listing = build_brief(store, dirs, docs, max_bytes)
+    out = []
+    for l in listing:
+        one = f"{l['repo']}:{l['path']}#L{l['first']}-L{l['last']}"
+        brief, got = build_brief(store, dirs, [one], max_bytes)
+        assert [(g["first"], g["last"]) for g in got] == [(l["first"], l["last"])], "a piece must be cut the same alone"
+        stem = Path(l["path"]).stem
+        out.append((f"{stem}-L{l['first']}-{l['last']}", brief, got[0]))
+    return out
 
 
 _ws = re.compile(r"\s+")
@@ -638,7 +682,8 @@ def main(argv=None) -> int:
     sub.add_parser("plan")
     p = sub.add_parser("prompt")
     p.add_argument("--doc", action="append", required=True, help="<repo>:<path>")
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", required=True, help="the brief file; with --max-bytes a FOLDER, one brief and one pieces file in it for each piece")
+    p.add_argument("--max-bytes", type=int, help="cut the document (or the #L<first>-L<last> range) into pieces of at most this many bytes, whole entries only")
     p = sub.add_parser("load")
     p.add_argument("--result", required=True)
     p.add_argument("--run", required=True)
@@ -665,6 +710,17 @@ def main(argv=None) -> int:
         for d in docs:
             print(f"{d['lines']:>6} lines {d['bytes']:>8} bytes  {d['repo']}:{d['path']}")
         print(f"{sum(d['lines'] for d in docs)} lines, {sum(d['bytes'] for d in docs)} bytes in {len(docs)} documents")
+    elif a.verb == "prompt" and a.max_bytes:
+        d = Path(a.out)
+        d.mkdir(parents=True, exist_ok=True)
+        done = []
+        for name, brief, l in build_briefs(store, dirs, a.doc, a.max_bytes):
+            f = d / (name + ".txt")
+            f.write_text(brief, encoding="utf-8")
+            Path(str(f) + ".pieces.json").write_text(json.dumps(
+                [{**{k: v for k, v in l.items() if k != "source"}, "source_id": l["source"]["id"]}], indent=1) + "\n", encoding="utf-8")
+            done.append({"out": str(f), "bytes": len(brief.encode()), "piece": l["piece"], "first": l["first"], "last": l["last"]})
+        print(json.dumps({"pieces": done}, indent=1))
     elif a.verb == "prompt":
         brief, listing = build_brief(store, dirs, a.doc)
         Path(a.out).write_text(brief, encoding="utf-8")
