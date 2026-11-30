@@ -26,6 +26,7 @@ import numpy as np
 from root import checks
 from tools.decider import research_combine as rc
 from tools.decider import research_prebirth as pb
+from tools.decider import research_tick_reads as tr
 
 DAYS = pb.DAYS
 BASE = "dipole 60s | tick before the start | side"
@@ -37,7 +38,14 @@ RESULTS = (("result: the best bid's next change, with the trade or against it", 
            ("result: the ticks to the best bid's next change", "after.best_bid.next_change_ticks_between", ("shortest", "longest")),
            ("result: the ticks to the best ask's next change", "after.best_ask.next_change_ticks_between", ("shortest", "longest")))
 PAIRS = [(a, b) for a in DAYS for b in DAYS if a != b]
-SAME, OTHER = "the same way", "the other way"
+SAME, OTHER = "moves the base's split the same way", "moves the base's split the other way"
+NO_MOVE, FEW = "does not move the base's split on one or both days", "too few to say"
+CANNOT = "cannot (the base's own fact)"
+NOT_LAID = "not laid: no gap, the stretch is empty"
+CAUTIONS = CAUTIONS + ("a second piece is read AGAINST THE BASE, not against nothing: a reading with no information of its own takes on the base's lean in every cell, so a cell's lean alone is no evidence; "
+                       "each cell is written beside the counts the base alone gives for the same trades, and the word says whether the piece MOVES the split from the base's (toward the shortest or the longest, by cross-multiplied counts) or only repeats it. "
+                       "Of the earlier sixty `yes` readings, eighteen had three leaning cells, the base's values alone",
+                       tr.FLOOR_NOTE)
 
 
 # ---------------------------------------------------------------------------------------------------------------- the pieces
@@ -69,12 +77,23 @@ def build_pieces(lines):
         vals = [None if l["trade_before"] == "" or l[f] == 0 else l[f] for l in lines]
         th = pb._thirds(vals, dirs, trades)
         P[f"trade before | the gap to this start in {m}"] = ["none" if l["trade_before"] == "" else "0" if l[f] == 0 else w for l, w in zip(lines, th)]
+    # V1: a reading that is the base's own fact again (the dipole's side, change and amounts at a moment whose read is the base's own read, decided per trade by read position) cannot be a second piece
+    base_read = [(l["dipole 60s | " + pb.MOMENTS[0] + " | read moment ns"], l["dipole 60s | " + pb.MOMENTS[0] + " | read position"]) for l in lines]
+    for mi, mom in enumerate(pb.MOMENTS):
+        for tail in ("side", "change", pb.AM_BEFORE):
+            key = f"dipole 60s | {mom} | {tail}"
+            if key not in P or key == BASE:
+                continue
+            P[key] = [CANNOT if (mi == 0 and tail != "side") or (mi > 0 and (l[f"dipole 60s | {mom} | read moment ns"], l[f"dipole 60s | {mom} | read position"]) == br and br[0] != "")
+                      else v for v, l, br in zip(P[key], lines, base_read)]
+    nogap = ["none" if l["trade_before"] == "" else "no gap" if l["gap_ticks"] == 0 else "a gap" for l in lines]
+    P["trade before | began at the tick after the trade before ended, or after a gap"] = nogap
     for kind in ("entry", "hold", "exit"):
         for side, label in (("on_its_side", "on its side"), ("against_it", "against it")):
             toks = [set(x for x in l[f"stretch_{kind}_{side}"].split(";") if x) for l in lines]
-            P[f"stretch | {kind} pieces {label}"] = ["some" if t else "none" for t in toks]
+            P[f"stretch | {kind} pieces {label}"] = [NOT_LAID if g == "no gap" else "some" if t else "none" for t, g in zip(toks, nogap)]
             for tok in sorted(set().union(*toks)):
-                P[f"stretch | {tok} ({kind}) | {label}"] = ["yes" if tok in t else "no" for t in toks]
+                P[f"stretch | {tok} ({kind}) | {label}"] = [NOT_LAID if g == "no gap" else "yes" if tok in t else "no" for t, g in zip(toks, nogap)]
     return P
 
 
@@ -133,14 +152,35 @@ def write_order_json(folder, day, tag, parts, a):
         block_other_first_twenty=o[m][d]["block_other_first_twenty"], dipole_place=o[m][d]["dipole_place"]) for m, _k in rc.MEASURES} for d in ("up", "down")}), indent=1))
 
 
+def movement(cell, base):
+    """Does the cell move the split from the base's (cross-multiplied counts shortest against longest)? toward the shortest, toward the longest, no move, or too few to say."""
+    if sum(cell) < tr.FLOOR * len(rc.THIRDS):
+        return FEW
+    a, b = cell[0] * base[2], cell[2] * base[0]
+    return "toward the shortest" if a > b else "toward the longest" if a < b else "no move"
+
+
+def moves_word(mf, mh):
+    if FEW in (mf, mh):
+        return FEW
+    if "no move" in (mf, mh):
+        return NO_MOVE
+    return SAME if mf == mh else OTHER
+
+
 def lay(pieces_by_day, analyses, folders, parts, tag):
-    """The order found on each day counted on each other day: research_combine.lay_order, one line per cell, with the day laid on."""
+    """The order found on each day counted on each other day: research_combine.lay_order, one line per cell, with the day laid on, the counts the base alone gives for the same trades on
+    each day, and whether the piece MOVES the base's split the same way on both days (the old lean word is kept as `lean_word`)."""
     rows = []
     for found, here in PAIRS:
         p = pieces_by_day[here]
         value = [" & ".join(p[x][t] for x in parts) for t in range(len(p["trade"]))]
         for r in rc.lay_order(p, parts, value, None, folders[found], tag):
-            rows.append(dict(r, laid_on=here))
+            m, d, b = r["length_measure"], r["direction"], r["base_value"]
+            bf = list(analyses[found]["counts"][m][d].get(b, (0, 0, 0)))
+            bh = list(analyses[here]["counts"][m][d].get(b, (0, 0, 0)))
+            mf, mh = movement(r["found_counts"], bf), movement(r["here_counts"], bh)
+            rows.append(dict(r, laid_on=here, lean_word=r["word"], base_found_counts=bf, base_here_counts=bh, moves_found=mf, moves_here=mh, word=moves_word(mf, mh)))
     return rows
 
 
@@ -236,6 +276,8 @@ def run(rows_root, out, days=DAYS):
             r = pairs.get((a_, b_))
             row[f"found_{a_}_here_{b_}"] = r["word"] if r else ""
             row[f"found_{a_}_here_{b_}_counts"] = f"found {r['found_counts']} here {r['here_counts']}" if r else ""
+            row[f"found_{a_}_here_{b_}_base_alone"] = f"found {r['base_found_counts']} here {r['base_here_counts']}" if r else ""
+            row[f"found_{a_}_here_{b_}_lean_word"] = r["lean_word"] if r else ""
         row["leans_the_same_way_on_all_six_pairs"] = "yes" if all(row[f"found_{a_}_here_{b_}"] == SAME for a_, b_ in PAIRS) else "no"
         sp_rows.append(row)
     made["six_pairs"] = _write(out / "research-prebirth-combine-six-pairs.csv", sp_rows)

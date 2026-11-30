@@ -57,33 +57,92 @@ def test_the_exceptions_a_second_piece_moves_equal_a_plain_read_of_the_trades_th
                 assert plain == r["moved"], (m, d, name)
 
 
-def test_found_on_one_trade_day_and_counted_on_each_other_each_pair_has_its_own_columns_and_the_word_is_the_plain_count(made):
+def _plain_counts(p, measure, direction, base_value, reading=None, reading_value=None):
+    key = dict(rc.MEASURES)[measure]
+    c = [0, 0, 0]
+    for t in range(len(p["trade"])):
+        if p["direction"][t] == direction and p[pc.BASE][t] == base_value and (reading is None or p[reading][t] == reading_value):
+            c[rc.THIRDS.index(p[key][t])] += 1
+    return c
+
+
+def _plain_move(cell, base):
+    if sum(cell) < 15:
+        return "too few to say"
+    a, b = cell[0] * base[2], cell[2] * base[0]
+    return "toward the shortest" if a > b else "toward the longest" if a < b else "no move"
+
+
+def test_found_on_one_trade_day_and_counted_on_each_other_the_found_here_and_base_alone_counts_are_recounted_and_the_word_is_the_movement_from_the_base(made):
     rows = made["rd"]("research-prebirth-combine-six-pairs.csv")
     assert rows and {"found_20231002_here_20231003", "found_20231017_here_20231002"} <= set(rows[0])
     pieces = made["got"]["pieces"]
-    lean = lambda s, l: "longest" if l > s else "shortest" if s > l else None
-    third_key = dict(rc.MEASURES)
     checked = 0
     for r in rows:
         for a, b in ((x, y) for x in DAYS for y in DAYS if x != y):
-            w, c = r[f"found_{a}_here_{b}"], r[f"found_{a}_here_{b}_counts"]
+            w, c, ba = r[f"found_{a}_here_{b}"], r[f"found_{a}_here_{b}_counts"], r[f"found_{a}_here_{b}_base_alone"]
             if not w or not c:
                 continue
             f, h = (json.loads(x.strip()) for x in c.replace("found ", "").split(" here "))
-            if r["reading"] in pieces[b] and sum(h):
-                p = pieces[b]
-                here = [0, 0, 0]
-                for t in range(len(p["trade"])):
-                    if p["direction"][t] == r["direction"] and p[pc.BASE][t] == r["base_value"] and p[r["reading"]][t] == r["reading_value"]:
-                        here[rc.THIRDS.index(p[third_key[r["length_measure"]]][t])] += 1
-                assert here == h, (r["reading"], a, b)
-                fl, hl = lean(f[0], f[2]), lean(h[0], h[2])
-                assert w == ("no lean on one or both days" if fl is None or hl is None else "the same way" if fl == hl else "the other way")
+            bf, bh = (json.loads(x.strip()) for x in ba.replace("found ", "").split(" here "))
+            m, d, base, rd, rv = r["length_measure"], r["direction"], r["base_value"], r["reading"], r["reading_value"]
+            assert bf == _plain_counts(pieces[a], m, d, base) and bh == _plain_counts(pieces[b], m, d, base), (rd, a, b)
+            assert f == _plain_counts(pieces[a], m, d, base, rd, rv), (rd, a, b, "found")
+            if rd in pieces[b]:
+                assert h == _plain_counts(pieces[b], m, d, base, rd, rv), (rd, a, b, "here")
+            mf, mh = _plain_move(f, bf), _plain_move(h, bh)
+            if sum(h) and rd in pieces[b]:
+                if "too few to say" in (mf, mh):
+                    assert w == "too few to say"
+                elif "no move" in (mf, mh):
+                    assert w == pc.NO_MOVE
+                else:
+                    assert w == (pc.SAME if mf == mh else pc.OTHER)
                 checked += 1
     assert checked > 100
     for r in rows:
-        ok = all(r[f"found_{a}_here_{b}"] == "the same way" for a in DAYS for b in DAYS if a != b)
+        ok = all(r[f"found_{a}_here_{b}"] == pc.SAME for a in DAYS for b in DAYS if a != b)
         assert (r["leans_the_same_way_on_all_six_pairs"] == "yes") == ok
+
+
+def test_the_reading_level_word_qualifies_equals_the_six_pairs_file(made):
+    rows = made["rd"]("research-prebirth-combine-six-pairs.csv")
+    by = collections.defaultdict(lambda: collections.defaultdict(list))
+    for r in rows:
+        for a in DAYS:
+            for b in DAYS:
+                if a != b and r[f"found_{a}_here_{b}"]:
+                    by[(r["length_measure"], r["direction"], r["reading"])][(a, b)].append(r[f"found_{a}_here_{b}"])
+    sec = made["rd"]("research-prebirth-combine-second-pieces.csv")
+    assert sec
+    for r in sec:
+        pairs = by[(r["length_measure"], r["direction"], r["reading"])]
+        want = all(pc.SAME in pairs.get((a, b), []) and pc.OTHER not in pairs.get((a, b), []) for a in DAYS for b in DAYS if a != b)
+        assert (r["leans_the_same_way_on_all_six_pairs"] == "yes") == want, r["reading"]
+
+
+def test_a_reading_that_is_the_bases_own_fact_again_cannot_be_a_second_piece_and_a_stretch_is_laid_only_inside_the_gap_trades(made):
+    for d in DAYS:
+        lines, p = made["lines"][d], made["got"]["pieces"][d]
+        own = 0
+        for i, l in enumerate(lines):
+            base = (l["dipole 60s | tick before the start | read moment ns"], l["dipole 60s | tick before the start | read position"])
+            for mi, mom in enumerate(pb.MOMENTS):
+                for tail in ("side", "change", pb.AM_BEFORE):
+                    key = f"dipole 60s | {mom} | {tail}"
+                    if key == pc.BASE:
+                        continue
+                    same = (mi == 0 and tail != "side") or (mi > 0 and (l[f"dipole 60s | {mom} | read moment ns"], l[f"dipole 60s | {mom} | read position"]) == base and base[0] != "")
+                    assert (p[key][i] == pc.CANNOT) == same, (d, l["trade"], key)
+                    own += same
+        assert own > 100
+        for i, l in enumerate(lines):
+            nogap = l["trade_before"] != "" and l["gap_ticks"] == 0
+            assert p["trade before | began at the tick after the trade before ended, or after a gap"][i] == ("none" if l["trade_before"] == "" else "no gap" if nogap else "a gap")
+            for k, v in p.items():
+                if k.startswith("stretch | "):
+                    assert (v[i] == pc.NOT_LAID) == nogap, (d, l["trade"], k)
+        assert not any(pb.AM_DAY in k for k in p)
 
 
 def test_a_piece_carried_to_a_third_piece_leans_the_same_way_on_all_six_pairs_and_every_exception_is_listed_row_by_row(made):
