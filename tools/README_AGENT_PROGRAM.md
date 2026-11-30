@@ -36,7 +36,7 @@ Tokens are estimated at 4 characters a token.
 | 2. The experiment record | `tools/exp_dag.py` | `python3 -m tools.exp_dag log | leaves | fetch <id> | children <id> | lineage <id> | diff <a> <b> | push ... | set-status ... | rebuild` |
 | 3. The keep-if-better loop | `tools/ratchet/` | `python3 -m tools.ratchet.loop --program <program.md> --replay <commit> ... --scratch <dir>`; control files in `tools/ratchet/programs/`, the fields in `PROGRAM_TEMPLATE.md` |
 | 4a. The graph's layout and store | `tools/kgraph/schema.py`, `store.py`, `sources.py` | `python3 -m tools.kgraph check | counts | manifest` |
-| 4b. Filling it, no model | `ingest_agent_runs.py`, `ingest_det.py`, `ingest_paper.py`, `rule_versions.py` | `python3 -m tools.kgraph.ingest_det` (trade days, manifests, ROOT calc receipts, dipole events, peaks, renders) and the others the same way |
+| 4b. Filling it, no model | `ingest_agent_runs.py`, `ingest_det.py`, `ingest_platform.py`, `rule_versions.py` | `python3 -m tools.kgraph.ingest_det` (trade days, manifests, ROOT calc receipts, dipole events, peaks, renders) and the others the same way |
 | 4b. Reading documents into claims | `extract.py` | `plan`, `prompt --doc <repo>:<path>[#L<a>-L<b>] --out brief.txt`, `load --result returned.json --run run:00NN`, `coverage` |
 | 4b. Merging names | `resolve.py` | `rules`, `candidates --out brief.txt`, `apply --merges m.json --run run:00NN`, `undo --edge e:... --reason ... --run ...` |
 | 4c. The grounding check | `grounding.py` | `claim <id>`, `text "<sentence>"`, `node <id>`, `all [--record]` |
@@ -45,8 +45,8 @@ Tokens are estimated at 4 characters a token.
 | 5a. Session context | `context.py` | above |
 | 5b. Frankie's packet from the graph | `packet.py` | `python3 -m tools.kgraph.packet --event dipole:<id> --budget 4000 [--json]` |
 | 6. The swarm | `tools/swarm/` | `python3 -m tools.swarm.run plan ...` (no model call), `go ...` (needs his go) |
-| 7d. The paper record in the graph | `ingest_paper.py` | `python3 -m tools.kgraph.ingest_paper --platform <paper-trading-platform checkout>` |
-| 7f. Rule versions | `rule_versions.py` | `load` (each rule-file edit of the old runner, read from branch `origin/claude/tasty-runner`, and of the own platform's `paper_platform/rules`, is a trial; each own-platform graph rule version is tied to one or named in a Task), `check [--record]` |
+| 7d. The own platform's runs in the graph | `ingest_platform.py` | `python3 -m tools.kgraph.ingest_platform --run <run id> [--run <run id> ...] [--platform <paper-trading-platform checkout>]` (each run is a branch `paper-runs/<run id>` of markets-data) |
+| 7f. Rule versions | `rule_versions.py` | `load` (each edit of the own platform's `paper_platform/rules` is a trial; each own-platform graph rule version is tied to one or named in a Task), `check [--record]` |
 | 8. The token test | `tools/token_test/` | `python3 -m tools.token_test.replay plan ...` (no message sent), `go ...` (needs his go) |
 
 ## The rules the code holds itself to
