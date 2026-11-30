@@ -1,0 +1,233 @@
+"""Checks of tools/decider/research_sheet.py on the REAL stored rows of trade day 2023-10-02: the first 3,000 ticks the
+rows gate passes (no made-up data). The daily files are at /home/user/out/rows/20231002, the afterwards columns at
+/home/user/out/after/20231002; a check is skipped, with its reason, where they are not on the machine.
+"""
+import csv
+import gzip
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import pyarrow.parquet as pq
+import pytest
+
+from root import checks
+from tools.decider import research_read as rr
+from tools.decider import research_sheet as rs
+
+DAY = "20231002"
+ROWS = Path(os.environ.get("RESEARCH_ROWS", "/home/user/out/rows")) / DAY
+AFTER = Path(os.environ.get("RESEARCH_AFTER", "/home/user/out/after")) / DAY
+TICKS, DEPTH, SLIDES = 3000, 6, 4
+
+pytestmark = pytest.mark.skipif(not (ROWS.exists() and AFTER.exists()),
+                                reason="the stored daily files of %s are not on this machine" % DAY)
+
+
+def _listing(folder):
+    return sorted((str(p.relative_to(folder)), p.stat().st_size, p.stat().st_mtime_ns) for p in folder.rglob("*") if p.is_file())
+
+
+@pytest.fixture(scope="module")
+def made(tmp_path_factory):
+    before = _listing(ROWS)
+    out = tmp_path_factory.mktemp("sheet") / "out"
+    got = rs.run(DAY, ROWS, AFTER, out, depth=DEPTH, slides=SLIDES, first_ticks=TICKS)
+    got["out"], got["before"] = out, before
+    return got
+
+
+@pytest.fixture(scope="module")
+def reading(made):
+    return {c.name: c for c in made["res"]["columns"]}
+
+
+def _words(c):
+    return np.array(c.words, object)[c.codes.astype(np.int64)]
+
+
+def test_a_ticks_readings_are_the_same_when_the_rows_after_it_are_cut_off(made):
+    short = rs.read_columns(ROWS, DAY, first_ticks=2000)
+    full = {c.name: c for c in made["res"]["columns"]}
+    assert len(short["columns"]) == len(full)
+    for c in short["columns"]:
+        if c.codes is None:
+            assert full[c.name].codes is None
+            continue
+        assert _words(c).tolist() == _words(full[c.name])[:2000].tolist(), c.name
+
+
+def test_the_readings_are_those_of_research_read_on_the_same_ticks(made, reading):
+    gp = made["res"]["gp"]
+    for name, table in (("rows.what_happened", "rows"), ("rows.best_bid_size", "rows"), ("rows.best_bid", "rows")):
+        t = pq.read_table(ROWS / ("rows-%s-part000.parquet" % DAY), columns=["position_on_tape", name.split(".", 1)[1]])
+        pos = t.column(0).to_numpy()
+        keep = np.isin(pos, gp)
+        col = t.column(1).to_pylist()
+        values = [v for v, k in zip(col, keep) if k][:TICKS]
+        _as, want, why = rr.read_column(t.schema.field(1), values)
+        if want is None:
+            assert not reading[name].laid
+            continue
+        assert _words(reading[name]).tolist() == want, name
+
+
+def test_every_column_has_a_line_in_the_disposition_list_in_the_daily_files_order(made):
+    disp = made["disp"]
+    names = [d["column"] for d in disp]
+    assert len(names) == len(set(names))
+    daily = pq.ParquetFile(ROWS / ("rows-%s-part000.parquet" % DAY)).schema_arrow.names
+    assert names[:len(daily)] == ["rows." + n for n in daily]
+    assert all(d["disposition"] in ("laid", "not laid") and (d["disposition"] == "laid" or d["why"]) for d in disp)
+    assert "calc-research_columns" in made["res"]["tables"] and "calc-quote_runs" in made["res"]["tables"]
+    assert not any(d["column"].startswith("after.") for d in disp)
+
+
+def _plain_cell(direction, quote="best_bid"):
+    """The ticks of one run cell and the unit and result of each, counted from the stored files by a second route."""
+    q = "bid" if quote == "best_bid" else "ask"
+    gp = rs.read_columns(ROWS, DAY, first_ticks=TICKS)["gp"]
+    runs = pq.read_table(ROWS / ("calc-quote_runs-%s-part000.parquet" % DAY)).to_pandas().set_index("position_on_tape")
+    a = pq.read_table(AFTER / ("after-ticks-%s-part000.parquet" % DAY)).to_pandas().set_index("after.position_on_tape")
+    out = []
+    for i, p in enumerate(gp):
+        if runs.loc[p, "%s_run_direction" % q] != direction:
+            continue
+        line = a.loc[p, "after.move_in_progress_on_%s.next_line" % quote]
+        between = a.loc[p, "after.move_in_progress_on_%s.next_line_ticks_between" % quote]
+        out.append((int(p), line[0], (int(runs.loc[p, "%s_run_start_position" % q]), i + int(between[0]) + 1)))
+    return out
+
+
+def test_one_column_counts_equal_a_plain_second_count(made, reading):
+    rows = made["one"]
+    cell = "best_bid | the run in progress | up"
+    ticks = _plain_cell("up")
+    pos_index = {int(p): i for i, p in enumerate(made["res"]["gp"])}
+    for name in ("rows.what_happened", "change since the tick before: rows.best_bid_size",
+                 "which is larger: rows.best_bid_size against rows.best_ask_size"):
+        c = reading[name]
+        assert c.laid, name
+        w = _words(c)
+        want = {}
+        for p, line, unit in ticks:
+            d = want.setdefault(w[pos_index[p]], dict(t=[0, 0], u=[set(), set()], r=[set(), set()]))
+            side = 0 if line == "step" else 1
+            d["t"][side] += 1
+            d["u"][side].add(unit)
+            d["r"][side].add(unit[0])
+        got = {r[2]: [int(x) for x in r[5:]] for r in rows if r[0] == cell and r[1] == name}
+        assert set(got) == set(want), name
+        for word, d in want.items():
+            assert got[word] == [d["t"][0], d["t"][1], len(d["u"][0]), len(d["u"][1]), len(d["r"][0]), len(d["r"][1])], (name, word)
+        assert sum(g[0] + g[1] for g in got.values()) == len(ticks)
+
+
+def test_slide_0_is_the_real_results_and_each_slide_has_its_own_line(made):
+    cells = [c for f in made["families"] for c in f["cells"]]
+    assert cells
+    lines = [r for r in made["rows"] if r["line_kind"] == "slide"]
+    for cell in cells:
+        assert np.array_equal(rs.slid_results(cell, 0), cell["res"])
+        mine = [r for r in lines if r["cell"] == cell["name"]]
+        assert [r["slide"] for r in mine] == list(range(SLIDES + 1))
+        for s in range(1, SLIDES + 1):                      # whole units move: a unit's ticks still share one result
+            slid = rs.slid_results(cell, mine[s]["shift_in_units"])
+            for u in range(cell["U"]):
+                assert len(set(slid[cell["unit"] == u].tolist())) == 1
+        cands, _n, _c = rs.candidates(made["res"], cell)
+        t = rs.take(cell, cands, cell["res"], DEPTH)
+        s0 = mine[0]
+        assert [s0["depth%d_column" % (d + 1)] for d in range(len(t["taken"]))] == [cands[j][0].name for j in t["taken"]]
+        assert [s0["depth%d_ticks_on_the_smaller_side" % (d + 1)] for d in range(len(t["taken"]))] == t["wrongs"]
+        assert s0["shift_in_units"] == 0 and "bound" in s0 and str(DEPTH) in s0["bound"]
+
+
+def test_the_groups_count_every_tick_of_the_cell_at_each_depth(made):
+    groups = [r for r in made["rows"] if r["line_kind"] == "group"]
+    for f in made["families"]:
+        for cell in f["cells"]:
+            for d in {r["depth"] for r in groups if r["cell"] == cell["name"]}:
+                mine = [r for r in groups if r["cell"] == cell["name"] and r["depth"] == d]
+                assert sum(r["ticks_a"] + r["ticks_b"] for r in mine) == len(cell["members"])
+
+
+def test_the_groups_laid_on_their_own_trade_day_give_back_their_own_counts(made, tmp_path):
+    p = made["out"] / ("research-daily-together-%s.csv.gz" % DAY)
+    got = rs.run(DAY, ROWS, AFTER, tmp_path / "again", depth=DEPTH, slides=SLIDES, first_ticks=TICKS, lay=p)["laid"]
+    assert got
+    for r in got:
+        assert r["note"] == ""
+        for k in ("ticks_a", "ticks_b", "units_a", "units_b", "runs_a", "runs_b"):
+            assert str(r["this_" + k]) == str(r["first_" + k]), (r["cell"], r["joint_reading"], k)
+
+
+def test_the_added_columns_are_lined_up_by_position_and_begin_after_research(made):
+    out = made["out"]
+    files = sorted(out.glob("after-ticks-research-%s-part*.parquet" % DAY))
+    assert [f.name for f in files] == ["after-ticks-research-%s-part000.parquet" % DAY]
+    t = pq.read_table(files[0])
+    assert t.num_rows == TICKS
+    assert t.schema.names[0] == "after.position_on_tape"
+    assert all(n.startswith("after.research.") for n in t.schema.names[1:])
+    assert t.column(0).to_numpy().tolist() == made["res"]["gp"].tolist()
+    for q in rs.QUOTES:
+        assert "after.research.%s.run_depth%d" % (q, DEPTH) in t.schema.names
+        assert "after.research.%s.whole_result" % q in t.schema.names
+    receipt = json.loads((out / ("research-daily-RECEIPT-%s.json" % DAY)).read_text())
+    byname = {f["path"]: f for f in receipt["files"]}
+    assert files[0].name in byname and byname[files[0].name]["rows"] == TICKS and byname[files[0].name]["bytes"] == files[0].stat().st_size
+    assert all(set(f) >= {"path", "rows", "bytes", "sha256", "source"} for f in receipt["files"])
+    assert receipt["depth_bound"] == DEPTH and receipt["tables_lined_up"][0] == "rows"
+
+
+def test_nothing_is_written_under_the_rows_folder_and_an_out_inside_it_is_refused(made, tmp_path):
+    assert _listing(ROWS) == made["before"]
+    for bad in (ROWS / "inside", AFTER / "inside"):
+        with pytest.raises(checks.CheckFailed):
+            rs.run(DAY, ROWS, AFTER, bad, first_ticks=50)
+        assert not bad.exists()
+    assert _listing(ROWS) == made["before"]
+
+
+def test_the_guard_breaks_when_the_slides_are_counted_against_the_real_results(made):
+    """A slide line is made from the slid results: its tick counts are those of the slid results, which are the real units'
+    results moved along (a permutation of them) and are not the real ones. Counting the real results in a slide leaves
+    every slide line equal to slide 0's, which this check refuses."""
+    lines = [r for r in made["rows"] if r["line_kind"] == "slide"]
+    differs = 0
+    for f in made["families"]:
+        for cell in f["cells"]:
+            mine = [r for r in lines if r["cell"] == cell["name"]]
+            real = (mine[0]["ticks_a"], mine[0]["ticks_b"])
+            assert real == (int((cell["res"] == 0).sum()), int((cell["res"] == 1).sum()))
+            for r in mine[1:]:
+                slid = rs.slid_results(cell, r["shift_in_units"])
+                assert sorted(cell["unit_res"].tolist()) == sorted(
+                    slid[np.unique(cell["unit"], return_index=True)[1]].tolist())          # a permutation of the real units' results
+                assert (r["ticks_a"], r["ticks_b"]) == (int((slid == 0).sum()), int((slid == 1).sum()))
+                if not np.array_equal(slid, cell["res"]):
+                    assert not r["equal_to_the_real_results"]
+                    differs += (r["ticks_a"], r["ticks_b"]) != real
+                else:
+                    assert r["equal_to_the_real_results"].startswith("yes")
+    assert differs > 0, "every slide counts the same ticks as slide 0: the slides are the real results"
+    assert all(r["what_the_slide_cannot_show"].startswith("what a slide cannot show") for r in lines)
+
+
+def test_each_turn_names_the_column_taken_and_the_next_four_and_every_column_left_out_of_a_cell_is_named(made):
+    turns = [r for r in made["rows"] if r["line_kind"] == "turn" and r["slide"] == 0]
+    assert turns
+    for cell in {r["cell"] for r in turns}:
+        for d in {r["depth"] for r in turns if r["cell"] == cell}:
+            mine = [r for r in turns if r["cell"] == cell and r["depth"] == d]
+            assert [r["rank"] for r in mine] == list(range(1, len(mine) + 1)) and len(mine) <= 5
+            assert [r["ticks_on_the_smaller_side"] for r in mine] == sorted(r["ticks_on_the_smaller_side"] for r in mine)
+    names = {c.name for c in made["res"]["columns"]}
+    for f in made["families"]:
+        for cell in f["cells"]:
+            cands, _n, _c = rs.candidates(made["res"], cell)
+            left = {r["column"] for r in made["cell_disp"] if r["cell"] == cell["name"]}
+            assert left | {c.name for c, _r, _k in cands} == names and not left & {c.name for c, _r, _k in cands}
+    assert all(r["not_taken_because"] for r in made["cell_disp"])
