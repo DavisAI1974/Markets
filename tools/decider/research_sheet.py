@@ -180,7 +180,7 @@ def _word_codes(col: Column, arr):
     return glob[idx]
 
 
-def read_columns(rows_folder, day, first_ticks=None):
+def read_columns(rows_folder, day, first_ticks=None, positions=None):
     """P1: every column of the daily files and of every lined-up table read at every tick of the rows gate. Returns a dict
     with the ticks' positions, the readings in the daily files' column order, the raw run columns and the receipt parts."""
     trade_day = parse_trade_day(day)
@@ -188,6 +188,12 @@ def read_columns(rows_folder, day, first_ticks=None):
     gate = (p for p, _v in tape.rows_for_calculations(rows_folder, trade_day, []))
     gp = np.fromiter(gate if first_ticks is None else itertools.islice(gate, first_ticks), np.int64)
     checks.need(len(gp) > 0, "the rows gate passes no tick")
+    if positions is not None:                           # only the ticks asked for, each with the tick before it (for its change)
+        pos = np.unique(np.asarray(positions, np.int64))
+        j = np.searchsorted(gp, pos)
+        checks.need(bool(np.all(j < len(gp))) and np.array_equal(gp[np.minimum(j, len(gp) - 1)], pos),
+                    "a position asked for is not a tick of the rows gate")
+        gp = np.unique(np.concatenate([pos, gp[np.maximum(j - 1, 0)]]))
     N = len(gp)
     order = [DAILY] + list(tables)
     files = {DAILY: daily, **tables}
