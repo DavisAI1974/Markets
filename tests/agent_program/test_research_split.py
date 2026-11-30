@@ -84,4 +84,24 @@ def test_each_slide_of_the_outcomes_along_time_has_its_own_count(split):
     for g in split["groups"]:
         n = len(g["went_on"]) + len(g["ended"])
         assert len(g["slides"]) == n - 1
-        assert all(set(s) == {"slide", "same_as_the_real_outcomes", "readings_that_part", "amounts_that_part"} for s in g["slides"])
+        assert all({"slide", "same_as_the_real_outcomes", "readings_that_part", "amounts_that_part"} <= set(s) for s in g["slides"])
+
+
+def test_two_columns_said_to_part_the_two_results_together_do_part_them(split):
+    """Where no one column parts a group, two readings taken together are laid the same way (groups of ten lines or more)."""
+    by = {(r["group"], r["laid_column"]): r for r in split["rows"] if r["how"] == "a reading"}
+    asked = [g for g in split["groups"] if "pairs_that_part" in g]
+    assert asked and all(len(g["went_on"]) + len(g["ended"]) >= 10 for g in asked)
+    assert all("pairs_that_part" in s for g in asked for s in g["slides"])
+    for g in asked:
+        on, ended = set(g["went_on"]), set(g["ended"])
+        for a, b in g["pairs_that_part"]:
+            where = {}
+            for name, slot in ((a, 0), (b, 1)):
+                for one in by[(g["group"], name)]["readings"]:
+                    for line in one["went_on"] + one["ended"]:
+                        where.setdefault(line, [None, None])[slot] = one["reading"]
+            together = {}
+            for line, pair in where.items():
+                together.setdefault(tuple(pair), set()).add(line)
+            assert all(not (lines & on and lines & ended) for lines in together.values())

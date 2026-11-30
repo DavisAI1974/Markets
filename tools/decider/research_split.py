@@ -40,6 +40,9 @@ import pyarrow.parquet as pq
 from tools.decider import research_read as rr
 
 
+PAIRS_FROM_LINES = 10
+
+
 def _is_one_number(t):
     return pa.types.is_integer(t) or pa.types.is_floating(t)
 
@@ -137,6 +140,21 @@ def split(table_path, from_ns, to_ns, base_columns):
                                readings_that_part=int(_parts_by_reading(codes, distinct, slid).sum()),
                                amounts_that_part=int(_parts_by_amount(values, usable, slid).sum())))
         g["slides"] = slides
+        if len(m) >= PAIRS_FROM_LINES:
+            # two readings taken together, for the columns that say something in this group and are not a name of
+            # the line itself (two readings or more, and no more readings than half the group's lines)
+            keep = [j for j in range(len(reading_names)) if 2 <= distinct[j] <= len(m) // 2]
+            ia, ib = np.triu_indices(len(keep), k=1)
+            ka, kb = np.array(keep)[ia], np.array(keep)[ib]
+            joint = codes[ka] * (int(distinct.max()) + 1) + codes[kb]
+            joint_sorted = np.sort(joint, axis=1)
+            joint_distinct = 1 + (np.diff(joint_sorted, axis=1) != 0).sum(axis=1)
+            real_p = _parts_by_reading(joint, joint_distinct, labels)
+            g["columns_paired"] = len(keep)
+            g["pairs_laid"] = int(len(ka))
+            g["pairs_that_part"] = [(reading_names[x], reading_names[y]) for x, y, yes in zip(ka, kb, real_p) if yes]
+            for one in slides:
+                one["pairs_that_part"] = int(_parts_by_reading(joint, joint_distinct, np.roll(labels, one["slide"])).sum())
         g["readings_that_part"] = [name for name, yes in zip(reading_names, real_r) if yes]
         g["amounts_that_part"] = [name for name, yes in zip(amount_names, real_a) if yes]
         part_r = dict(zip(reading_names, real_r))
@@ -235,6 +253,10 @@ def main(argv=None):
             g["group"][:95], len(g["went_on"]), len(g["ended"]), len(g["readings_that_part"]), len(g["amounts_that_part"]),
             min(x["readings_that_part"] for x in s), max(x["readings_that_part"] for x in s),
             min(x["amounts_that_part"] for x in s), max(x["amounts_that_part"] for x in s)))
+        if "pairs_that_part" in g:
+            print("      two readings together: %d columns, %d pairs laid, %d part | slides: %d..%d" % (
+                g["columns_paired"], g["pairs_laid"], len(g["pairs_that_part"]),
+                min(x["pairs_that_part"] for x in s), max(x["pairs_that_part"] for x in s)))
 
 
 if __name__ == "__main__":
