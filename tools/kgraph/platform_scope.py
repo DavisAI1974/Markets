@@ -11,20 +11,16 @@ called: nothing new may rest on it, the grounding check does not take it as evid
 context calls it last.
 
 Who marks (each link says which):
-  "the running list"            a claim read from a line of the paper runner's list of gaps and misses
-                                that the list itself parks: the lines its entry "SANDBOX-ONLY ISSUES
-                                ARE PARKED" names, its section on the feed, and its entry "RICHER DATA
-                                IS COMING". Read from the list as it stood when the claim was read.
-  "a record of a sandbox run"   every Order and Fill of a paper run, and the run folders' own files:
-                                they were made on the sandbox and its feed, and nothing of them is scored.
   "the evaluator"               a model that read the claim against the rubric in EVALUATOR_BRIEF and
                                 said it is about the platform's behaviour or exists only because of it.
   "its own words"               PROVISIONAL: the claim's words name the sandbox, tastytrade, the thin
-                                feed, a stand-in, a print with no side, a refusal or a server error.
+                                feed or a stand-in.
                                 It is the cheap signal that holds until an evaluator has read the
                                 claim; the evaluator can confirm it or lift it, with its reason.
+  "the running list"            kept on the links already made (a claim read from a line of the old runner's list of
+                                gaps and misses that the list itself parked); no new link is made by it.
 Never marked: anything Greg said (his decisions about the platform are not platform issues). A standing
-rule is not marked by its words or by an evaluator; only a line the running list itself parks is.
+rule is not marked by its words or by an evaluator.
 
 Lifting a mark: a provisional one is lifted by an evaluator's answer (`apply`). Any other is lifted
 only with Greg's own words (`untie --greg "<his words>"`), which are kept on the line. A mark that was
@@ -52,15 +48,10 @@ from .store import GraphStore, edge_id
 _ws = re.compile(r"\s+")
 SCOPE_ID = "scope:tastytrade-platform-issue"
 SCOPE_NAME = "the tastytrade platform (an issue of its sandbox or its thin feed, or a record made on them)"
-LIST_REPO, LIST_PATH = "paper-trading-platform", "tasty/RUNNING_LIST.md"
-LIST_SOURCE = f"src:{LIST_REPO}:{LIST_PATH}"
-RULE_LIST, RULE_RECORD, RULE_EVAL, RULE_WORDS = ("the running list", "a record of a sandbox run",
-                                                 "the evaluator", "its own words")
+RULE_EVAL, RULE_WORDS = ("the evaluator", "its own words")
 PROVISIONAL = (RULE_WORDS,)
-RUN_RECORDS = ("/paper-trading-20261123/live-runs/", "/paper-trading-20261123/7e/")
 WORDS = re.compile(r"(?i)(?<![\w/])(sandbox(?:'s|-only)?|tastytrade(?:'s)?|thin feed|thin data|thinness|stand-ins?|"
-                   r"no[- ]side|900[- ]seconds?|15-minute-old|this feed|feed-only|refused|server errors?|"
-                   r"dry[- ]runs?|cancel requested|5WY79188|/NGF7|/NGF27)(?![\w/])")
+                   r"this feed)(?![\w/])")
 
 
 def scope_node() -> dict:
@@ -72,46 +63,6 @@ def scope_node() -> dict:
               "\"The sandbox specific issues won't be a problem soon so don't spend time on them\"; "
               "\"we don't need to make system around thin data\"; \"nothing gets replaced ... stuff that doesn't "
               "work just gets scored so it doesn't get called\""}}
-
-
-def parked_items(list_text: str) -> set[str]:
-    """The lines the list's own entry parks: the item names between "dropped when the sandbox is left
-    behind:" and "STILL OURS" (read from the list, so the list stays the one place they are named)."""
-    m = re.search(r"dropped when the sandbox\s+is left behind:(.*?)STILL OURS", list_text, re.S)
-    return set(re.findall(r"\b([A-D]\d+)\b", m.group(1))) if m else set()
-
-
-def parked_lines(list_text: str) -> dict[int, str]:
-    """line number -> why, for every line of the list that is parked."""
-    lines = list_text.splitlines()
-    items, section, cur = {}, None, None       # "C14" -> [first line, last line]
-    section_span = {}
-    for n, l in enumerate(lines, 1):
-        s = re.match(r"## ([A-D])\. ", l)
-        if s:
-            section, cur = s.group(1), None
-            section_span[section] = [n, n]
-        elif section:
-            section_span[section][1] = n
-            m = re.match(r"(\d+)\. ", l)
-            if m:
-                cur = f"{section}{m.group(1)}"
-                items[cur] = [n, n]
-            elif cur and not l.startswith("("):
-                items[cur][1] = n
-    out: dict[int, str] = {}
-    for name in sorted(parked_items(list_text)):
-        if name in items:
-            for n in range(items[name][0], items[name][1] + 1):
-                out[n] = f"the running list parks its line {name} (its entry SANDBOX-ONLY ISSUES ARE PARKED)"
-    if "B" in section_span:
-        for n in range(section_span["B"][0], section_span["B"][1] + 1):
-            out.setdefault(n, "the running list's section B: the tastytrade feed")
-    for name, (a, b) in items.items():
-        if "RICHER DATA IS COMING" in lines[a - 1]:
-            for n in range(a, b + 1):
-                out.setdefault(n, f"the running list's line {name}: what exists only because the feed is thin")
-    return out
 
 
 def ties(store: GraphStore) -> dict[str, dict]:
@@ -131,46 +82,15 @@ def exempt(claim: dict) -> bool:
 
 def _due(store: GraphStore, dirs: dict | None) -> list[tuple[dict, str, str]]:
     """(node, rule, why) for everything the rules mark that is not marked and was never lifted."""
-    repo_dir = Path(dirs[LIST_REPO]) if dirs and LIST_REPO in dirs else None
-    at_commit: dict[str, dict[int, str]] = {}
-
-    def by_line_at(commit: str | None) -> dict[int, str]:
-        # the list AS IT STOOD at the commit the claim was read from: a claim's line numbers are that wording's
-        if repo_dir is None or not commit:
-            return {}
-        if commit not in at_commit:
-            try:
-                from .extract import git_text
-                at_commit[commit] = parked_lines(git_text(repo_dir, commit, LIST_PATH))
-            except RuntimeError:
-                at_commit[commit] = {}
-        return at_commit[commit]
-
     out = []
-    for n in store.nodes():
-        if n["type"] not in ("Claim", "Order", "Fill", "Source"):
-            continue
+    for n in store.nodes("Claim"):
         if store.history(edge_id("MEMBER_OF", n["id"], SCOPE_ID, "")):     # marked already, or marked and lifted
             continue
         a = n["attrs"]
-        if n["type"] in ("Order", "Fill") and a.get("platform") == "own paper platform":
-            continue        # a record of Greg's own paper platform (tools.kgraph.ingest_platform), not the tastytrade sandbox
-        if n["type"] in ("Order", "Fill"):
-            out.append((n, RULE_RECORD, f"an {n['type'].lower()} of the paper run {a.get('run')} on the tastytrade "
-                                         "sandbox; nothing of it is scored"))
-        elif n["type"] == "Source":
-            if any(part in "/" + a.get("path", "") for part in RUN_RECORDS):
-                out.append((n, RULE_RECORD, "a file of a run on the tastytrade sandbox"))
-        elif a.get("said_by") != "Greg":
-            # A line the running list itself parks is marked whatever kind of sentence the reader called it
-            # (the list is Greg's own parking of it). Beyond the list, a standing rule is never marked.
-            by_line = by_line_at(a.get("source_commit")) if a.get("source") == LIST_SOURCE else {}
-            if a.get("line_start") in by_line:
-                out.append((n, RULE_LIST, by_line[a["line_start"]]))
-            elif not exempt(n):
-                found = sorted({m.group(1).lower() for m in WORDS.finditer(a["text"] + " " + (a.get("quote") or ""))})
-                if found:
-                    out.append((n, RULE_WORDS, "it names: " + ", ".join(found) + " (provisional, until an evaluator has read it)"))
+        if not exempt(n):
+            found = sorted({m.group(1).lower() for m in WORDS.finditer(a["text"] + " " + (a.get("quote") or ""))})
+            if found:
+                out.append((n, RULE_WORDS, "it names: " + ", ".join(found) + " (provisional, until an evaluator has read it)"))
     return out
 
 
@@ -214,17 +134,13 @@ built on them. Your job is to say which claims BELONG TO THAT, so that nothing n
 removed: a claim you mark stays in the graph.
 
 MARK a claim (put it under "tied") when it is about:
- (a) how the tastytrade sandbox or its API behaved: an order refused, a fill and the price it filled at, a server
-     error, a status that stayed Live, a cancel, a dry run, the account left short, what the sandbox lists or accepts;
- (b) what its feed carries or lacks: 900 seconds behind, prints with no side, no single orders, a quote seen only
-     at a print, day volume ahead of the prints, the feed's timestamps;
- (c) something that exists ONLY because of (a) or (b): a stand-in, a late close, a strategy or a reading made for
-     the print with no side, a rule that cannot run on this feed, how a rule reads this feed;
- (d) a count or a figure measured on a sandbox run or a sandbox recording: how many prints, trades, orders, fills,
-     opens, closes, seconds of delay.
+ (a) how the tastytrade sandbox or its API behaved;
+ (b) what its feed carries or lacks;
+ (c) something that exists ONLY because of (a) or (b): a stand-in, or a rule that cannot run on this feed, or how a
+     rule reads this feed;
+ (d) a count or a figure measured on the sandbox or its feed.
 Do NOT mark (put a provisionally marked one under "not_tied", and say nothing about the others):
- - a decision or a standing rule, whoever said it, even when it is about the platform ("no order goes to the
-   sandbox", "nothing from the sandbox feed is scored", "runs are ledger-only");
+ - a decision or a standing rule, whoever said it, even when it is about the platform;
  - where code, keys, files, branches or records are, or what was built, pushed, committed or tested;
  - the agent program, the graph, the plan and its stages, budgets, agent runs, HOLD, Greg's go;
  - anything about the 2023 tape, ROOT, Frankie, Native, Granite, the dipole and the exhaustion as formulas;

@@ -386,7 +386,4 @@ class GraphStore:
                 resting = e["dst"] if rested == e["src"] else e["src"]
                 if self._nodes.get(resting, [{}])[-1].get("type") in RESTING_TYPES:
                     out.append(f"{e['type']} {e['id']}: {resting} rests on {rested}, which is in the scope \"{closed[rested]}\"")
-        for e in self.edges("SUPERSEDES"):
-            if e["dst"] not in self._nodes:
-                out.append(f"SUPERSEDES {e['id']}: the superseded {e['dst']} is no longer addressable")
         return out

@@ -168,17 +168,37 @@ def moves_word(mf, mh):
     return SAME if mf == mh else OTHER
 
 
+def base_alone(p, parts, measure, direction, base_value, reading):
+    """The counts by third the base alone gives for the SAME trades a cell is laid on: the trades of the direction with the base value, leaving out the trades the reading cannot be laid on
+    (the base's own fact again, or a stretch of a trade with no gap)."""
+    key = dict(rc.MEASURES)[measure]
+    c = [0, 0, 0]
+    for t in range(len(p["trade"])):
+        if p["direction"][t] == direction and " & ".join(p[x][t] for x in parts) == base_value and p[reading][t] not in (CANNOT, NOT_LAID):
+            c[rc.THIRDS.index(p[key][t])] += 1
+    return c
+
+
 def lay(pieces_by_day, analyses, folders, parts, tag):
     """The order found on each day counted on each other day: research_combine.lay_order, one line per cell, with the day laid on, the counts the base alone gives for the same trades on
     each day, and whether the piece MOVES the base's split the same way on both days (the old lean word is kept as `lean_word`)."""
-    rows = []
+    rows, cache = [], {}
     for found, here in PAIRS:
         p = pieces_by_day[here]
         value = [" & ".join(p[x][t] for x in parts) for t in range(len(p["trade"]))]
         for r in rc.lay_order(p, parts, value, None, folders[found], tag):
             m, d, b = r["length_measure"], r["direction"], r["base_value"]
-            bf = list(analyses[found]["counts"][m][d].get(b, (0, 0, 0)))
-            bh = list(analyses[here]["counts"][m][d].get(b, (0, 0, 0)))
+            if r["reading_value"] in (CANNOT, NOT_LAID):
+                continue                                    # not a cell of the reading: those trades are the base's own fact or have no stretch to lay
+            counts2 = []
+            for day in (found, here):
+                key = (day, r["reading"], m, d, b)
+                if r["reading"] not in pieces_by_day[day]:
+                    cache[key] = [0, 0, 0]
+                elif key not in cache:
+                    cache[key] = base_alone(pieces_by_day[day], parts, m, d, b, r["reading"])
+                counts2.append(cache[key])
+            bf, bh = counts2
             mf, mh = movement(r["found_counts"], bf), movement(r["here_counts"], bh)
             rows.append(dict(r, laid_on=here, lean_word=r["word"], base_found_counts=bf, base_here_counts=bh, moves_found=mf, moves_here=mh, word=moves_word(mf, mh)))
     return rows

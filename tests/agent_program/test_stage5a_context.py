@@ -96,9 +96,9 @@ def test_a_task_brings_the_claims_about_the_things_it_names(graph):
     assert "entity:stage-5a" in out["entities"]
     text = out["text"]
     assert "convert the handoffs into graphs" in text or "converted into graphs" in text     # what Greg asked for
-    # a claim about the sandbox account names none of the task's things: it is not reached at one hop
-    sandbox = next(c["id"] for c in store.nodes("Claim") if "5WY79188 is short 13 lots" in c["attrs"]["quote"])
-    assert sandbox in out["not_reached"] and sandbox not in out["included"]
+    # a claim about Native's record names none of the task's things: it is not reached at one hop
+    native = next(c["id"] for c in store.nodes("Claim") if "Native's record is built on predetermined windows" in c["attrs"]["quote"])
+    assert native in out["not_reached"] and native not in out["included"]
     _accounted(store, out)
     # every claim reached is in the text, by the hops and by nothing else: no fill by words
     assert out["by_words"] == [] and set(out["included"]) == set(out["reached"])

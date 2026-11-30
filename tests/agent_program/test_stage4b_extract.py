@@ -140,34 +140,6 @@ def test_a_read_of_a_file_that_has_since_grown_is_checked_against_the_file_as_it
     assert store.node(claims[0]["attrs"]["source"])["attrs"]["commit"] == now          # the file's own line says where it stands now
 
 
-def test_a_reads_source_is_the_file_at_the_commit_its_piece_names(tmp_path, md):
-    """The real read of RUNNING_LIST.md names the commit it was read at; the platform checkout's head sits
-    elsewhere and the file is not in its working copy. The Source is the file at the named commit."""
-    root = md
-    rel = "graph/reads/run-0023-RUNNING_LIST.json"
-    if not (root / rel).exists():
-        pytest.skip(f"{rel} is not in this markets-data checkout")
-    store = GraphStore(root, graph_dir=tmp_path / "graph")
-    ingest_agent_runs.agent_runs(store)
-    dirs = extract.repo_dirs(root, None, None)
-    result = json.loads((root / rel).read_text(encoding="utf-8"))
-    m = re.fullmatch(r"(src:paper-trading-platform:(.+))@([0-9a-f]{10})#L\d+-L\d+", result["pieces"][0]["piece"])
-    sid, path, cut = m.group(1), m.group(2), m.group(3)
-    raw = subprocess.run(["git", "-C", str(dirs["paper-trading-platform"]), "show", f"{cut}:{path}"],
-                         capture_output=True, check=True).stdout
-    extract.load_result(store, dirs, result, "run:0023")
-    at = store.node(sid)["attrs"]
-    assert at["commit"].startswith(cut)
-    assert at["bytes"] == len(raw) and at["lines"] == raw.count(b"\n")
-    import hashlib
-    assert at["sha256"] == hashlib.sha256(raw).hexdigest()
-    # a piece whose commit is not in the clone is refused with the repository, the path and the commit
-    bad = json.loads(json.dumps(result))
-    bad["pieces"][0]["piece"] = re.sub(r"@[0-9a-f]{10}#", "@0000000000#", bad["pieces"][0]["piece"])
-    with pytest.raises(schema.Refused, match=r"paper-trading-platform.*RUNNING_LIST\.md.*0000000000|RUNNING_LIST\.md.*0000000000.*paper-trading-platform"):
-        extract.load_result(store, dirs, bad, "run:0023")
-
-
 def test_coverage_says_which_documents_are_read_and_which_are_not(loaded):
     store, dirs, result = loaded
     extract.load_result(store, dirs, result, RUN)

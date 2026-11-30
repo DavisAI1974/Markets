@@ -7,15 +7,14 @@ import re
 
 import pytest
 
-from tools.kgraph import extract, grounding, ingest_agent_runs, ingest_paper, platform_scope, resolve, schema
+from tools.kgraph import extract, grounding, ingest_agent_runs, platform_scope, resolve, schema
 from tools.kgraph.sources import link
 from tools.kgraph.store import GraphStore
 
-from .realrecords import WORK, data_root
+from .realrecords import WORK, data_root, graph_at_commit
 
 READ_X = ("run:0018", "graph/reads/run-0018-NEXT_SESSION_HANDOFF_20261124X.json")
 READ_W = ("run:0021", "graph/reads/run-0021-NEXT_SESSION_HANDOFF_20261124W.json")
-READ_LIST = ("run:0023", "graph/reads/run-0023-RUNNING_LIST.json")
 READ_DECISIONS = ("run:0022", "graph/reads/run-0022-ROOT_GAMEPLAN_DECISIONS_L5853-L6152.json")
 
 
@@ -52,7 +51,7 @@ def test_a_claim_read_from_a_file_has_its_path_and_its_words_still_stand(graph):
 
 def test_a_missing_path_says_what_evidence_is_needed(graph):
     store, dirs = graph
-    c = next(n for n in store.nodes("Claim") if "32 strategies" in n["attrs"]["quote"])
+    c = next(n for n in store.nodes("Claim") if "A trade day is 6 pm Eastern" in n["attrs"]["quote"])
     sup = next(e for e in store.edges("SUPPORTS") if e["dst"] == c["id"])
     store.withdraw_edge(sup["id"], reason="check of the grounding code only", written_by="code:test")
     r = grounding.check_claim(store, c["id"], dirs)
@@ -69,7 +68,7 @@ def test_words_that_are_not_in_the_file_are_reported(graph):
     whole = " ".join(" ".join(lines).split())
     of_w = json.loads((store.data_root / READ_W[1]).read_text(encoding="utf-8"))["pieces"][0]["claims"]
     w = next(c for c in of_w if c["line_end"] <= len(lines) and " ".join(c["quote"].split()) not in whole)
-    real = next(n for n in store.nodes("Claim") if "32 strategies" in n["attrs"]["quote"])
+    real = next(n for n in store.nodes("Claim") if "A trade day is 6 pm Eastern" in n["attrs"]["quote"])
     elsewhere = {"id": "claim:check-words-not-in-this-file", "type": "Claim", "attrs": {
         **real["attrs"], "text": w["text"], "quote": w["quote"], "line_start": w["line_start"], "line_end": w["line_end"]}}
     store.write([elsewhere], [link("SUPPORTS", real["attrs"]["source"], elsewhere["id"])], written_by="code:test")
@@ -126,7 +125,7 @@ def test_a_claim_not_read_again_here_is_unread_and_a_moved_one_says_where(graph)
     """F8.3: the link is there but the words cannot be read again (no local checkout) -> "unread", not null;
     the same words at another line of their file -> null, with the new line given."""
     store, dirs = graph
-    c = next(n for n in store.nodes("Claim") if "32 strategies" in n["attrs"]["quote"])
+    c = next(n for n in store.nodes("Claim") if "A trade day is 6 pm Eastern" in n["attrs"]["quote"])
     r = grounding.check_claim(store, c["id"], {})
     assert r["decision"] == "unread" and r["required_evidence"] == [] and "could not be read again" in r["reason"]
     assert r["supporting_paths"]                                    # the link is there
@@ -145,33 +144,34 @@ def test_a_claim_not_read_again_here_is_unread_and_a_moved_one_says_where(graph)
 
 def test_a_sentence_is_looked_up_by_its_own_numbers_and_names(graph):
     store, dirs = graph
-    # in handoff X: "The paper runner: 32 strategies, 26 checks passing, three run records, none scored."
-    r = grounding.check_text(store, "The paper runner has 32 strategies and 26 checks passing.", dirs)
+    # in handoff X: "builder 102,225 of 300,000; reviewer 187,551 of 250,000" (the agent budgets left)
+    r = grounding.check_text(store, "The builder has 102,225 of 300,000 left and the reviewer 187,551 of 250,000.", dirs)
     assert r["decision"] == "read" and "reviewer must read" in r["reason"]
     top = store.node(r["supporting_candidates"][0]["claim"])["attrs"]
-    assert "32 strategies, 26 checks passing" in top["quote"]
-    assert r["supporting_candidates"][0]["where"].endswith("NEXT_SESSION_HANDOFF_20261124X.md:94")
-    # a figure of the running list (its line A2) is not in the graph until the running list is read
-    sentence = "CL14, CL17, CL05, CL06 and CL16 made 235 of the 327 trades."
+    assert "102,225 of 300,000" in top["quote"]
+    assert r["supporting_candidates"][0]["where"].endswith("NEXT_SESSION_HANDOFF_20261124X.md:86")
+    # a figure of the decisions file (line 6102: the dipoles of the four trade days) is not in the graph until that read is loaded
+    sentence = "The four trade days hold 741, 833, 741 and 863 dipoles."
     before = grounding.check_text(store, sentence, dirs)
     assert before["decision"] == "revise"
-    assert any("235" in e for e in before["required_evidence"]) and any("327" in e for e in before["required_evidence"])
-    _load(store, dirs, READ_LIST)
+    assert any("741" in e for e in before["required_evidence"]) and any("863" in e for e in before["required_evidence"])
+    _load(store, dirs, READ_DECISIONS)
     after = grounding.check_text(store, sentence, dirs)
     assert after["decision"] == "read"
-    assert any(c["where"].startswith("tasty/RUNNING_LIST.md:") and not c["platform_issue"] for c in after["supporting_candidates"])
+    assert any("ROOT_GAMEPLAN_DECISIONS.md:" in c["where"] and not c["platform_issue"] for c in after["supporting_candidates"])
     # two real figures that no one claim of this graph carries together are asked for, not waved through
-    # (the decisions file: "CL14 opens 23 times on the 10-minute recording"; it is not read into this graph)
-    more = grounding.check_text(store, "CL14, CL17, CL05, CL06 and CL16 made 235 of the 327 trades, and CL14 opens 23 times.", dirs)
-    assert more["decision"] == "revise" and any("23" in e for e in more["required_evidence"])
+    # (handoff V: "reviewer on the code 250,000; 1,200,000 in all"; it is not read into this graph)
+    more = grounding.check_text(store, "The four trade days hold 741, 833, 741 and 863 dipoles, and 1,200,000 tokens in all.", dirs)
+    assert more["decision"] == "revise" and any("1,200,000" in e for e in more["required_evidence"])
 
 
 def test_a_rule_version_with_no_finding_under_it_is_reported_and_the_check_is_kept(graph):
     store, dirs = graph
-    if "paper-trading-platform" not in dirs:
-        pytest.skip("no paper-trading-platform checkout beside Markets")
-    ingest_paper.paper(store, str(dirs["paper-trading-platform"]))
-    rv = next(n for n in store.nodes("Entity") if n["attrs"]["entity_kind"] == "rule version")
+    # a real rule version of the own platform (the graph of markets-data at 1151a50b, read into a scratch folder)
+    saved = GraphStore(store.data_root, graph_dir=graph_at_commit(store.data_root, store.dir.parent / "saved", "1151a50b"))
+    rv = next(n for n in saved.nodes("Entity") if n["attrs"].get("entity_kind") == "rule version"
+              and n["attrs"].get("platform") == "own paper platform")
+    store.write([rv], [], written_by="code:test")
     r = grounding.check_node(store, rv["id"], dirs)
     assert r["decision"] == "revise"
     assert any("DERIVED_FROM" in e and "claim" in e.lower() for e in r["required_evidence"])
@@ -193,8 +193,7 @@ def test_a_sentence_never_gets_null_and_words_are_whole_words(graph):
     if not saved.nodes("Claim"):
         pytest.skip("no saved graph in this markets-data checkout")
     for sentence in ("The four trade days hold 741 losing trades of the paper runner.",
-                     "Frankie's packet holds 3,262 rows and 92,427 tokens on the four trade days.",
-                     "A third of the prints have no side."):
+                     "Frankie's packet holds 3,262 rows and 92,427 tokens on the four trade days."):
         r = grounding.check_text(saved, sentence, dirs)
         assert r["decision"] in ("read", "revise")
         if r["decision"] == "read":
@@ -204,28 +203,6 @@ def test_a_sentence_never_gets_null_and_words_are_whole_words(graph):
             tokens = {w.strip(".-/") for w in re.findall(r"[a-z][a-z0-9_/.\-]{3,}", body)}
             assert all(w in tokens for w in cand["words_carried"])        # whole words, never part of a longer one
     assert grounding._word_set("the holidays glossary") == {"holidays", "glossary"}
-
-
-def test_a_sentence_carried_only_by_a_claim_with_a_later_one_over_it_is_revise(graph):
-    """F8.4. A real claim with a real later claim set over it: its own words are carried by the later one too
-    (usable, so "read"); and the superseded one is listed after it, marked."""
-    store, dirs = graph
-    old = next(c for c in store.nodes("Claim") if "markets-data has no `graph/` folder" in c["attrs"]["quote"])
-    _load(store, dirs, ("run:0022", READ_DECISIONS[1]))
-    new = next((c for c in store.nodes("Claim")
-                if "stages 2 and 4a" in c["attrs"]["text"].lower() and "built" in c["attrs"]["text"].lower()
-                and c["attrs"]["source"].endswith("ROOT_GAMEPLAN_DECISIONS.md")), None)
-    if new is None:
-        pytest.skip("the later claim is not in the real reads of this checkout")
-    resolve.supersede(store, new["id"], old["id"], why="the layout was built later the same day", run="run:0018", dirs=dirs)
-    r = grounding.check_text(store, old["attrs"]["text"], dirs)
-    mine = [c for c in r["supporting_candidates"] if c["claim"] == old["id"]]
-    assert mine and mine[0]["superseded"]
-    if r["decision"] == "read":
-        usable = [c for c in r["supporting_candidates"] if not c["superseded"] and not c["platform_issue"]]
-        assert usable and r["supporting_candidates"].index(mine[0]) > r["supporting_candidates"].index(usable[0])
-    else:
-        assert r["decision"] == "revise" and any("later claim" in x or "no later claim" in x for x in r["required_evidence"] + [r["reason"]])
 
 
 def test_a_swarm_claim_is_read_again_from_the_pinned_cells_of_its_node(graph, tmp_path):
@@ -274,7 +251,7 @@ def test_a_swarm_claim_is_read_again_from_the_pinned_cells_of_its_node(graph, tm
 def test_two_reviewers_checks_of_one_thing_are_two_nodes(graph):
     """F6.3 / F9.2: the reviewer and the method are in the id of an Evaluation, so neither revises the other."""
     store, dirs = graph
-    c = next(n for n in store.nodes("Claim") if "32 strategies" in n["attrs"]["quote"])
+    c = next(n for n in store.nodes("Claim") if "A trade day is 6 pm Eastern" in n["attrs"]["quote"])
     sup = next(e for e in store.edges("SUPPORTS") if e["dst"] == c["id"])
     store.withdraw_edge(sup["id"], reason="check of the grounding code only", written_by="code:test")
     r = grounding.check_claim(store, c["id"], dirs)

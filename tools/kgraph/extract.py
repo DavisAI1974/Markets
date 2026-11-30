@@ -46,7 +46,6 @@ SCOPE = (
     ("markets-data", f"{WORK}/paper-trading-20261123/*.md"),
     ("markets-data", f"{WORK}/strategy-20261123-claude/*.md"),
     ("markets-data", f"{WORK}/root-redesign-20261116/*.md"),
-    ("paper-trading-platform", "tasty/RUNNING_LIST.md"),
     ("Markets", "research/kalshi/frankie_boss/*20261123.md"),
     ("Markets", "SESSION_HANDOFF_*.md"),
     ("Markets", "KICKOFF_*.md"),
@@ -157,8 +156,12 @@ def _widened(lines: list[str], only: tuple[int, int]) -> tuple[int, int]:
     return max(x for x in starts if x <= only[0]), min([x - 1 for x in starts if x > only[1]] + [len(lines)])
 
 
+SHOWN_NOTE = ("(lines marked [shown] are here only so the entry is whole: they are already read, or were not asked for. "
+              "Write NO claim from a line marked [shown].)")
+
+
 def build_brief(store: GraphStore, dirs: dict[str, Path], docs: list[str],
-                max_bytes: int | None = None) -> tuple[str, list[dict]]:
+                max_bytes: int | None = None, shown: dict | None = None) -> tuple[str, list[dict]]:
     """The scout's brief for the named documents ("<repo>:<path>") and the list of pieces in it. With `max_bytes` the
     pieces are cut by bytes instead of by lines (see `cuts_by_bytes`)."""
     body, listing = [BRIEF_HEAD], []
@@ -182,20 +185,22 @@ def build_brief(store: GraphStore, dirs: dict[str, Path], docs: list[str],
         for a, b in cuts:
             pid = f"{src['id']}@{src['attrs']['commit'][:10]}#L{a}-L{b}"   # the wording it was cut from
             listing.append({"piece": pid, "source": src, "repo": repo, "path": rel, "first": a, "last": b})
-            body.append(f"\n===== PIECE {pid} =====\n(document {rel}, lines {a} to {b})\n")
-            body.extend(f"{n}| {lines[n - 1]}" for n in range(a, b + 1))
+            sh = (shown or {}).get((repo, rel), ())
+            has = any(n in sh for n in range(a, b + 1))
+            body.append(f"\n===== PIECE {pid} =====\n(document {rel}, lines {a} to {b})\n" + (SHOWN_NOTE + "\n" if has else ""))
+            body.extend(f"{n}| {'[shown] ' if n in sh else ''}{lines[n - 1]}" for n in range(a, b + 1))
     body.append("\n===== END =====\nReturn the JSON now.")
     return "\n".join(body), listing
 
 
-def build_briefs(store: GraphStore, dirs: dict[str, Path], docs: list[str], max_bytes: int) -> list[tuple[str, str, dict]]:
+def build_briefs(store: GraphStore, dirs: dict[str, Path], docs: list[str], max_bytes: int, shown: dict | None = None) -> list[tuple[str, str, dict]]:
     """One brief for EACH piece of at most `max_bytes` bytes: (name, brief, the piece's listing entry), the name made from the
     document and its lines (`<document stem>.<6 of the path's hash>-L<first>-<last>`)."""
-    _, listing = build_brief(store, dirs, docs, max_bytes)
+    _, listing = build_brief(store, dirs, docs, max_bytes, shown)
     out = []
     for l in listing:
         one = f"{l['repo']}:{l['path']}#L{l['first']}-L{l['last']}"
-        brief, got = build_brief(store, dirs, [one], max_bytes)
+        brief, got = build_brief(store, dirs, [one], max_bytes, shown)
         assert [(g["first"], g["last"]) for g in got] == [(l["first"], l["last"])], "a piece must be cut the same alone"
         stem = Path(l["path"]).stem + "." + sha([l["repo"], l["path"]])[:6]       # two documents with one stem are told apart by their path
         out.append((f"{stem}-L{l['first']}-{l['last']}", brief, got[0]))
@@ -292,6 +297,26 @@ def check_claim(c: dict, lines: list[str], first: int, last: int) -> str | None:
     if not isinstance(c.get("inference"), bool):
         return "inference is not true or false"
     return None
+
+
+RETRY_TESTS = {"relocated": "the quote's words, whole and in a row, are on the lines of the piece, but not on the lines the reader gave "
+                             "(or the reader gave no usable line numbers, or lines outside the piece): the claim's lines are the lines code finds"}
+
+
+def retry_claim(c: dict, lines: list[str], first: int, last: int) -> tuple[dict, str] | None:
+    """A claim the loader threw out, admitted again under a NAMED, EXACT test, or None. The one test, "relocated" (see RETRY_TESTS): the
+    claim passes every other check (a quote of enough words, a text, a statement kind, an inference flag) and `locate_quote` (whole words
+    in a row, the rule of the loader itself, nothing looser) finds its quote on the lines of the piece; its lines become the lines found.
+    A claim thrown out for anything else (no quote, a short quote, no text, a kind not in the list) is not admitted: it stays listed."""
+    quote = c.get("quote")
+    if not isinstance(quote, str) or len(quote.split()) < MIN_QUOTE_WORDS or not c.get("text"):
+        return None
+    if c.get("statement_kind") not in schema.STATEMENT_KINDS or not isinstance(c.get("inference"), bool):
+        return None
+    found = locate_quote(quote, lines, first, last)
+    if found is None:
+        return None
+    return {**c, "line_start": found[0], "line_end": found[1], "lines_as_returned": [c.get("line_start"), c.get("line_end")]}, "relocated"
 
 
 # ---- the two marks (kept as Evaluations; the claim itself is never changed or dropped) -------------
@@ -585,7 +610,7 @@ def _prepare_piece(dirs, piece) -> dict:
 
 
 def load_result(store: GraphStore, dirs: dict[str, Path], result: dict, run: str,
-                expected_pieces: list[dict] | None = None) -> dict:
+                expected_pieces: list[dict] | None = None, retry_thrown_out: bool = False) -> dict:
     """Write what the scout returned. `run` is its AgentRun id (it must already be in the graph).
     Every piece of the answer is checked (its id, its commit) before anything is written: an answer that
     is refused writes nothing. `expected_pieces` (the list `prompt` wrote beside the brief) makes a Task
@@ -594,7 +619,7 @@ def load_result(store: GraphStore, dirs: dict[str, Path], result: dict, run: str
         raise schema.Refused(f"{run} is not an AgentRun of the graph: record the run first")
     by = code_stamp("tools.kgraph.extract")
     prepared = [_prepare_piece(dirs, piece) for piece in result.get("pieces", [])]
-    report = {"pieces": 0, "claims_written": 0, "thrown_out": 0, "entities": 0, "marks": 0, "per_piece": []}
+    report = {"pieces": 0, "claims_written": 0, "thrown_out": 0, "entities": 0, "marks": 0, "per_piece": [], "thrown_details": [], "admitted": []}
     for pp in prepared:
         piece, sid, rel, first, last = pp["piece"], pp["sid"], pp["rel"], pp["first"], pp["last"]
         src, read_at, lines = pp["src"], pp["read_at"], pp["lines"]
@@ -602,7 +627,13 @@ def load_result(store: GraphStore, dirs: dict[str, Path], result: dict, run: str
         seen_ent, taken, new_claims = set(), {}, []
         for n, c in enumerate(piece.get("claims", [])):
             why = check_claim(c, lines, first, last)
+            if why and retry_thrown_out:
+                again = retry_claim(c, lines, first, last)
+                if again:
+                    report["admitted"].append({"piece": piece["piece"], "index": n, "test": again[1], "reason_before": why})
+                    c, why = {**again[0], "admitted_by_test": again[1]}, None
             if why:
+                report["thrown_details"].append({"piece": piece["piece"], "index": n, "reason": why, "claim": c})
                 thrown += 1
                 tid = "task:thrown-out:" + sha([sid, first, last, n, c])
                 nodes.append({"id": tid, "type": "Task", "attrs": {
@@ -644,7 +675,7 @@ def load_result(store: GraphStore, dirs: dict[str, Path], result: dict, run: str
                      "source": sid, "source_commit": read_at,
                      "line_start": a, "line_end": b, "lines_as_returned": [ra, rb], "quote": c["quote"],
                      "proposer": said_by, "knowledge_time": c.get("said_on"),
-                     "extracted_by": run}
+                     "extracted_by": run, **({"admitted_by_test": c["admitted_by_test"]} if c.get("admitted_by_test") else {})}
             taken[cid] = {"attrs": attrs}
             nodes.append({"id": cid, "type": "Claim", "attrs": attrs})
             new_claims.append(cid)
