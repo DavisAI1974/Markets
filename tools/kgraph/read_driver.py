@@ -179,6 +179,30 @@ def _located_detail(store: GraphStore, source_id: str, commit: str, text_lines: 
     return cited, n, several
 
 
+def _disposition_rows(documents: list[dict], not_committed: list[dict], left_out: list[dict]) -> list[dict]:
+    """One record for each line a plan prints about a line of a document: LEFT OUT (blank or rule lines), KEPT ON RECORD (each line of an uncited stretch
+    of fewer than six words, with its words and reason), QUOTE IN SEVERAL PLACES (the claim, its quote, every place) and NOT A COMMITTED FILE."""
+    rows = [{"kind": "not a committed file", "document": f"{x['repo']}:{x['path']}", "reason": x["why"]} for x in not_committed]
+
+    def stretch(doc, l):
+        if l.get("kind") == "short":
+            for x in l["lines"]:
+                rows.append({"kind": "kept on record", "document": doc, "line": x["line"], "words": x["words"], "word_count": x["count"],
+                             "stretch": [l["first"], l["last"]], "stretch_words": l["words"], "reason": l["reason"]})
+        else:
+            rows.append({"kind": "left out", "document": doc, "first": l["first"], "last": l["last"], "reason": l["reason"]})
+    for x in documents:
+        doc = f"{x['repo']}:{x['path']}"
+        for l in x["left_out"]:
+            stretch(doc, l)
+        for q in x["several_places"]:
+            rows.append({"kind": "quote in several places", "document": doc, "claim": q["claim"], "test": q["test"], "places": q["places"], "quote": q["quote"],
+                         "reason": "none of the places is cited: the lines of every place stay to be read"})
+    for l in left_out:
+        stretch(l.get("document", ""), l)
+    return rows
+
+
 def _several_line(doc: str, q: dict) -> str:
     return (f"QUOTE IN SEVERAL PLACES {doc} claim {q['claim']} found by the test \"{q['test']}\" at " + ", ".join(f"L{a}-L{b}" for a, b in q["places"])
             + f" (none is cited: the lines of every place stay to be read): \"{q['quote']}\"")
@@ -341,12 +365,28 @@ def _transcripts(args: list[str], runs: list[int]) -> dict:
     return out
 
 
+def _write_log(d: Path, kind: str, rows: list[dict]) -> Path:
+    """Every line a run prints about a piece or a line of a document is ALSO written to a file in the deal folder (one JSON line each):
+    `<kind>-<n>.jsonl`, the first number not taken, never written over. Nothing lives only on the screen."""
+    d = Path(d)
+    d.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while (d / f"{kind}-{n}.jsonl").exists():
+        n += 1
+    f = d / f"{kind}-{n}.jsonl"
+    f.write_text("".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in rows), encoding="utf-8")
+    return f
+
+
 def take_all(d: Path, transcripts: list[str], reads: Path) -> list[dict]:
     dealt = _dealt(d)
     tr = _transcripts(transcripts, sorted({r for r, _ in dealt}))
     reads = Path(reads)
     reads.mkdir(parents=True, exist_ok=True)
     lines = []
+    deal_of: dict = {}
+    for run, p in dealt:
+        deal_of.setdefault(run, []).append(p["piece"])
     for run, p in dealt:
         out = reads / f"run-{run:04d}-{p['name']}.json"
         if run not in tr:
@@ -356,11 +396,15 @@ def take_all(d: Path, transcripts: list[str], reads: Path) -> list[dict]:
             lines.append({"piece": p["name"], "run": run, "state": "refused", "reason": f"not overwriting {out}"})
             continue
         try:
-            got = extract.take(tr[run], p["pieces_file"], out)
+            got = extract.take(tr[run], p["pieces_file"], out, deal_of[run])
             lines.append({"piece": p["name"], "run": run, "state": "taken", "claims": sum(n for _, n in got), "file": str(out),
-                          "stated": [got.stated.get(pid) for pid, _ in got], "passed_over": got.passed_over, "also_held": got.also_held})
+                          "stated": [got.stated.get(pid) for pid, _ in got], "passed_over": got.passed_over, "also_held": got.also_held,
+                          "blocks_in_message": got.blocks_in_message, "cut_off_for_other_pieces": got.cut_off, "unparsed_for_other_pieces": got.unparsed})
         except schema.Refused as e:
             lines.append({"piece": p["name"], "run": run, "state": "refused", "reason": str(e)})
+        except Exception as e:           # any other fault (a transcript that cannot be read, an entry of a shape not met): this piece is refused with the words, the next is tried
+            lines.append({"piece": p["name"], "run": run, "state": "refused", "reason": f"{type(e).__name__}: {e}"})
+    _write_log(d, "take-all", lines)
     return lines
 
 
@@ -401,6 +445,7 @@ def load_all(store: GraphStore, dirs: dict, d: Path, reads: Path, retry_thrown_o
                           "admitted": rep["admitted"]})
         except Exception as e:           # a refusal or any other fault (a malformed reads file): this piece is not loaded, the next one is tried
             lines.append({"piece": p["name"], "run": run, "state": "not loaded", "reason": f"{type(e).__name__}: {e}"})
+    _write_log(d, "load-all", lines)
     return lines
 
 
@@ -516,6 +561,7 @@ def main(argv=None) -> int:
     p.add_argument("--doc", help="<repo>:<path>[#L<a>-L<b>] (the unread lines of it)")
     p.add_argument("--docs-file")
     p.add_argument("--all-unread", action="store_true", help="every document not read whole, every changed document's unread lines")
+    p.add_argument("--out", help="a folder: the lines are also written there as left-out-<n>.jsonl (never written over)")
     p = sub.add_parser("take-all")
     p.add_argument("--dir", required=True)
     p.add_argument("--transcripts", nargs="+", required=True, help="a folder of run-NNNN.jsonl[.gz], or NNNN=<file> for each reader")
@@ -537,6 +583,7 @@ def main(argv=None) -> int:
             if sum(bool(x) for x in (a.doc, a.docs_file, a.all_unread)) != 1:
                 raise schema.Refused("exactly one of --doc, --docs-file and --all-unread is given")
             out = Path(a.out)
+            un = None
             if a.all_unread:
                 un = unread_documents(store, dirs)
                 docs_file = out / "docs-unread.txt"
@@ -561,6 +608,8 @@ def main(argv=None) -> int:
             else:
                 docs = a.doc
             r = plan_read(store, dirs, docs, a.max_bytes, out, a.readers, a.first_run, a.only_unread, a.pieces_per_reader)
+            log = _write_log(out, "plan-read-dispositions", _disposition_rows(un["documents"] if un else [], un["not_committed"] if un else [], r["left_out"]))
+            print(f"every LEFT OUT, KEPT ON RECORD and QUOTE IN SEVERAL PLACES line is also written to {log}")
             for x in r["left_out"]:
                 print(f"LEFT OUT {x.get('document', '')} L{x['first']}-L{x['last']}: {x['reason']}")
             for p in r["pieces"]:
@@ -598,6 +647,10 @@ def main(argv=None) -> int:
                 print(_several_line(doc, q))
             print(f"{len(severals)} quote(s) found in more than one place, listed with every place")
             print(f"{n_short} line(s) kept on record for holding fewer than six words in an uncited stretch; {n_blank} stretch(es) of blank or rule lines left out")
+            if a.out:
+                docs_ = [{"repo": doc.split(":", 1)[0], "path": doc.split(":", 1)[1], "left_out": left, "several_places": []} for doc, left in lefts]
+                docs_ += [{"repo": doc.split(":", 1)[0], "path": doc.split(":", 1)[1], "left_out": [], "several_places": [q]} for doc, q in severals]
+                print(f"also written to {_write_log(Path(a.out), 'left-out', _disposition_rows(docs_, [], []))}")
         elif a.verb == "take-all":
             res = take_all(Path(a.dir), a.transcripts, Path(a.out))
             for x in res:
@@ -607,6 +660,10 @@ def main(argv=None) -> int:
                           + (f"  the same message also held {', '.join(x['also_held'])}" if x["also_held"] else ""))
                 else:
                     print(f"REFUSED  run {x['run']:04d} {x['piece']}  {x['reason']}")
+            for x in res:
+                if x["state"] == "taken" and x.get("unparsed_for_other_pieces"):
+                    print(f"NOTE     run {x['run']:04d} {x['piece']}  a message of this reader holds JSON that does not parse, for {x['unparsed_for_other_pieces']}")
+            print(f"every line above is also written to {sorted(Path(a.dir).glob('take-all-*.jsonl'))[-1]}")
             again = [x["piece"] for x in res if x["state"] != "taken"]
             print(f"{len(res) - len(again)} taken, {len(again)} refused" + (": to be read again: " + ", ".join(again) if again else ""))
         elif a.verb == "thrown-out":
@@ -650,6 +707,7 @@ def main(argv=None) -> int:
                        + (f", admitted again by a named test {len(x['admitted'])}" if x["admitted"] else "")
                        if x["state"] == "loaded" else f"NOT LOADED run {x['run']:04d} {x['piece']}  {x['reason']}"))
             left = [x["piece"] for x in res if x["state"] != "loaded"]
+            print(f"every line above is also written to {sorted(Path(a.dir).glob('load-all-*.jsonl'))[-1]}")
             print("still not loaded: " + (", ".join(left) if left else "none"))
     except schema.Refused as e:
         print(f"REFUSED: {e}", file=sys.stderr)

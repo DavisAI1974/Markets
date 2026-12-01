@@ -80,3 +80,14 @@ def test_a_grounding_check_on_a_claim_that_had_such_a_link_treats_it_as_any_othe
     sentence = store.node(chosen[0])["attrs"]["text"]
     cands = grounding.check_text(store, sentence, None)["supporting_candidates"]
     assert cands and all("superseded" not in c for c in cands)
+
+
+def test_no_file_of_the_graph_tools_speaks_of_calling_a_claim_first_or_last_schema_py_included():
+    """P2 (builder run 910): the ranking words are out of EVERY module of tools/kgraph, schema.py's description of the plan's link name too."""
+    words = re.compile(r"called (a claim )?(first|last)|calls a claim (first|last)|claim (first|last)\b|set over|stood over", re.I)
+    bad = []
+    for f in sorted(KGRAPH.glob("*.py")):
+        for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            if words.search(line) and not line.lstrip().startswith("#") and "no claim is set over another" not in line and "none of these sets a claim over another" not in line.lower():
+                bad.append(f"{f.name}:{n}: {line.strip()[:120]}")
+    assert bad == [], bad

@@ -16,7 +16,7 @@ hold it up, and the result says so.
 
 A sentence that is not a node (`text`) never returns null: with candidates it returns "read" (a reviewer
 must read whether a candidate means the sentence); with none, or only candidates tied to the tastytrade
-platform or with a later claim set over them, it returns "revise" with what is needed. Words are matched
+platform, it returns "revise" with what is needed. Words are matched
 as whole words, never as parts of words.
 
 There is no verdict word and no score: a claim whose path is there is not called proven, and two claims
