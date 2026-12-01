@@ -444,19 +444,30 @@ def recheck(store: GraphStore, dirs: dict[str, Path]) -> dict:
     return rep
 
 
-def _claims_json_of(text: str) -> dict | None:
-    """The claims JSON a reader's plain message holds ({"pieces": [...]}, bare or inside a code fence, with or without words
-    around it), or None."""
+def _claims_blocks_of(text: str) -> tuple[list[dict], str]:
+    """EVERY whole claims JSON ({"pieces": [...]}, bare or in a code fence, with or without words around it) a reader's plain message
+    holds, in the order written, and the text after the last whole one (what a message cut off at the output limit leaves of a block)."""
     t = text.strip()
-    for i, ch in enumerate(t):
-        if ch == "{":
-            try:
-                d = json.JSONDecoder().raw_decode(t[i:])[0]
-            except ValueError:
-                continue
-            if isinstance(d, dict) and isinstance(d.get("pieces"), list):
-                return d
-    return None
+    blocks, i, end = [], 0, 0
+    dec = json.JSONDecoder()
+    while (i := t.find("{", i)) >= 0:
+        try:
+            d, e = dec.raw_decode(t[i:])
+        except ValueError:
+            i += 1
+            continue
+        if isinstance(d, dict) and isinstance(d.get("pieces"), list):
+            blocks.append(d)
+            i, end = i + e, i + e
+        else:
+            i += 1
+    return blocks, t[end:]
+
+
+def _claims_json_of(text: str) -> dict | None:
+    """The first whole claims JSON a reader's plain message holds, or None (see `_claims_blocks_of` for all of them)."""
+    blocks, _ = _claims_blocks_of(text)
+    return blocks[0] if blocks else None
 
 
 class Taken(list):
@@ -465,6 +476,7 @@ class Taken(list):
     stated: dict
     passed_over: list
     also_held: list        # the other pieces the same (whole) message held entries for: named, never taken
+    blocks_in_message: int  # how many whole claims JSON blocks the message taken from held (1 when it held one)
     cut_off: list          # the messages cut off at the output limit that were the answer for other pieces: (position, [piece ids they name])
 
 
@@ -516,7 +528,7 @@ def take(transcript, pieces_file, out) -> Taken:
     import gzip
     wanted = [p["piece"] for p in json.loads(Path(pieces_file).read_text(encoding="utf-8"))]
     opener = gzip.open if str(transcript).endswith(".gz") else open
-    found, handbacks, pos = [], [], 0          # found: (position, "json", dict) or (position, "cut", None)
+    found, handbacks, pos = [], [], 0          # found: (position, whole blocks, the piece ids a cut-off tail names or None)
     with opener(transcript, "rt", encoding="utf-8") as fh:
         for ln in fh:
             try:
@@ -533,37 +545,53 @@ def take(transcript, pieces_file, out) -> Taken:
                 if it.get("type") != "text" or not isinstance(it.get("text"), str):
                     continue
                 pos += 1
-                d = _claims_json_of(it["text"])
-                if d is not None:
-                    found.append((pos, "json", d))
-                elif msg.get("stop_reason") == "max_tokens" and '"pieces"' in it["text"]:
-                    found.append((pos, "cut", re.findall(r'"piece"\s*:\s*"([^"]+)"', it["text"])))   # the pieces its text names before the cut
+                blocks, rest = _claims_blocks_of(it["text"])
+                cut = None
+                if msg.get("stop_reason") == "max_tokens" and '"piece' in rest:
+                    cut = re.findall(r'"piece"\s*:\s*"([^"]+)"', rest)        # the pieces the block it was cut in names before the cut
+                if blocks or cut is not None:
+                    found.append((pos, blocks, cut))
     if not found:
         raise schema.Refused("no message of the transcript is claims JSON at all (a reader that composed its answer in its "
                              "thinking writes nothing): the pieces " + ", ".join(w.rsplit("#", 1)[-1] for w in wanted) + " have no answer")
     passed, why, cut_off = [], None, []
-    for position, kind, d in reversed(found):                       # newest first
-        if kind == "cut":
-            named = [str(i).rsplit("#", 1)[-1] for i in d]          # d: the piece ids the cut-off text names
-            if any(i in wanted for i in d):
+    for position, blocks, cut in reversed(found):                   # newest message first
+        if cut is not None:
+            named = [str(i).rsplit("#", 1)[-1] for i in cut]        # the piece ids the cut-off block names
+            if any(i in wanted for i in cut):
                 raise schema.Refused(f"the reader's answer (message {position} of its plain messages) was cut off at the output limit: read the "
                                      "piece again as smaller pieces (an older answer is not taken in its place)")
             cut_off.append((position, named))                       # a cut-off answer for another piece: named, and it blocks nothing
+        entries = [p for b in blocks for p in b["pieces"]]
+        ids = [p.get("piece") if isinstance(p, dict) else None for p in entries]
+        if not blocks:
             continue
-        ids = [p.get("piece") if isinstance(p, dict) else None for p in d["pieces"]]
         gone = [w.rsplit("#", 1)[-1] for w in wanted if w not in ids]
-        dup = len(set(ids)) != len(ids)
-        extra = [str(i).rsplit("#", 1)[-1] for i in ids if i not in wanted]
-        if not gone and not dup and (extra or ids):
-            # an entry for every piece asked for, each once; entries for other pieces in the same message (a reader that answered several
-            # pieces in one JSON) are not taken, and are named
-            d = {**d, "pieces": [p for p in d["pieces"] if p.get("piece") in wanted]} if extra else d
+        dup = any(len({p.get("piece") if isinstance(p, dict) else None for p in b["pieces"]}) != len(b["pieces"]) for b in blocks)
+        extra = list(dict.fromkeys(str(i).rsplit("#", 1)[-1] for i in ids if i not in wanted))
+        if not gone and not dup:
+            for w in wanted:                                        # one piece written in two blocks of ONE message: the same words once, never a pick
+                same = [p for p in entries if p.get("piece") == w]
+                if len(same) > 1 and any(json.dumps(x, sort_keys=True) != json.dumps(same[0], sort_keys=True) for x in same[1:]):
+                    raise schema.Refused(f"the message {position} of the reader's plain messages names {w.rsplit('#', 1)[-1]} twice with different "
+                                         "claims: read the piece again, one answer for it")
+            kept, seen = [], set()
+            for p in entries:
+                if p.get("piece") in wanted and p["piece"] not in seen:
+                    seen.add(p["piece"])
+                    kept.append(p)
+            used = [b for b in blocks if any(p.get("piece") in wanted for p in b["pieces"])]
+            if len(blocks) == 1 and not extra:
+                d = blocks[0]
+            else:
+                d = {**used[0], "pieces": kept}
             Path(out).write_text(json.dumps(d, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
             res = Taken((p["piece"], len(p.get("claims") or [])) for p in d["pieces"])
             res.stated = _stated_counts(handbacks, [p["piece"] for p in d["pieces"]])
             res.passed_over = passed
             res.cut_off = cut_off
             res.also_held = extra
+            res.blocks_in_message = len(blocks)
             return res
         passed.append((position, [str(i).rsplit("#", 1)[-1] for i in ids]))
         if why is None:
@@ -811,6 +839,8 @@ def main(argv=None) -> int:
                 print(f"{pid}  claims {n}  hand-back states " + ("not stated" if m is None else f"{m}" + ("  differs: the JSON is what is loaded" if m != n else "")))
             for position, ids in got.passed_over:
                 print(f"passed over a newer claims JSON (plain message {position}) for {', '.join(ids)}")
+            if got.blocks_in_message > 1:
+                print(f"taken from one of {got.blocks_in_message} whole claims JSON blocks in one message")
             if got.also_held:
                 print("the same message also held entries for " + ", ".join(got.also_held) + " (not taken here: take them from their own pieces file)")
             for position, ids in got.cut_off:
