@@ -69,3 +69,18 @@ def test_M2_the_start_read_of_the_line_is_placed_by_tape_position_as_the_tick_be
     assert differ == 26                       # reviewer 912: 26 of 1,794 trades of 2023-10-02 read a line read lying after the start tick
     assert rc.words_placed_among_the_day(got) == {rc.early_name(10), rc.seconds_name(10), rc.TAPE_SPEED}
     assert "known only afterwards" in rc.WORDS_PLACED_NOTE and "known_only_afterwards" in rc.ORDER_WORD_COLUMN
+
+
+def test_M3_a_mark_row_says_which_of_its_parts_are_known_at_the_mark_and_which_only_afterwards():
+    from tools.decider import research_exhaustion_hold as eh
+    src = (SRC / "research_exhaustion_hold.py").read_text()
+    assert "known_at_the_tick" not in src
+    for g in eh.GROUPS:
+        w = eh.parts_known_at_the_mark(g)
+        assert w["state_at_the_mark_known_at_the_mark"] == "yes" and w["quote_next_change_known"].startswith("only afterwards")
+        assert w["group_known_at_the_mark"] == ("yes" if g in ("all trades", "the line with the trade at the mark") else "only afterwards: set by the hold pieces of the 32 over the whole trade")
+
+
+def test_M5_the_exhaustion_hold_checks_hold_equality_with_the_plain_read():
+    text = (Path(__file__).parent / "test_research_exhaustion_hold.py").read_text()
+    assert ">= plain" not in text and "mine[s] == plain" in text and "mine[w] == plain[w]" in text
