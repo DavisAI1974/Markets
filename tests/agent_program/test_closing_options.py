@@ -734,8 +734,8 @@ def test_p12_the_record_beside_the_entries_all_thirteen_pieces_and_the_counted_r
         m = by[f"rule_{r}_opening"]["mechanism"]
         assert "THE DIPOLE'S SIDE COUNTED A SECOND TIME" in m and "withdrawn" in m
     for r in ("CX11", "CX12", "CX04"):
-        assert any("11386" in g.get("quote", "") or g.get("line_start") in (11386, 11310) for g in by[f"rule_{r}_opening"]["rests_on"])
-    assert all(any(g.get("line_start") == 11264 for g in c["rests_on"]) for n, c in by.items() if n.startswith("rule_"))
+        assert any("11331" in g.get("quote", "") or g.get("line_start") in (11331, 11256) for g in by[f"rule_{r}_opening"]["rests_on"])
+    assert all(any(g.get("line_start") == 11210 for g in c["rests_on"]) for n, c in by.items() if n.startswith("rule_"))
     for n in ("bid_run_direction_word", "ask_run_direction_word"):
         m = by[n]["mechanism"]
         assert "UNDER THE EXHAUSTION-LINE BASE ONLY" in m and "reads no exhaustion-line base" in m and "for the downs by ticks they move nothing" in m
