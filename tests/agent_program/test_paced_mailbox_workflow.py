@@ -125,6 +125,18 @@ HEADER_LINE = re.compile(r"HEADER=\"AUTHORIZATION: basic \$\(printf 'x-access-to
 UNSET_LINE = re.compile(r"unset GITHUB_TOKEN HEADER")
 
 
+# EVERY line of the workflow that holds the word sudo, whole (a full match, not a start): what a sudo line may do is exactly these
+SUDO_LINES = [re.escape(l) for l in (
+    'sudo groupadd --system "$SHARE"',
+    'sudo useradd --system --create-home --shell /usr/sbin/nologin --gid "$SHARE" "$RUN_USER"',
+    'sudo chown -R "$RUN_USER:$SHARE" "$MAILBOX" "$DATA" "$PLATFORM"',
+    'sudo chmod -R g+rwX "$MAILBOX" "$DATA" "$PLATFORM"',
+    'sudo find "$MAILBOX" "$DATA" "$PLATFORM" -type d -exec chmod g+s {} +',
+    'sudo setfacl -R -m "u:$(id -un):rwX" -m "d:u:$(id -un):rwX" "$MAILBOX" "$DATA"',
+    'while [ "$p" != / ]; do sudo chmod o+x "$p"; p="$(dirname "$p")"; done',
+)]
+
+
 def run_user_violations(text):
     """S1: the paced run is started as its own unix user (not the runner's user, no sudo), with only the named variables."""
     bad, steps = [], _steps(text)
@@ -144,9 +156,9 @@ def run_user_violations(text):
     if re.search(r"sudoers|NOPASSWD|visudo|(?:-aG|-G|--groups|--append|gpasswd -a|adduser)[^\n]*\b(?:sudo|wheel|admin|adm|docker|root)\b", whole):
         bad.append("the run's user is given sudo or a privileged group")
     for l in _logical_lines(whole):
-        if re.search(r"\bsudo\b", l) and not re.match(r'\s*sudo (?:groupadd|useradd|chown|chmod|find|setfacl) |\s*sudo -u "\$RUN_USER" env -i ', l) \
-                and not re.match(r'\s*p="\$\(dirname|\s*while ', l):
-            bad.append(f"sudo used for something else: {l.strip()[:60]}")
+        if re.search(r"\bsudo\b", l) and not any(re.fullmatch(a, l.strip()) for a in SUDO_LINES) \
+                and not re.match(r'sudo -u "\$RUN_USER" env -i ', l.strip()):
+            bad.append(f"sudo used for something else: {l.strip()[:80]}")
     return bad
 
 
@@ -308,6 +320,12 @@ def _put_back(how):
     # change: the run's user is given sudo
     if how == "run_user_sudo":
         return text.replace('sudo groupadd', 'sudo usermod -aG sudo "$RUN_USER"\n          sudo groupadd', 1)
+    # change: a sudo line the allow-list's old start-of-line test passed: a setuid bit on the interpreter (reviewer 913's case)
+    if how == "sudo_setuid":
+        return text.replace('sudo groupadd', 'sudo chmod 4755 /usr/bin/python3\n          sudo groupadd', 1)
+    # change: a loop that begins with `while` and copies a shell out under sudo (reviewer 913's second case)
+    if how == "sudo_in_while":
+        return text.replace('sudo groupadd', 'while :; do sudo cp /bin/bash /tmp/x; break; done\n          sudo groupadd', 1)
     # change: the token is echoed through base64 into the log (the exemption must not pass any line that holds `| base64`)
     if how == "echo_token":
         return text.replace('          (\n            export GIT_CONFIG_COUNT', '          echo "$GITHUB_TOKEN" | base64\n          (\n            export GIT_CONFIG_COUNT', 1)
@@ -316,7 +334,7 @@ def _put_back(how):
 
 @pytest.mark.parametrize("how, rule", [("schedule", "trigger"), ("push", "trigger"), ("default", "input"), ("not_required", "input"),
                                         ("secret", "secret"), ("input_in_shell", "shell"),
-                                        ("whole_workflow", "permission"), ("run_as_runner", "permission"), ("run_user_sudo", "permission"), ("echo_token", "permission"), ("token_in_run", "permission"), ("token_in_url", "permission"),
+                                        ("whole_workflow", "permission"), ("run_as_runner", "permission"), ("run_user_sudo", "permission"), ("sudo_setuid", "permission"), ("sudo_in_while", "permission"), ("echo_token", "permission"), ("token_in_run", "permission"), ("token_in_url", "permission"),
                                         ("unbounded_wait", "wait")])
 def test_a_thing_put_back_is_named(how, rule):
     text = _put_back(how)
