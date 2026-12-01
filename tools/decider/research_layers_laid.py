@@ -396,7 +396,7 @@ class Sink:
         rows = []
         for j, n in enumerate(self.R.word):
             tot = sum(cW[d][j] for d in DAYS)
-            for v in np.nonzero(tot)[0]:
+            for v in (np.nonzero(tot)[0] if tot.any() else [0]):       # a reading no trade of the cell has a line for is still written (value `none`, counts 0): no reading falls away
                 row = {"cell_number": cell.cell_number, "reading_number": len(self.R.amount) + j, "value": self.R.labels[n][v]}
                 for d in DAYS:
                     row[f"n_{d}"] = int(cW[d][j][v])
@@ -431,7 +431,7 @@ class Sink:
         self._w("research-layers-exceptions-amounts.parquet", pa.table(t))
         for j, n in enumerate(self.R.word):
             tot = sum(cw[d][g][j] for d in DAYS for g in cw[d])
-            for v in np.nonzero(tot)[0]:
+            for v in (np.nonzero(tot)[0] if tot.any() else [0]):       # written even where no trade of the cell has a line
                 row = {"cell_number": cell.cell_number, "reading_number": len(self.R.amount) + j, "value": self.R.labels[n][v]}
                 for d in DAYS:
                     for g in cw[d]:

@@ -83,6 +83,8 @@ def test_run_writes_every_table_and_the_lines_follow_from_the_readings(laid):
     Ra, Rw = receipt["amount_readings"], receipt["word_readings"]
     assert made["research-layers-laid-amounts.parquet"] == 40 * Ra
     assert made["research-layers-exceptions-amounts.parquet"] == 40 * Ra
+    w = pq.read_table(out / "research-layers-laid-words.parquet").to_pandas()
+    assert all(set(w[w.cell_number == c].reading_number) >= set(range(Ra, Ra + Rw)) for c in range(40)), "every word reading has a row for every cell"
     assert (out / "research-layers-laid-READ-FIRST.txt").exists() and Rw > 50 and Ra > 10000
     listing = pd.read_csv(out / "research-layers-readings.csv")
     assert (listing.reading_number >= 0).sum() == Ra + Rw
