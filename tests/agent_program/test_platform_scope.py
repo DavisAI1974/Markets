@@ -68,6 +68,37 @@ def test_a_claim_written_by_another_path_shows_up_as_not_marked(graph):
     waiting = platform_scope.pending(store, dirs)
     assert len(waiting) == 1 and new_id in waiting[0] and "is not marked" in waiting[0]
     assert platform_scope.mark(store, dirs)["new"] == 1 and platform_scope.pending(store, dirs) == []
+
+
+def test_n11_apply_confirms_marks_lifts_and_refuses_on_real_claims_with_the_evaluators_answer_made_for_it(graph):
+    """`platform_scope.apply` on real claims of the graph at 1151a50b (none of the sandbox's records): real claims, real marks and a real
+    AgentRun of that graph; the evaluator's answer is the one thing this check makes.
+    # change: the evaluator's answer (the JSON `apply` takes) is written by this check from real claim ids, each with a reason this check
+    # wrote: one unmarked claim tied, one provisionally marked claim tied again (confirmed), one Greg's claim tied (not applied), one
+    # provisionally marked claim not-tied (lifted), one unmarked claim not-tied (not applied). No claim, mark or run is changed before it."""
+    store, dirs = graph
+    claims = sorted(store.nodes("Claim"), key=lambda n: n["id"])
+    now = platform_scope.ties(store)
+    provisional = [c["id"] for c in claims if c["id"] in now and now[c["id"]]["rule"] in platform_scope.PROVISIONAL]
+    unmarked = [c["id"] for c in claims if c["id"] not in now and not platform_scope.exempt(c)]
+    greg = [c["id"] for c in claims if platform_scope.exempt(c) and c["id"] not in now]
+    runs = sorted(n["id"] for n in store.nodes("AgentRun"))
+    assert len(provisional) >= 2 and len(unmarked) >= 2 and greg and runs, (len(provisional), len(unmarked), len(greg), len(runs))
+    answer = {"tied": [{"claim": unmarked[0], "why": "check's reason: it names the platform's thin feed"},
+                       {"claim": provisional[0], "why": "check's reason: confirmed"},
+                       {"claim": greg[0], "why": "check's reason: tied"}],
+              "not_tied": [{"claim": provisional[1], "why": "check's reason: read and not about the platform"},
+                           {"claim": unmarked[1], "why": "check's reason: not marked"}]}
+    out = platform_scope.apply(store, answer, runs[0])
+    after = platform_scope.ties(store)
+    assert (out["marked"], out["confirmed"], out["lifted"], len(out["not_applied"])) == (1, 1, 1, 2), out
+    assert after[unmarked[0]]["rule"] == "the evaluator" and after[provisional[0]]["rule"] == "the evaluator"
+    assert provisional[1] not in after and greg[0] not in after and unmarked[1] not in after
+    assert {n["item"]["claim"] for n in out["not_applied"]} == {greg[0], unmarked[1]}
+    hist = store.history(platform_scope.edge_id("MEMBER_OF", provisional[1], platform_scope.SCOPE_ID, ""))
+    assert hist[-1]["attrs"]["withdrawn"] and "the evaluator" in hist[-1]["attrs"]["withdrawn_reason"]
+    with pytest.raises(schema.Refused):
+        platform_scope.apply(store, answer, "run:9999")
 # ---- end of the separated section ---------------------------------------------------------------------------------
 
 
