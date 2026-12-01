@@ -53,7 +53,6 @@ from .store import GraphStore, sha
 RUBRIC = ("grounding check v1: a supporting path in the graph (a SUPPORTS link from the source a claim was "
           "read from, or for a reading a DERIVED_FROM link to what it rests on), and the quoted words still "
           "standing in the file")
-MAX_DEPTH = 4
 _ws = re.compile(r"\s+")
 _num = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?![\w])")
 _word = re.compile(r"[A-Za-z][A-Za-z0-9_/.\-]{3,}")
@@ -172,8 +171,8 @@ def check_claim(store: GraphStore, claim_id: str, dirs: dict | None = None, _dep
             if node is None:
                 continue
             if node["type"] == "Claim":
-                if other in _seen or _depth >= MAX_DEPTH:
-                    open_.append(f"{other} was not followed further (a ring, or {MAX_DEPTH} steps deep)")
+                if other in _seen:
+                    open_.append(f"{other} was not followed further (a ring: it is already on this path)")
                     continue
                 sub = check_claim(store, other, dirs, _depth + 1, _seen)
                 if other in tied:
@@ -231,7 +230,7 @@ def check_node(store: GraphStore, node_id: str, dirs: dict | None = None) -> dic
     other = [e for e in store.edges("DERIVED_FROM") if e["src"] == node_id and (store.node(e["dst"]) or {}).get("type") != "Claim"]
     if other:
         observed.append("it is tied to " + ", ".join(sorted({store.node(e['dst'])['type'] for e in other}))
-                        + " (" + ", ".join(e["dst"] for e in other[:3]) + "), which says where it was made, not what it rests on")
+                        + " (" + ", ".join(e["dst"] for e in other) + "), which says where it was made, not what it rests on")
     if not rests:
         name = node["attrs"].get("name") or node_id
         reason = f"nothing in the graph says which claim or finding {name} rests on"
@@ -326,12 +325,13 @@ def check_text(store: GraphStore, text: str, dirs: dict | None = None, top: int 
             have_all |= set(n.replace(",", "") for n in _num.findall(c["attrs"]["text"] + " " + (c["attrs"].get("quote") or "")))
         missing = [n for n in numbers if n not in have_all]
         reason = "no claim in the graph carries the sentence's numbers together with its words"
+        spelled = {n.replace(",", ""): n for n in _num.findall(text)}          # the figures as the sentence writes them (a figure is matched without its separators)
         for n in missing:
-            required.append(f"a source line that states the figure {n} (no claim in the graph carries it at all)")
+            required.append(f"a source line that states the figure {spelled.get(n, n)} (no claim in the graph carries it at all)")
         if numbers and not missing:
-            required.append("a source line that states " + ", ".join(numbers) + " together, about: " + ", ".join(words[:8]))
+            required.append("a source line that states " + ", ".join(spelled.get(n, n) for n in numbers) + " together, about: " + ", ".join(words))
         if not numbers:
-            required.append("a source line that states it, about: " + ", ".join(words[:8]))
+            required.append("a source line that states it, about: " + ", ".join(words))
     if decision is None:
         decision = "revise"
     res = _result(target, checked, observed, open_, [], required, reason, decision=decision)
