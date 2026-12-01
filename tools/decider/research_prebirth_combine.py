@@ -45,7 +45,11 @@ NOT_LAID = "not laid: no gap, the stretch is empty"
 CAUTIONS = CAUTIONS + ("a second piece is read AGAINST THE BASE, not against nothing: a reading with no information of its own takes on the base's lean in every cell, so a cell's lean alone is no evidence; "
                        "each cell is written beside the counts the base alone gives for the same trades, and the word says whether the piece MOVES the split from the base's (toward the shortest or the longest, by cross-multiplied counts) or only repeats it. "
                        "Of the earlier sixty `yes` readings, eighteen had three leaning cells, the base's values alone",
-                       tr.FLOOR_NOTE)
+                       tr.FLOOR_NOTE,
+                       "the movement word (toward the shortest, toward the longest, no move) is made from the two ends only; the middle third's own word is written beside it (`..._middle`), and the base's lean and exceptions "
+                       "(research_combine) are made from the two ends only: a middle-third trade is never an exception in those files, and the middle's counts stand in every counts column",
+                       "a third piece is made for EVERY second piece; whether the second piece leans the same way on all six pairs stays beside it as its record (`second_piece_leans_the_same_way_on_all_six_pairs`), not as a gate",
+                       "the trades a reading cannot be laid on (the base's own fact again, or a stretch with no gap) are counted in `research-prebirth-combine-not-laid.csv`")
 
 
 # ---------------------------------------------------------------------------------------------------------------- the pieces
@@ -160,6 +164,34 @@ def movement(cell, base):
     return "toward the shortest" if a > b else "toward the longest" if a < b else "no move"
 
 
+def middle_word(cell, base):
+    """What the middle third did beside the two ends (the movement word above is made from the two ends only): the cell's middle share of its trades against the base's, cross-multiplied."""
+    a, b = cell[1] * (base[0] + base[2]), (cell[0] + cell[2]) * base[1]
+    return ("the middle holds more of the cell's trades than the base's split does" if a > b else
+            "the middle holds fewer of the cell's trades than the base's split does" if a < b else "the middle holds the same share as the base's split does")
+
+
+def not_laid_counts(pieces_by_day, parts):
+    """The trades each reading cannot be laid on (the base's own fact again, or a stretch with no gap): one line for each trade day, reading, direction and reason, with the trades."""
+    out = []
+    for d, p in pieces_by_day.items():
+        for name, col in p.items():
+            if not isinstance(col, list):
+                continue
+            c = collections.Counter((p["direction"][t], v) for t, v in enumerate(col) if v in (CANNOT, NOT_LAID))
+            for (dr, v), n in sorted(c.items()):
+                out.append(dict(trade_day=d, reading=name, direction=dr, why_not_laid=v, trades=n))
+    return out
+
+
+SECOND_PIECE_COLUMNS = ("length_measure", "direction", "reading", "cells_leaning_the_same_way_on_all_six_pairs", "leans_the_same_way_on_all_six_pairs")
+
+
+def second_pieces_for_third(qual):
+    """EVERY second piece gets a third piece: the count of pairs it carries on stays beside it as its record, not as a gate (process step 11)."""
+    return sorted({key[2] for key in qual})
+
+
 def moves_word(mf, mh):
     if FEW in (mf, mh):
         return FEW
@@ -200,7 +232,7 @@ def lay(pieces_by_day, analyses, folders, parts, tag):
                 counts2.append(cache[key])
             bf, bh = counts2
             mf, mh = movement(r["found_counts"], bf), movement(r["here_counts"], bh)
-            rows.append(dict(r, laid_on=here, lean_word=r["word"], base_found_counts=bf, base_here_counts=bh, moves_found=mf, moves_here=mh, word=moves_word(mf, mh)))
+            rows.append(dict(r, middle_found=middle_word(r["found_counts"], bf), middle_here=middle_word(r["here_counts"], bh), laid_on=here, lean_word=r["word"], base_found_counts=bf, base_here_counts=bh, moves_found=mf, moves_here=mh, word=moves_word(mf, mh)))
     return rows
 
 
@@ -298,8 +330,10 @@ def run(rows_root, out, days=DAYS):
             row[f"found_{a_}_here_{b_}_counts"] = f"found {r['found_counts']} here {r['here_counts']}" if r else ""
             row[f"found_{a_}_here_{b_}_base_alone"] = f"found {r['base_found_counts']} here {r['base_here_counts']}" if r else ""
             row[f"found_{a_}_here_{b_}_lean_word"] = r["lean_word"] if r else ""
+            row[f"found_{a_}_here_{b_}_middle"] = f"found: {r['middle_found']}; here: {r['middle_here']}" if r else ""
         row["leans_the_same_way_on_all_six_pairs"] = "yes" if all(row[f"found_{a_}_here_{b_}"] == SAME for a_, b_ in PAIRS) else "no"
         sp_rows.append(row)
+    made["not_laid"] = _write(out / "research-prebirth-combine-not-laid.csv", not_laid_counts(pieces, [BASE]))
     made["six_pairs"] = _write(out / "research-prebirth-combine-six-pairs.csv", sp_rows)
     qual = {}
     pieces_rows = []
@@ -307,11 +341,12 @@ def run(rows_root, out, days=DAYS):
         q = qualifies(pairs)
         qual[key] = q
         pieces_rows.append(dict(length_measure=key[0], direction=key[1], reading=key[2], **{f"found_{a_}_here_{b_}_words": " | ".join(pairs.get((a_, b_), [])) for a_, b_ in PAIRS},
+                                cells_leaning_the_same_way_on_all_six_pairs=sum(1 for ck, cp in cells.items() if ck[:3] == key and all(cp.get(p) and cp[p]["word"] == SAME for p in PAIRS)),
                                 leans_the_same_way_on_all_six_pairs="yes" if q else "no"))
     made["second_pieces"] = _write(out / "research-prebirth-combine-second-pieces.csv", pieces_rows)
-    # (d) a third piece, only for second pieces that lean the same way on all six pairs
+    # (d) a third piece for EVERY second piece (the count of pairs it carries on stays beside it)
     third_rows, tags = [], {}
-    for k, S in enumerate(sorted({key[2] for key, q in qual.items() if q})):
+    for k, S in enumerate(second_pieces_for_third(qual)):
         tag = f"{TAG}-third-{k:03d}"
         tags[S] = tag
         parts2 = [BASE, S]
@@ -321,11 +356,11 @@ def run(rows_root, out, days=DAYS):
         laid2 = lay(pieces, a2, folders, parts2, tag)
         by2, _c2 = six_pairs(laid2)
         for key, pairs in sorted(by2.items()):
-            if (key[0], key[1], S) in qual and qual[(key[0], key[1], S)]:
-                third_rows.append(dict(length_measure=key[0], direction=key[1], second_piece=S, third_piece=key[2],
+            if (key[0], key[1], S) in qual:
+                third_rows.append(dict(length_measure=key[0], direction=key[1], second_piece=S, second_piece_leans_the_same_way_on_all_six_pairs="yes" if qual[(key[0], key[1], S)] else "no", third_piece=key[2],
                                        **{f"found_{a_}_here_{b_}_words": " | ".join(pairs.get((a_, b_), [])) for a_, b_ in PAIRS},
                                        leans_the_same_way_on_all_six_pairs="yes" if qualifies(pairs) else "no"))
-    made["third_pieces"] = _write(out / "research-prebirth-combine-third-pieces.csv", third_rows, ["length_measure", "direction", "second_piece", "third_piece"] +
+    made["third_pieces"] = _write(out / "research-prebirth-combine-third-pieces.csv", third_rows, ["length_measure", "direction", "second_piece", "second_piece_leans_the_same_way_on_all_six_pairs", "third_piece"] +
                                   [f"found_{a_}_here_{b_}_words" for a_, b_ in PAIRS] + ["leans_the_same_way_on_all_six_pairs"])
     # (e) what is still unexplained, row by row
     un = []
@@ -340,6 +375,7 @@ def run(rows_root, out, days=DAYS):
                                    third=pieces[d][dict(rc.MEASURES)[m]][t], kind_of_ending=pieces[d]["kind_of_ending"][t],
                                    moved_by_the_best_second_piece_of_the_day="yes" if best in mv[t] else "no",
                                    moved_by_pieces_that_lean_the_same_way_on_all_six_pairs=" ; ".join(names),
+                                   moved_by_pieces_that_do_not_lean_the_same_way_on_all_six_pairs_a_record_not_a_gate=" ; ".join(sorted(x for x in mv[t] if not qual.get((m, dr, x)))),
                                    still_unexplained="no" if names else "yes"))
     made["unexplained"] = _write(out / "research-prebirth-combine-unexplained.csv", un)
     # (f) the quote's own next change

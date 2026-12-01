@@ -84,3 +84,59 @@ def test_M3_a_mark_row_says_which_of_its_parts_are_known_at_the_mark_and_which_o
 def test_M5_the_exhaustion_hold_checks_hold_equality_with_the_plain_read():
     text = (Path(__file__).parent / "test_research_exhaustion_hold.py").read_text()
     assert ">= plain" not in text and "mine[s] == plain" in text and "mine[w] == plain[w]" in text
+
+
+@needs_files
+def test_M6_the_second_piece_rule_and_the_six_pair_cell_rule_are_laid_side_by_side_on_the_stored_files():
+    import csv
+    base = ROWS / "20231002" / "afterwards" / "prebirth-combine"
+    sp = list(csv.DictReader(open(base / "research-prebirth-combine-second-pieces.csv")))
+    six = list(csv.DictReader(open(base / "research-prebirth-combine-six-pairs.csv")))
+    pairs = research_prebirth_combine.PAIRS
+    by = {}
+    for r in six:
+        by.setdefault((r["length_measure"], r["direction"], r["reading"]), []).append(r)
+    for r in sp:
+        cells = by.get((r["length_measure"], r["direction"], r["reading"]), [])
+        words = {p: [c[f"found_{p[0]}_here_{p[1]}"] for c in cells] for p in pairs}
+        rule = all(research_prebirth_combine.SAME in words[p] and research_prebirth_combine.OTHER not in words[p] for p in pairs)
+        assert (r["leans_the_same_way_on_all_six_pairs"] == "yes") == rule
+    # the two rules differ in what they hold: a reading can qualify with no single cell the same on all six pairs
+    cell_all_six = {k for k, cells in by.items() if any(c["leans_the_same_way_on_all_six_pairs"] == "yes" for c in cells)}
+    qualifying = {(r["length_measure"], r["direction"], r["reading"]) for r in sp if r["leans_the_same_way_on_all_six_pairs"] == "yes"}
+    assert len(cell_all_six) > 0 and len(qualifying) > 0         # both are written; the two rules are laid side by side and each reading's own count is in the second-pieces file
+    assert "cells_leaning_the_same_way_on_all_six_pairs" in research_prebirth_combine.SECOND_PIECE_COLUMNS
+
+
+@needs_files
+def test_M7_the_trades_of_the_cells_not_laid_for_the_base_s_own_fact_or_no_gap_are_counted_and_written():
+    from tools.decider import research_layers_laid as lay
+    import collections
+    day = "20231002"
+    lines = lay.typed_lines(ROWS / day / "afterwards" / "prebirth" / f"research-prebirth-trades-{day}.csv")
+    P = research_prebirth_combine.build_pieces(lines)
+    got = research_prebirth_combine.not_laid_counts({day: P}, [research_prebirth_combine.BASE])
+    plain = collections.Counter()
+    for name, col in P.items():
+        if isinstance(col, list):
+            for dr, v in zip(P["direction"], col):
+                if v in (research_prebirth_combine.CANNOT, research_prebirth_combine.NOT_LAID):
+                    plain[(name, dr, v)] += 1
+    mine = {(r["reading"], r["direction"], r["why_not_laid"]): r["trades"] for r in got if r["trade_day"] == day}
+    assert plain and mine == dict(plain)
+
+
+def test_M8_the_middle_is_said_beside_the_two_ends_and_the_read_first_says_the_word_is_made_from_the_two_ends():
+    assert research_prebirth_combine.middle_word([5, 20, 5], [10, 0, 10]) == "the middle holds more of the cell's trades than the base's split does"
+    assert research_prebirth_combine.middle_word([10, 5, 10], [10, 10, 10]) == "the middle holds fewer of the cell's trades than the base's split does"
+    assert research_prebirth_combine.middle_word([10, 10, 10], [20, 20, 20]) == "the middle holds the same share as the base's split does"
+    assert any("two ends only" in c for c in research_prebirth_combine.CAUTIONS)
+
+
+@needs_files
+def test_M9b_a_third_piece_is_made_for_every_second_piece_with_the_count_of_pairs_it_carries_on_beside_it():
+    import csv
+    sp = list(csv.DictReader(open(ROWS / "20231002" / "afterwards" / "prebirth-combine" / "research-prebirth-combine-second-pieces.csv")))
+    qual = {(r["length_measure"], r["direction"], r["reading"]): r["leans_the_same_way_on_all_six_pairs"] == "yes" for r in sp}
+    assert any(not q for q in qual.values()) and any(qual.values())
+    assert research_prebirth_combine.second_pieces_for_third(qual) == sorted({k[2] for k in qual})
