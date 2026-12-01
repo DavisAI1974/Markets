@@ -400,7 +400,7 @@ def load_all(store: GraphStore, dirs: dict, d: Path, reads: Path, retry_thrown_o
             lines.append({"piece": p["name"], "run": run, "state": "loaded", "claims_written": rep["claims_written"], "thrown_out": rep["thrown_out"],
                           "admitted": rep["admitted"]})
         except Exception as e:           # a refusal or any other fault (a malformed reads file): this piece is not loaded, the next one is tried
-            lines.append({"piece": p["name"], "run": run, "state": "not loaded", "reason": f"{type(e).__name__}: {e}"[:300]})
+            lines.append({"piece": p["name"], "run": run, "state": "not loaded", "reason": f"{type(e).__name__}: {e}"})
     return lines
 
 
@@ -410,32 +410,34 @@ CATEGORIES = (("no line numbers", "no line numbers"), ("are outside the piece", 
 
 
 def _category(reason: str) -> str:
-    return next((name for key, name in CATEGORIES if key in reason), "other: " + reason[:60])
+    return next((name for key, name in CATEGORIES if key in reason), "other: " + reason)
 
 
 def thrown_out_records(reads: Path, store: GraphStore | None = None) -> list[dict]:
     """Every claim the loader refused, from the `*.thrown-out*.json` files beside the reads and, with a store, from the graph's own
     `task:thrown-out:` Tasks (the loader has always kept those, whole): {run, piece, reason, claim, index, source}. A claim in both is listed once."""
-    out, seen = [], set()
+    out, filed = [], {}
     for f in sorted(Path(reads).glob("*.thrown-out*.json")):
         d = json.loads(f.read_text(encoding="utf-8"))
         for x in d["thrown_out"]:
-            key = json.dumps([d["piece"], x["claim"]], sort_keys=True)
-            if key not in seen:
-                seen.add(key)
-                out.append({"run": d["run"], "piece": d["piece"], "reason": x["reason"], "claim": x["claim"], "index": x["index"], "file": f.name})
+            # one record each: the same claim thrown out by two runs, or twice by one run (two indexes), is not one record
+            out.append({"run": d["run"], "piece": d["piece"], "reason": x["reason"], "claim": x["claim"], "index": x["index"], "file": f.name})
+            k = json.dumps([d["run"], d["piece"], x["claim"]], sort_keys=True)
+            filed[k] = filed.get(k, 0) + 1
     if store is not None:
         runs = {e["dst"]: e["src"] for e in store.edges("PRODUCED") if e["dst"].startswith("task:thrown-out:")}
+        left = dict(filed)
         for t in store.nodes("Task"):
             a = t["attrs"]
             if not t["id"].startswith("task:thrown-out:"):
                 continue
-            key = json.dumps([a.get("piece"), a.get("returned")], sort_keys=True)
-            if key in seen:
-                continue
-            seen.add(key)
             run = runs.get(t["id"], "")
-            out.append({"run": int(run.split(":")[1]) if run.startswith("run:") else None, "piece": a.get("piece"), "reason": a.get("reason"),
+            rn = int(run.split(":")[1]) if run.startswith("run:") else None
+            k = json.dumps([rn, a.get("piece"), a.get("returned")], sort_keys=True)
+            if left.get(k, 0) > 0:                       # a claim the files hold as well: that file's record is this Task's
+                left[k] -= 1
+                continue
+            out.append({"run": rn, "piece": a.get("piece"), "reason": a.get("reason"),
                         "claim": a.get("returned"), "index": None, "file": None, "task": t["id"]})
     return out
 
@@ -471,7 +473,7 @@ def retry_thrown_out(store: GraphStore, dirs: dict, recs: list[dict], reads: Pat
         try:
             pp = extract._prepare_piece(dirs, {"piece": piece})
         except Exception as e:
-            lines.append({"run": run, "piece": piece, "state": "not retried", "reason": f"{type(e).__name__}: {e}"[:200]})
+            lines.append({"run": run, "piece": piece, "state": "not retried", "reason": f"{type(e).__name__}: {e}"})
             continue
         mine = [(r, extract.retry_claim(r["claim"], pp["lines"], pp["first"], pp["last"])) for r in rs]
         mine = [(r, g) for r, g in mine if g]
@@ -480,7 +482,7 @@ def retry_thrown_out(store: GraphStore, dirs: dict, recs: list[dict], reads: Pat
         try:
             rep = extract.load_result(store, dirs, {"pieces": [{"piece": piece, "claims": [{**g[0], "admitted_by_test": g[1]} for _, g in mine]}]}, f"run:{run:04d}")
         except Exception as e:
-            lines.append({"run": run, "piece": piece, "state": "not retried", "reason": f"{type(e).__name__}: {e}"[:200]})
+            lines.append({"run": run, "piece": piece, "state": "not retried", "reason": f"{type(e).__name__}: {e}"})
             continue
         admitted_all += [{"run": run, "piece": piece, "test": g[1], "claim_before": r["claim"], "claim_after": g[0]} for r, g in mine]
         lines.append({"run": run, "piece": piece, "state": "loaded", "admitted": len(mine), "claims_written": rep["claims_written"], "thrown_out": rep["thrown_out"]})
@@ -620,7 +622,7 @@ def main(argv=None) -> int:
                     if r["file"] is None:
                         (placed.setdefault(f, []) if f else unplaced).append(r)
                 for f, rs in placed.items():
-                    _write_thrown(f, rs[0]["run"], rs[0]["piece"], [{"index": i, "reason": r["reason"], "claim": r["claim"]} for i, r in enumerate(rs)])
+                    _write_thrown(f, rs[0]["run"], rs[0]["piece"], [{"index": r["index"], "reason": r["reason"], "claim": r["claim"]} for r in rs])
                 if unplaced:
                     (reads / "thrown-out-unplaced.json").write_text(json.dumps(unplaced, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
                 print(f"wrote {len(placed)} .thrown-out.json files beside their reads; {sum(len(v) for v in placed.values())} claims placed, {len(unplaced)} with no read file here (thrown-out-unplaced.json)")
