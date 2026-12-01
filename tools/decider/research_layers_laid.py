@@ -482,6 +482,9 @@ READ_FIRST = """READ FIRST (research-layers-laid)
 6. a reading that is another reading's own fact again is named (`same_fact_as`) and is not counted twice in the guards' counts; the rows of both are written
 7. the floor of five trades (`FLOOR` in research_layers_laid.py) is a choice of ours, not a figure of Greg's; `too few to say` is code 9
 8. counts only; PROVISIONAL AND GROSS; nothing here is a rule, an option or a strategy; no reading is ranked or picked
+9. THE TWO COUNTS OF READINGS, neither taken for the other: the 1,091 cells hold 148 reading NAMES, and 501 when a reading is counted once for each length measure and direction it stands in
+   (338 by name and measure, 245 by name and direction; counted by the main session from the stored cells file)
+10. the floor says what the code does: `too few to say` where a value holds fewer than FLOOR (five) trades in a comparison of two trade days; the cell-level floor of the older programs is five times the number of values in all
 """
 
 

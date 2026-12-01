@@ -201,3 +201,7 @@ def test_a_constant_reading_is_listed_as_constant_and_the_run_refuses_to_write_i
     assert (const.reading == "tick_is_trade_day_row").sum() >= 1 or (const.reading == "span last_50_ticks | cut_at_trade_day_start").sum() >= 1
     with pytest.raises(ValueError):
         lay.run(ROWS, folder, ROWS / DAYS[0] / "afterwards", only_cells=1)
+
+
+def test_M0_the_read_first_says_both_counts_of_readings_148_names_and_501_by_measure_and_direction():
+    assert "148 reading NAMES" in lay.READ_FIRST and "501" in lay.READ_FIRST and "338 by name and measure" in lay.READ_FIRST and "245 by name and direction" in lay.READ_FIRST
