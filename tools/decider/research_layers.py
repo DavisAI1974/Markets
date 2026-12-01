@@ -7,6 +7,10 @@ data we need to know how trades will behave that day so we know which strategies
 For every historic trade of a trade day (the program's own trades, `crypto-ng-tick/crypto-ng-tick-program-trades-<day>.parquet`), the layers at THE TICK BEFORE ITS
 START (the same moment `research_prebirth` names: the row just before the row at the trade's onset tape position). Nothing here is a rule, an option or a strategy.
 
+AN L1 LINE IS A LINE AT THE TRADE'S START TICK (ruled 2026-12-01 on reviewer 912's read). Its key is the trade and its onset position (the start tick); every reading in it was read at THE TICK BEFORE THE START
+(`tick_position_on_tape`, a column of the line) and is known by the start tick; the trade and its side are known at the start tick, so the own/other words (a quote run's direction, the run's side, `trade_side`)
+are known there, and nothing that names the trade or its side is called known at the tick before. Every column says so in `research-layers-columns.csv`.
+
 WHAT IT WRITES (one set per trade day, into the folder `--out`; beside the rows, keyed by `trade` and `onset_position_on_tape`):
   research-layers-<day>.parquet          one line a trade: the span lengths, the book's totals, (c) the calculations' state, (d) the clock and the calendar,
                                          (e) the outside columns, and the facts' counts
@@ -20,8 +24,8 @@ KNOWN AT ITS TICK, AND HOW IT IS PROVED. Every reading is made from rows, facts 
 in the check (`tests/agent_program/test_research_layers.py`): the same readings are made again from copies of the stored arrays CUT at the tick (the rows after it, the
 facts lines known after it and the tape trades after it are gone, and a picture is only taken at or before the tick) and are identical, every reading, for the trades
 of the check. The outside columns are read at the tick's row by position and their own `known_from_ns` is checked at or before the tick's received time. NOT PROVED BY
-THE CUT: (1) the settlement window's times (`calendar_*window*`): read from the day's own `in_settlement_window` flags, which are a SCHEDULE (a clock fact, the same
-every trade day), not a market reading; (2) the trade before's end (it is used only where it came at or before the tick; where it did not, the stretch is empty and
+THE CUT: (1) the settlement window's times are the SCHEDULE's own (root/calendar.py `SETTLE_FROM_EASTERN` and `SETTLE_TO_EASTERN`, the constants root/rows.py:212-213 and :349 set `in_settlement_window` from),
+a clock fact: seconds since the window's end is given only once the window has ended by the tick; (2) the trade before's end (it is used only where it came at or before the tick; where it did not, the stretch is empty and
 `trade_before_had_ended_by_the_tick` says False); (3) the stands-once columns, which are one value for the whole trade day (the receipt proves that they are constant).
 
 WHERE THE STRETCH IS CUT: a span never reaches back past the trade day's own first row (`row_label` = trade day): the rows of the Sunday start-up and of the 5 pm to
@@ -54,8 +58,11 @@ import resource
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from root import calendar as root_calendar
+
 import numpy as np
 import pyarrow as pa
+
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
@@ -310,7 +317,6 @@ class Ctx:
         code = {k: i for i, k in enumerate(self.combos)}
         self.code = np.fromiter((code[k] for k in key), np.int64, len(key))
         self.sizes = R["size"]
-        self.window_runs = _runs(R["in_settlement_window"], self.recv)
 
     def cut(self, n):
         R = {k: v[:n] for k, v in self.R.items()}
@@ -370,10 +376,12 @@ def mbo_lines(ctx, tick, spans):
         if hi < lo:
             continue
         cnt = np.bincount(ctx.code[lo:hi + 1], minlength=len(ctx.combos))
-        siz = np.bincount(ctx.code[lo:hi + 1], weights=np.maximum(ctx.sizes[lo:hi + 1], 0), minlength=len(ctx.combos))
+        sz = ctx.sizes[lo:hi + 1]
+        siz = np.bincount(ctx.code[lo:hi + 1], weights=np.where(sz >= 0, sz, 0), minlength=len(ctx.combos))        # the size of the messages that HAVE a size
+        nos = np.bincount(ctx.code[lo:hi + 1][sz < 0], minlength=len(ctx.combos))                                    # the messages with no size, counted: never a 0 added in silence
         for k in np.nonzero(cnt)[0]:
             a, s, w, h = ctx.combos[k]
-            out.append(dict(span=name, action=a, side=s, where=("at the best", "away from the best", "no level")[w], what_happened=h, messages=int(cnt[k]), size=int(siz[k])))
+            out.append(dict(span=name, action=a, side=s, where=("at the best", "away from the best", "no level")[w], what_happened=h, messages=int(cnt[k]), size=int(siz[k]), messages_with_no_size=int(nos[k])))
     return out
 
 
@@ -395,7 +403,9 @@ def wide_line(ctx, k, tick, prev_end, book_summary):
         L[f"span {name} | tape trades"] = int(np.searchsorted(ctx.tapes, ctx.pos[hi], "right") - np.searchsorted(ctx.tapes, ctx.pos[lo], "left")) if n else 0
         L[f"span {name} | seconds"] = (int(ctx.recv[hi]) - int(ctx.recv[lo])) / NS if n else 0.0
         L[f"span {name} | cut_at_trade_day_start"] = bool(cut)
-    L["gap_seconds_since_trade_before_ended"] = (max(int(ctx.recv[tick]) - ctx.trades[k - 1]["end_received_ns"], 0) / NS if k and prev_end is not None and prev_end < tick else None)
+    gap = (int(ctx.recv[tick]) - ctx.trades[k - 1]["end_received_ns"]) / NS if k and prev_end is not None and prev_end < tick else None
+    L["gap_seconds_since_trade_before_ended"] = gap                 # as it is: never clipped to 0
+    L["gap_is_negative"] = None if gap is None else ("negative: the trade before's stored end moment is after the tick's received time" if gap < 0 else "not negative")
     # (c) the calculations' own state
     for key, arr in ctx.calcs.items():
         if key.endswith("position_on_tape"):
@@ -448,6 +458,12 @@ def wide_line(ctx, k, tick, prev_end, book_summary):
     return L
 
 
+def settlement_window_ns(day):
+    """The settlement window's start and end (exchange clock, nanoseconds): the schedule's own times, 14:28 to 14:30 Eastern, from root/calendar.py (`SETTLE_FROM_EASTERN`, `SETTLE_TO_EASTERN`),
+    the same constants root/rows.py:212-213 and :349 set `in_settlement_window` from (`settle_from <= te < settle_to`, `te` the exchange time). Never a later row's received time."""
+    return (root_calendar.to_ns(root_calendar.eastern(day, root_calendar.SETTLE_FROM_EASTERN)), root_calendar.to_ns(root_calendar.eastern(day, root_calendar.SETTLE_TO_EASTERN)))
+
+
 def day_of(folder_name):
     return dt.date(int(folder_name[:4]), int(folder_name[4:6]), int(folder_name[6:]))
 
@@ -462,10 +478,9 @@ def clock_and_calendar(ctx, tick, t):
          "clock_seconds_since_18_00_eastern_start_exchange": (e - start_ns) / NS, "clock_hour_eastern": at.hour,
          "clock_minute_of_hour_eastern": at.minute, "calendar_day_of_week_of_the_trade_day": day.strftime("%A"), "calendar_day_of_week_eastern_at_the_tick": at.strftime("%A"),
          "calendar_in_settlement_window_at_the_tick": bool(ctx.R["in_settlement_window"][tick])}
-    ahead = [a for a, _ in ctx.window_runs if a > r]
-    behind = [b for _, b in ctx.window_runs if b < r]
-    L["calendar_seconds_to_the_settlement_window_start"] = (min(ahead) - r) / NS if ahead else None
-    L["calendar_seconds_since_the_settlement_window_end"] = (r - max(behind)) / NS if behind else None
+    w_start, w_end = settlement_window_ns(day)
+    L["calendar_seconds_to_the_settlement_window_start"] = (w_start - e) / NS if e < w_start else None
+    L["calendar_seconds_since_the_settlement_window_end"] = (e - w_end) / NS if e >= w_end else None     # known at the tick only once the window has ended by then
     return L
 
 
@@ -548,10 +563,8 @@ def build(rows_root, day, first_trades=None, with_outside=True):
     first_positions = [t["onset_position_on_tape"] for t in trades]
     R = load_rows(folder, day, upto_position=max(first_positions) if first_trades is not None else None)
     # the schedule of the settlement window comes from the whole day's flags (a clock fact; see the read-first)
-    allw = pa.concat_tables([pq.read_table(f, columns=["in_settlement_window", "received_time_ns"]) for f in part_files(folder, "rows", day)])
     calcs = load_calcs(folder, day, len(R["position_on_tape"]))
     ctx = Ctx(R, calcs, load_facts(folder, day), trades, tapes, day)
-    ctx.window_runs = _runs(allw.column("in_settlement_window").combine_chunks().fill_null(False).to_numpy(zero_copy_only=False), _ints(allw.column("received_time_ns")))
     pictures = Pictures(folder, day)
     ticks = trade_ticks(ctx)
     once, inside = outside_columns(folder, day)
@@ -597,24 +610,35 @@ def constant_proof(folder, day, once):
     return out
 
 
+READ_AT = "read at the tick before the start; known by the start tick"
+NAMES_THE_TRADE = "known at the start tick: it names the trade or its side (not known at the tick before)"
+
+
 def column_dictionary(wide_cols, once, inside):
     rows = []
     for c in wide_cols:
-        if c.startswith("outside once | "):
-            rows.append((c, "e", "an outside column that stands once for the whole trade day (can tell trade days apart and no more)", "stands once for the trade day", "from the moment it became known (its own known_from column)"))
+        if c in ("trade", "onset_position_on_tape", "trade_side", "trade_day") or c.endswith("at the tick, own or other"):
+            rows.append((c, "key" if not c.endswith("own or other") else "c", "the trade, where it starts (the start tick) and its side, or a state said as own or other against the trade's side", "key", NAMES_THE_TRADE))
+        elif c.startswith("outside once | "):
+            rows.append((c, "e", "an outside column that stands once for the whole trade day (can tell trade days apart and no more)", "stands once for the trade day", "from the moment it became known (its own known_from column); " + READ_AT))
         elif c.startswith("outside inside | "):
-            rows.append((c, "e", "an outside column that changes inside a trade day: its value at the tick, or its change since the trade before ended or over the last 60 seconds", "changes inside the trade day", "at the tick (its known_from_ns is at or before the tick)"))
+            rows.append((c, "e", "an outside column that changes inside a trade day: its value at the tick, or its change since the trade before ended or over the last 60 seconds", "changes inside the trade day", READ_AT + " (its known_from_ns is at or before the tick)"))
         elif c.startswith("calc-"):
-            rows.append((c, "c", "a calculation's own state at the tick, its running total or state differenced over a span, or a count of its facts lines over a span", "changes inside the trade day", "at the tick"))
+            rows.append((c, "c", "a calculation's own state at the tick, its running total or state differenced over a span, or a count of its facts lines over a span", "changes inside the trade day", READ_AT))
         elif c.startswith("span "):
-            rows.append((c, "b", "the length of a span of the stretch before in ticks, tape trades or seconds, or whether it was cut at the trade day's first row", "changes inside the trade day", "at the tick"))
+            rows.append((c, "b", "the length of a span of the stretch before in ticks, tape trades or seconds, or whether it was cut at the trade day's first row", "changes inside the trade day", READ_AT))
         elif c.startswith(("clock_", "calendar_")):
-            rows.append((c, "d", "the clock or the calendar, read from the tick's own time and the trade day's date (no new data)", "clock and calendar", "at the tick (the settlement window's times are the day's schedule)"))
+            rows.append((c, "d", "the clock or the calendar, read from the tick's own time and the trade day's date (no new data); the settlement window is root/calendar.py's schedule", "clock and calendar", READ_AT))
         elif c.startswith(("book_", "carry_")):
-            rows.append((c, "a", "a total of the carried full book at the tick, kept beside it as a check of the carry", "changes inside the trade day", "at the tick"))
+            rows.append((c, "a", "a total of the carried full book at the tick, kept beside it as a check of the carry", "changes inside the trade day", READ_AT))
         else:
-            rows.append((c, "key", "the trade and where it starts, and the tick before its start", "key", "at the tick"))
+            rows.append((c, "key", "the tick before the start and its time, or a count kept beside the readings", "key", READ_AT))
     return rows
+
+
+def union_keys(lines):
+    """Every key of every line, in the order first seen (the dictionary names a key that only a later line holds)."""
+    return list(dict.fromkeys(k for l in lines for k in l))
 
 
 def _write_parquet(path, rows):
@@ -640,11 +664,11 @@ def run(rows_root, out, days=DAYS, first_trades=None):
         receipt = dict(trade_day=day, trades_in_the_program=len(ctx.trades), trades_with_a_line=len(wide), trades_set_aside=aside, first_trades_only=first_trades,
                        stands_once_columns_distinct_values_over_the_whole_trade_day=constant_proof(rows_root / day, day, cols["once"]) if first_trades is None else "not made on a part run",
                        carry_unseen_orders_total=sum(w["carry_unseen_orders"] for w in wide), book_differs_from_the_row_totals=[w["trade"] for w in wide if not w["book_matches_the_row_totals"]],
-                       not_proved_by_the_cut=["calendar_seconds_to_the_settlement_window_start", "calendar_seconds_since_the_settlement_window_end", "trade_before_had_ended_by_the_tick",
+                       not_proved_by_the_cut=["trade_before_had_ended_by_the_tick",
                                               "outside once | * (one value for the trade day)"],
                        peak_memory_mb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
         (out / f"research-layers-{day}-receipt.json").write_text(json.dumps(receipt, indent=1, default=str))
-        dictionary.update({c: r for c, *r in [(x[0], *x[1:]) for x in column_dictionary(list(wide[0]) if wide else [], cols["once"], cols["inside"])]})
+        dictionary.update({c: r for c, *r in [(x[0], *x[1:]) for x in column_dictionary(union_keys(wide), cols["once"], cols["inside"])]})
     with open(out / "research-layers-columns.csv", "w", newline="") as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(["column", "group", "what it is", "kind", "when its value is known"])

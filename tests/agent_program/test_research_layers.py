@@ -242,3 +242,58 @@ def test_run_writes_the_files_named_with_their_lines_for_the_first_three_trades(
     assert made["research-layers-20231002-book.parquet"] > 300 and made["research-layers-20231002-mbo.parquet"] > 10
     assert pq.read_table(tmp_path / "o" / "research-layers-20231002.parquet").num_rows == 3
     assert (tmp_path / "o" / "research-layers-columns.csv").exists() and (tmp_path / "o" / "research-layers-20231002-receipt.json").exists()
+
+
+# ---------------------------------------------------------------------------------------------------------------- reviewer 912's points Q1 to Q5 (run 916)
+def test_Q1_a_line_is_a_line_at_the_trades_start_tick_and_says_so_in_its_docs_and_dictionary(built):
+    day, wide, book, mbo, aside, ctx, cols = built
+    assert "A LINE AT THE TRADE'S START TICK" in rl.__doc__
+    d = {c: (g, w, k, kn) for c, g, w, k, kn in rl.column_dictionary(list(wide[0]), cols["once"], cols["inside"])}
+    assert "start tick" in d["onset_position_on_tape"][3] and "start tick" in d["trade_side"][3] and "start tick" in d["calc-quote_runs.bid_run_direction | at the tick, own or other"][3]
+    assert "start tick" in d["trade"][3]
+    for c, (g, w, k, kn) in d.items():
+        if c not in ("trade", "onset_position_on_tape", "trade_side", "trade_day", "calc-quote_runs.bid_run_direction | at the tick, own or other", "calc-quote_runs.ask_run_direction | at the tick, own or other",
+                     "calc-turn_peaks.run_side | at the tick, own or other"):
+            assert "tick before the start" in kn or "trade day" in kn or "start tick" in kn, c
+
+
+def test_Q2_the_settlement_window_is_the_schedules_own_times_of_root_calendar_not_a_later_rows_received_time(built):
+    from root import calendar as cal
+    day, wide, book, mbo, aside, ctx, cols = built
+    d = rl.day_of(day)
+    start, end = cal.to_ns(cal.eastern(d, cal.SETTLE_FROM_EASTERN)), cal.to_ns(cal.eastern(d, cal.SETTLE_TO_EASTERN))
+    assert (rl.settlement_window_ns(d)) == (start, end)
+    for w in wide:
+        assert abs(w["calendar_seconds_to_the_settlement_window_start"] - (start - w["tick_exchange_ns"]) / 1e9) < 1e-6
+        assert w["calendar_seconds_since_the_settlement_window_end"] is None
+    # rows flagged in the window are exactly the rows whose exchange time lies inside the schedule's window
+    t = pq.read_table(rl.part_files(ROWS / day, "rows", day)[0], columns=["exchange_time_ns", "in_settlement_window"]).to_pandas()
+    assert (t.in_settlement_window == ((t.exchange_time_ns >= start) & (t.exchange_time_ns < end))).all()
+    assert "root/calendar.py" in rl.__doc__
+
+
+def test_Q3_a_message_with_no_size_keeps_no_size_with_its_own_count(built):
+    day, wide, book, mbo, aside, ctx, cols = built
+    assert all("messages_with_no_size" in m for m in mbo)
+    t = pq.read_table(rl.part_files(ROWS / day, "rows", day)[0], columns=["position_on_tape", "size", "row_label"]).to_pandas()
+    for w in wide[:10]:
+        lo = w["tick_position_on_tape"] - 49
+        win = t[(t.position_on_tape >= lo) & (t.position_on_tape <= w["tick_position_on_tape"]) & (t.row_label == "trade day")]
+        got = sum(m["messages_with_no_size"] for m in mbo if m["trade"] == w["trade"] and m["span"] == "last_50_ticks")
+        assert got == int(win["size"].isna().sum())
+
+
+def test_Q4_a_negative_gap_is_written_as_it_is_with_a_word(built):
+    day, wide, book, mbo, aside, ctx, cols = built
+    for k, w in enumerate(wide):
+        assert "gap_is_negative" in w
+        if w["gap_seconds_since_trade_before_ended"] is not None:
+            t = ctx.trades[k]
+            assert w["gap_seconds_since_trade_before_ended"] == (w["tick_received_ns"] - ctx.trades[k - 1]["end_received_ns"]) / 1e9
+            assert w["gap_is_negative"] == ("negative: the trade before's stored end moment is after the tick's received time" if w["gap_seconds_since_trade_before_ended"] < 0 else "not negative")
+
+
+def test_Q5_the_column_dictionary_is_the_union_of_every_lines_keys(built):
+    day, wide, book, mbo, aside, ctx, cols = built
+    extra = dict(wide[1], a_key_only_the_second_line_holds=1)     # change: the second real line gets one more key, named
+    assert rl.union_keys([wide[0], extra]) == list(wide[0]) + ["a_key_only_the_second_line_holds"]
