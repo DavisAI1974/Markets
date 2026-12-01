@@ -82,6 +82,13 @@ unchanged.
   better then that's the decision for that trade" (how the decider picks is still his). This holds over the adoption plan's "token-budgeted" context and "prioritize
   recent verified claims". NOT TOUCHED: what is known at a tick of the tape and the guard against knowing ahead where a trading environment is simulated or run;
   one heavy thing at a time on the machine (a machine's memory is not a token budget).
+  **A LIMIT THAT CUTS OFF A MESSAGE OR DROPS DATA IS LIFTED (Greg, 2026-12-01, thirty-eighth session: "Limits should be lifted if it cuts off messages or drops
+  data").** Wherever a figure in our own code, a brief or a plan cuts a message, a list, a text or a reason short, or lets a record fall away (a "first N", a
+  "top N" with only a count for the rest, a text cut at N characters, a list folded so two records become one, a document passed over because part of it was
+  read), the figure goes: everything is given, and what is too large for one message is written in parts and every part is taken. Where the limit is not ours
+  to lift (a model's longest answer, a tool that returns only part of a long file), the work is shaped so nothing is lost to it: one piece an answer, a long
+  file read to its end by its parts, and an answer that was cut off is never taken as whole and never lets an older one stand in its place: the piece is read
+  again.
 - **THE LOOP** (keep-if-better) is how a strategy is improved once the platform is in use, not the research: it works on a negative trade (a wrong decision),
   an undecided trade, and a trade skipped for want of a confident strategy for its type; one trade first, then whether the fix carries to other trades of its
   type and other trade days; judged on the type of trade it was made for. The skip criteria are worked out after the research.

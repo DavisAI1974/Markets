@@ -171,6 +171,13 @@ def columns_in_packet_kind(layer, columns):
     return {c: _KINDS[(layer, c)] for c in columns}
 
 
+def reading_key(question, row):
+    """The key of the readings kept for a call: the trade, the call's own received time AND THE PLACE of the message the call is
+    asked at (several messages may carry one received time; two of them never share a place), so a call never gets another
+    message's readings (reviewer 913, N1)."""
+    return (question["rule"], question["trade_id"], question["received"], None if row is None else row[rf.POSITION])
+
+
 class Decider:
     """The platform's `decider`: `.ask(question)` -> the answer. The second decider's program, as it stands."""
 
@@ -292,7 +299,7 @@ class Driver:
     def _read(self, question):
         """Every entry of the register read at this tick: (state, lines, entries). Kept for the call's own `hold`, so that the
         readings in the question and the answer are the same readings."""
-        key = (question["rule"], question["trade_id"], question["received"])
+        key = reading_key(question, self.cur_row)
         if getattr(self, "_read_key", None) == key:
             return self._read_value
         tick = self.tick
