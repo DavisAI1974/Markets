@@ -513,9 +513,11 @@ def _stated_counts(handbacks: list[str], wanted: list[str]) -> dict:
                     else:
                         stated.setdefault(r, None)           # cannot be told: never another piece's figure; an earlier clear statement stays
     out = {}
+    rng = {w: (re.search(r"#?(L\d+-L\d+)$", w) or [None, None])[1] for w in wanted}
     for w in wanted:
-        m = re.search(r"#?(L\d+-L\d+)$", w)
-        out[w] = stated.get(m.group(1)) if m else None
+        m = rng[w]
+        # a hand-back names a line range and no document: two asked pieces with one range (two documents) cannot be told apart
+        out[w] = stated.get(m) if m and sum(1 for v in rng.values() if v == m) == 1 else None
     return out
 
 
@@ -564,6 +566,10 @@ def take(transcript, pieces_file, out) -> Taken:
     for position, blocks, cut in reversed(found):                   # newest message first
         if cut is not None:
             named = [str(i).rsplit("#", 1)[-1] for i in cut]        # the piece ids the cut-off block names
+            if not cut:
+                raise schema.Refused(f"the reader's newest message with claims (message {position} of its plain messages) was cut off at the output limit "
+                                     "and names no piece: it may be the answer for a piece asked for, so no older answer is taken in its place: read the "
+                                     "piece again as smaller pieces")
             if any(i in wanted for i in cut):
                 raise schema.Refused(f"the reader's answer (message {position} of its plain messages) was cut off at the output limit: read the "
                                      "piece again as smaller pieces (an older answer is not taken in its place)")
@@ -573,7 +579,7 @@ def take(transcript, pieces_file, out) -> Taken:
         if not blocks:
             continue
         gone = [w.rsplit("#", 1)[-1] for w in wanted if w not in ids]
-        dup = any(len({p.get("piece") if isinstance(p, dict) else None for p in b["pieces"]}) != len(b["pieces"]) for b in blocks)
+        dup = any(sum(1 for p in b["pieces"] if isinstance(p, dict) and p.get("piece") == w) > 1 for b in blocks for w in wanted)   # an asked piece twice in a block
         extra = list(dict.fromkeys(str(i).rsplit("#", 1)[-1] for i in ids if i not in wanted))
         if not gone and not dup:
             for w in wanted:                                        # one piece written in two blocks of ONE message: the same words once, never a pick

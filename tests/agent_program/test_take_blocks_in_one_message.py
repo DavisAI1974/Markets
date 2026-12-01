@@ -157,3 +157,34 @@ def test_g2_two_pieces_in_the_pieces_file_answered_in_two_blocks_of_one_message_
     got = extract.take(one, pf, tmp_path / "two.json")
     taken = json.loads((tmp_path / "two.json").read_text(encoding="utf-8"))
     assert [p["piece"] for p in taken["pieces"]] == [ids[0], ids[2]] and got.also_held == [SHORT[1]]
+
+
+# ---- H1, H2 (reviewer 911's points 1 and 2 on the lines 32c94f2 wrote) ----
+def test_h1_a_newest_message_cut_off_before_it_names_any_piece_is_refused_and_no_older_answer_stands_in_its_place(real, tmp_path):
+    d, t, rows, msgs, blocks, ids = real
+    # change: the real transcript with one assistant message added at the end: its text is `{"pieces": [{"claims": [` (the cut falls before any
+    # piece id), its stop_reason max_tokens; the real older whole answers stay as they are
+    last = max(i for i, r in enumerate(rows) if r.get("type") == "assistant")
+    extra = json.loads(json.dumps(rows[last]))
+    extra["message"]["content"] = [{"type": "text", "text": '{"pieces": [{"claims": [{"line_start": 9'}]
+    extra["message"]["stop_reason"] = "max_tokens"
+    cut = write(tmp_path, [json.loads(json.dumps(r)) for r in rows] + [extra], "cut-nameless.jsonl")
+    for i, pid in enumerate(ids):
+        with pytest.raises(schema.Refused) as e:
+            extract.take(cut, pieces_file(tmp_path, pid, f"p{i}"), tmp_path / f"o{i}.json")
+        assert "cut off at the output limit" in str(e.value) and "names no piece" in str(e.value) and not (tmp_path / f"o{i}.json").exists()
+
+
+def test_h2_a_doubled_entry_for_another_piece_does_not_refuse_the_asked_piece_and_a_doubled_asked_piece_is_refused(real, tmp_path):
+    d, t, rows, msgs, blocks, ids = real
+    one = only_first_message(rows, msgs)
+    i, j = msgs[0]
+    row = one[i - sum(1 for a, _ in msgs if a < i)]
+    a, b = blocks[0]["pieces"][0], blocks[1]["pieces"][0]
+    # change: the first message's text is ONE claims JSON holding the entries [A, B, B]: B (another piece) written twice
+    row["message"]["content"][j]["text"] = json.dumps({"pieces": [a, b, b]})
+    f = write(tmp_path, one, "abb.jsonl")
+    got = extract.take(f, pieces_file(tmp_path, ids[0], "pa"), tmp_path / "oa.json")
+    assert list(got) == [(ids[0], len(a["claims"]))] and got.also_held == [SHORT[1]]
+    with pytest.raises(schema.Refused):
+        extract.take(f, pieces_file(tmp_path, ids[1], "pb"), tmp_path / "ob.json")           # the asked piece itself written twice

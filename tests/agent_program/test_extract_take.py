@@ -306,3 +306,14 @@ def test_t9_one_whole_message_holding_entries_for_two_pieces_gives_each_piece_it
     with pytest.raises(schema.Refused) as e:
         extract.take(cutt, pf0, tmp_path / "z.json")
     assert "cut off" in str(e.value)
+
+
+def test_h3_two_asked_pieces_of_two_documents_with_one_line_range_are_not_given_one_figure(kept):
+    d, reads = kept
+    real = handback_of(d / "run-0479.jsonl.gz")
+    a = [p["piece"] for p in json.loads(reads[("0479", "DECISIONS-L10741-10843")][0].read_text())][0]
+    # change: a second asked piece with the same line range in ANOTHER document (the path of the first piece's id changed to another file)
+    b = a.replace("ROOT_GAMEPLAN_DECISIONS.md", "ANOTHER_DOCUMENT.md")
+    assert a != b
+    assert extract._stated_counts(real, [a]) == {a: 157}                                      # alone, the hand-back's figure is the piece's
+    assert extract._stated_counts(real, [a, b]) == {a: None, b: None}                          # the range is in two documents: no one figure for both
