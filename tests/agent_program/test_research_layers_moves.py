@@ -134,3 +134,72 @@ def test_T2_a_state_inside_counts_only_the_moves_of_that_state_and_the_states_co
             inside = int(base[base.state_kind == sk][f"n_went_on_{d}"].sum()) + int(base[base.state_kind == sk][f"n_over_{d}"].sum())
             assert inside == whole, (d, sk)                    # the three states of a kind cover every move of the whole
     assert (out / "research-layers-start-own-facts.csv").exists()
+
+
+# ---------------------------------------------------------------------------------------------------------------- T5 the exhaustion line's SHAPE before a first step (job START; what it tells of direction: job DIRECTION)
+def _plain_shape(m, rows, humps):
+    """A plain read for one move: the last read of the 20-second line before the first step, the hump under way (the last hump that began at or before that read on the side of its sign), the hump before it."""
+    before = [r for r in rows if r["moment_received_ns"] < m["onset_received_ns"] or (r["moment_received_ns"] == m["onset_received_ns"] and r["position_on_tape"] is not None and r["position_on_tape"] < m["onset_position_on_tape"])]
+    cur = before[-1] if before else None
+    v = None if cur is None or cur["nothing_traded"] else cur["flow"]
+    if v in (None, 0):
+        return None, None
+    side = "buy" if v > 0 else "sell"
+    under = [h for h in humps if h["began_received_ns"] <= cur["moment_received_ns"] and h["side"] == side][-1:]
+    return (under[0] if under else None), cur
+
+
+def test_T5_the_hump_under_way_and_the_hump_before_equal_a_plain_read_of_the_stored_humps(sample):
+    pick, (wide, book, mbo, aside, ctx) = sample
+    rows = pq.read_table(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet", columns=["moment_received_ns", "position_on_tape", "flow", "nothing_traded"]).to_pylist()
+    humps = pq.read_table(ROWS / DAY / "research-threads" / f"research-humps-{DAY}.parquet", columns=["hump", "side", "began_received_ns", "ended_received_ns", "how_it_began", "how_it_ended", "length_seconds", "furthest_flow", "began_on"]).to_pylist()
+    seen = 0
+    for m, w in zip(pick, wide):
+        h, cur = _plain_shape(m, rows, humps)
+        key = "shape | hump under way at the tick before | "
+        assert w[key + "yes or no"] == ("yes" if h else "no")
+        if h:
+            seen += 1
+            assert h["ended_received_ns"] is None or h["ended_received_ns"] > cur["moment_received_ns"]            # the hump found is really still going: the stored end lies after the read
+            assert w[key + "side"] == ("own" if (h["side"] == "buy") == (m["side"] == "buy") else "other")
+            assert w[key + "how it began"] == h["how_it_began"] and w[key + "began on"] == h["began_on"]
+            assert abs(w[key + "seconds so far"] - (cur["moment_received_ns"] - h["began_received_ns"]) / 1e9) < 1e9 and w[key + "ticks so far"] >= 1
+            before = [x for x in humps if x["hump"] == h["hump"] - 1]
+        else:
+            before = [x for x in humps if x["ended_received_ns"] is not None and x["ended_received_ns"] <= (cur["moment_received_ns"] if cur else 0)][-1:]
+        if before:
+            assert w["shape | hump before | how it ended"] == before[0]["how_it_ended"] and w["shape | hump before | length seconds"] == before[0]["length_seconds"]
+    assert seen > 30
+    for span in rl.SPAN_NAMES:
+        assert all(f"shape | crossings of zero | {span}" in w for w in wide)
+
+
+def test_T5_the_crossings_of_zero_in_a_span_equal_a_plain_count_of_sign_changes_of_the_stored_reads(sample):
+    pick, (wide, book, mbo, aside, ctx) = sample
+    pr = lm.PREP_CACHE["prep"]
+    rows = pq.read_table(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet", columns=["moment_received_ns", "position_on_tape", "flow", "nothing_traded"]).to_pylist()
+    for k in (3, 60, 120):
+        tick, prev_end = pr.ticks[k]
+        spans = rl.span_bounds(ctx, tick, prev_end)
+        m = pick[k]
+        for name in ("last_20s", "last_60s", "last_100_ticks"):
+            lo, hi, _ = spans[name]
+            if hi < lo:
+                continue
+            reads = [r for r in rows if r["moment_received_ns"] >= int(ctx.recv[lo]) and (r["moment_received_ns"] < m["onset_received_ns"] or (r["moment_received_ns"] == m["onset_received_ns"] and r["position_on_tape"] is not None and r["position_on_tape"] < m["onset_position_on_tape"]))]
+            signs = [1 if r["flow"] > 0 else -1 for r in reads if not r["nothing_traded"] and r["flow"] not in (None, 0)]
+            assert wide[k][f"shape | crossings of zero | {name}"] == sum(1 for a, b in zip(signs, signs[1:]) if a != b), (k, name)
+
+
+def test_T5_the_start_laying_carries_the_shape_readings_and_a_table_of_its_own_lays_up_against_down(start_laid):
+    layers, out, got = start_laid
+    t = pq.read_table(out / "research-layers-start-laid.parquet", columns=["reading"]).to_pandas()
+    assert t.reading.str.startswith("shape | hump under way at the tick before").any() and t.reading.str.startswith("shape | crossings of zero").any()
+    d = pq.read_table(out / "research-layers-start-direction.parquet").to_pandas()
+    assert set(d.move_kind) == {"trade leg"} and set(d.state_kind) == {"all", *lm.STATES}
+    assert d.reading.str.startswith("shape | hump under way").any()
+    for dd in DAYS:
+        md = lm.MoveDay(layers, dd, "trade leg")
+        one = d[(d.state_kind == "all") & (d.kind == "amount") & (d.reading_number == 0)]
+        assert int(one[f"n_up_{dd}"].sum()) == int((md.direction == "up").sum()) and int(one[f"n_down_{dd}"].sum()) == int((md.direction == "down").sum())
+    assert "DIRECTION" in lm.SHAPE_NOTE
