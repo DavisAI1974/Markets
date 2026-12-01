@@ -163,3 +163,9 @@ def test_M9_every_reading_is_laid_on_every_other_trade_day_every_candidate_is_wr
     assert rc._lean_cells([["a", 5, 5]]) == {("a",): 2}
     src = (SRC / "research_combine.py").read_text()
     assert "next_four" not in src and "candidates_32_list" in src
+
+
+def test_M10_a_group_whose_lines_hold_one_result_is_written_with_that_word():
+    src = (SRC / "research_split.py").read_text()
+    assert "if on and ended:" not in src
+    assert 'one_result' in src and "the group holds one result only" in src
