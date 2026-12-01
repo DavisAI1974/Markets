@@ -94,6 +94,9 @@ THIRDS_NOTE = ("the three groups by place by length in the direction (1 = the sh
                "the middle the rest, so a third is up to rounding")
 FIRST_TWENTY_NOTE = ("the twenty second pieces listed are a bound on the laying (the first twenty of the order are counted on another trade day), "
                      "not a finding: the whole order is kept in research-combine-order-*.csv")
+TWO_TICK_COUNTS_NOTE = ("TWO WAYS OF COUNTING TICKS, both stand, neither is the other: the LENGTH in ticks (`length_ticks`, `third_by_ticks`) counts the rows the rows gate passes from the start to the end; "
+                        "a MARK (50, 100, 200, 400, 800 ticks after the start) and 'twice the mark' count ALL stored rows of the daily file after the start, gated or not (a mark row that is not a gated tick "
+                        "is counted out and said in `left_out`). A trade open at a mark by the one count may be ended by the other")
 TICKS_NOTE = ("length in ticks counts the ticks the rows gate passes (the same ticks research_sheet counts) from the start tick to the end tick, "
               "both ends in; where no end position is stored, to the last such tick at or before the end moment")
 
@@ -652,7 +655,7 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
                                  "the platform's own saying at the start tick is in the readings named 'in the platform's own table at the start tick'",
         readings=len([k for k in pieces if k not in TRADE_FIELDS and not k.endswith(FIGURE)]), base_parts=parts, base_tag=tag,
         early_reads=early_reads, early_reads_is="a count of the line's reads after the start, Greg's to change (--early-reads)",
-        why_the_tape_speed=WHY_TAPE_SPEED, words_placed_among_the_days_trades=WORDS_PLACED_NOTE, readings_whose_word_is_known_only_afterwards=sorted(words_placed_among_the_day(pieces)),
+        two_tick_counts=TWO_TICK_COUNTS_NOTE, why_the_tape_speed=WHY_TAPE_SPEED, words_placed_among_the_days_trades=WORDS_PLACED_NOTE, readings_whose_word_is_known_only_afterwards=sorted(words_placed_among_the_day(pieces)),
         lengths="the length in ticks of the daily file (its rows from the start to the end, both counted), in tape trades (both ends counted) and in seconds; every count is given by all three, ticks first",
         lean_rule="the stated rule" if single_rule else "the side with more trades on this trade day",
         exceptions=both(lambda m: {d: len(exceptions[m][d]) for d in ("up", "down")}), the_order_is=ORDER_ONLY,
@@ -1071,7 +1074,7 @@ def run_marks(day, rows_folder, arcs_folder, after_folder, out, marks=MARKS, dep
         for q in made:
             q.unlink(missing_ok=True)
         raise
-    receipt = dict(words_placed_among_the_days_trades=WORDS_PLACED_NOTE,
+    receipt = dict(two_tick_counts=TWO_TICK_COUNTS_NOTE, words_placed_among_the_days_trades=WORDS_PLACED_NOTE,
         what="the readings made while a trade is open, laid against the program's result and the quote's own; counts only; PROVISIONAL AND GROSS",
         trade_day=day, marks=list(marks), marks_are="counts of ticks of the daily file after the trade's start, Greg's to change (--marks)",
         depth_bound=depth, depth_bound_is="a bound on the work, not a finding", why_two_results=WHY_TWO_RESULTS,

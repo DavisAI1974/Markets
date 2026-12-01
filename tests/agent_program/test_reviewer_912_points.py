@@ -169,3 +169,11 @@ def test_M10_a_group_whose_lines_hold_one_result_is_written_with_that_word():
     src = (SRC / "research_split.py").read_text()
     assert "if on and ended:" not in src
     assert 'one_result' in src and "the group holds one result only" in src
+
+
+def test_M11_the_two_ways_of_counting_ticks_are_named_beside_each_other():
+    from tools.decider import research_combine as rc
+    note = rc.TWO_TICK_COUNTS_NOTE
+    assert "mark" in note and "rows gate" in note and "ALL stored rows" in note and "third_by_ticks" in note
+    src = (SRC / "research_combine.py").read_text()
+    assert src.count("two_tick_counts=TWO_TICK_COUNTS_NOTE") == 2
