@@ -147,9 +147,9 @@ def test_a_sentence_is_looked_up_by_its_own_numbers_and_names(graph):
     # in handoff X: "builder 102,225 of 300,000; reviewer 187,551 of 250,000" (the agent budgets left)
     r = grounding.check_text(store, "The builder has 102,225 of 300,000 left and the reviewer 187,551 of 250,000.", dirs)
     assert r["decision"] == "read" and "reviewer must read" in r["reason"]
-    top = store.node(r["supporting_candidates"][0]["claim"])["attrs"]
-    assert "102,225 of 300,000" in top["quote"]
-    assert r["supporting_candidates"][0]["where"].endswith("NEXT_SESSION_HANDOFF_20261124X.md:86")
+    # no ranking: the candidates stand in the documents' own order, so the claim of line 86 is one of them, not "the first"
+    found = [c for c in r["supporting_candidates"] if "102,225 of 300,000" in (store.node(c["claim"])["attrs"].get("quote") or "")]
+    assert found and any(c["where"].endswith("NEXT_SESSION_HANDOFF_20261124X.md:86") for c in found)
     # a figure of the decisions file (line 6102: the dipoles of the four trade days) is not in the graph until that read is loaded
     sentence = "The four trade days hold 741, 833, 741 and 863 dipoles."
     before = grounding.check_text(store, sentence, dirs)

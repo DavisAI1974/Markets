@@ -6,7 +6,7 @@
 
 NOTHING IS LEFT OUT AND NOTHING IS RANKED (Greg, 2026-11-30: "There's no ranking"; "Don't leave anything out!! ... token budget
 doesn't apply to the build"; "date should not matter"; "the newer statement shouldn't necessarily be over the other"). Earlier
-this module cut claims to a token budget, called a claim last when a later one stood over it, folded claims that said the same
+this module cut claims to a token budget, folded claims that said the same
 words into one line and ordered claims by date, by how many documents restate them, by how many words of the task they held.
 All of that is gone.
 
@@ -18,7 +18,7 @@ What it does:
   2. Writes each reached claim whole: its own words, its source file and line, who said it, and its date as a fact beside it
      (the date orders nothing and decides nothing; the reader weighs it). A claim carries the marks the graph holds about it as
      facts: a reading and not a measurement; a check on record that found a figure not on its lines, or his name not on its
-     lines; and the tastytrade platform marks (parked, or names that platform). None of these calls a claim last or leaves it out.
+     lines; and the tastytrade platform marks (parked, or names that platform). None of these sets a claim over another or leaves it out.
   3. The ORDER is the documents' own: a source document, then its lines in order, then the claim id. It is a reading order and
      it ranks nothing. Claims that name the same thing and differ (a CONTRADICTS link between claims that are both
      in the text) are written together under one plain heading "these differ; both stand", each with its date and source; the

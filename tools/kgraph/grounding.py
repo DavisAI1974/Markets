@@ -269,7 +269,7 @@ def _tokens(text: str) -> tuple[list[str], list[str]]:
     return numbers, [w for w in dict.fromkeys(words) if w not in STOP and not w.isdigit()]
 
 
-def check_text(store: GraphStore, text: str, dirs: dict | None = None, top: int = 8) -> dict:
+def check_text(store: GraphStore, text: str, dirs: dict | None = None, top: int | None = None) -> dict:
     """A sentence from a plan, a report or a synthesis that is not a node yet: which claims of the
     graph carry its own numbers and names. Every number in the sentence must be in a claim for that
     claim to count. The candidates are listed by how many of the sentence's words each one carries
@@ -297,7 +297,11 @@ def check_text(store: GraphStore, text: str, dirs: dict | None = None, top: int 
                       "said_by": a.get("said_by"), "inference": a["inference"],
                       "numbers_carried": n_hit, "words_carried": w_hit,
                       "platform_issue": c["id"] in tied})
-    cands.sort(key=lambda x: (x["platform_issue"], -len(x["words_carried"]), x["inference"], x["claim"]))
+    def _position(x):                                     # the documents' own order: a source document, its lines, the claim id
+        a = store.node(x["claim"])["attrs"]
+        src = a.get("source") or ""
+        return (src.split(":", 2)[2] if src.count(":") >= 2 else (src or "no source"), a.get("line_start") or 0, x["claim"])
+    cands.sort(key=_position)
     target = {"id": "text:" + sha(text), "rev": 0, "type": "text", "attrs": {"text": text}}
     observed, open_, required, reason = [], [], [], None
     usable = [c for c in cands if not c["platform_issue"]]
@@ -331,8 +335,8 @@ def check_text(store: GraphStore, text: str, dirs: dict | None = None, top: int 
     if decision is None:
         decision = "revise"
     res = _result(target, checked, observed, open_, [], required, reason, decision=decision)
-    res["supporting_candidates"] = cands[:top]
-    res["candidates_not_shown"] = max(0, len(cands) - top)
+    res["supporting_candidates"] = cands if top is None else cands[:top]
+    res["candidates_not_shown"] = 0 if top is None else max(0, len(cands) - top)
     return res
 
 
