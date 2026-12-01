@@ -39,3 +39,33 @@ def test_M1_the_laid_and_lean_files_of_the_start_hold_no_reading_placed_among_th
     both = {r["reading"] for r in before} | {r["reading"] for r in after}
     assert both == set(pb.readings(lines[0], before_only=False))
     assert pb.AFTERWARDS_FILE_NOTE and "known only afterwards" in pb.AFTERWARDS_FILE_NOTE
+
+
+def _light_trades(day):
+    import pyarrow.parquet as pq
+    arcs = {r["trade"]: r for r in pq.read_table(ROWS / day / "afterwards" / "exhaustion-shapes" / f"research-exhaustion-arcs-{day}.parquet", columns=["trade", "direction", "onset_received_ns"]).to_pylist()}
+    prog = pq.read_table(ROWS / day / "crypto-ng-tick" / f"crypto-ng-tick-program-trades-{day}.parquet", columns=["trade", "onset_position_on_tape"]).to_pylist()
+    return [dict(arcs[p["trade"]], onset_position_on_tape=p["onset_position_on_tape"]) for p in prog]
+
+
+@needs_files
+def test_M2_the_start_read_of_the_line_is_placed_by_tape_position_as_the_tick_before_the_start_and_the_words_placed_among_the_day_are_named():
+    import numpy as np
+    import pyarrow.parquet as pq
+    from tools.decider import research_combine as rc
+    day = "20231002"
+    trades = _light_trades(day)
+    got = rc.after_the_start(ROWS / day, day, trades, 10)
+    figure = got[rc.TAPE_SPEED + rc.FIGURE]
+    line = pq.read_table(ROWS / day / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{day}.parquet", columns=["moment_received_ns", "position_on_tape", "bought", "sold"]).to_pylist()
+    reads = pb.Reads(ROWS / day / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{day}.parquet")
+    differ = 0
+    for t, v in zip(trades, figure):
+        ok = np.nonzero((reads.m < t["onset_received_ns"]) | ((reads.m == t["onset_received_ns"]) & (reads.pos >= 0) & (reads.pos <= t["onset_position_on_tape"])))[0]
+        i = int(ok[-1]) if len(ok) else 0
+        assert v == line[i]["bought"] + line[i]["sold"], t["trade"]
+        old = max(int(np.searchsorted(reads.m, t["onset_received_ns"], "right")) - 1, 0)
+        differ += old != i
+    assert differ == 26                       # reviewer 912: 26 of 1,794 trades of 2023-10-02 read a line read lying after the start tick
+    assert rc.words_placed_among_the_day(got) == {rc.early_name(10), rc.seconds_name(10), rc.TAPE_SPEED}
+    assert "known only afterwards" in rc.WORDS_PLACED_NOTE and "known_only_afterwards" in rc.ORDER_WORD_COLUMN
