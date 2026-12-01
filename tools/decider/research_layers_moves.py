@@ -71,12 +71,13 @@ def first_of_each_kind(moves, n):
 
 
 def load_tapes(folder, day):
+    rl.refuse_unseen([day])
     return np.asarray(pq.read_table(Path(folder) / "crypto-ng-tick" / f"crypto-ng-tick-tape-trades-{day}.parquet", columns=["position_on_tape"]).column(0).to_numpy(), np.int64)
 
 
 def load_legs(folder, day, n):
-    rl.refuse_unseen([day])
     """The trade leg under way at each row (momentum): direction and steps so far, by row index."""
+    rl.refuse_unseen([day])
     fs = rl.part_files(folder, "calc-leg_peaks", day)
     t = pa.concat_tables([pq.read_table(f, columns=["leg_direction", "leg_steps"]) for f in fs]).slice(0, n)
     return np.array(t.column(0).to_pylist(), dtype=object), np.array([-1 if x is None else x for x in t.column(1).to_pylist()], np.int64)
@@ -209,8 +210,11 @@ def shape_for(pr, ctx, k, tick):
         for n in names:
             L[key + n] = None
         # the hump before: where the line stood at zero or empty the last hump begun had ended (the line itself shows it); otherwise it is not decided
-        if answer == "no" and cur in (None, 0) and j >= 0:
-            jb, jb_why = j, "the last hump begun: the line stood at zero or empty at the read, so it had ended"
+        if answer == "no" and cur in (None, 0) and j >= 0 and int(r.m[i]) > int(pr.humps[j]["began_received_ns"]):
+            jb, jb_why = j, "the last hump begun: the line stood at zero or empty at the read, which lies after the hump's beginning moment, so it had ended"
+        elif answer == "no" and cur in (None, 0) and j >= 1:
+            # the last hump begun began at the read's OWN nanosecond (earlier on the tape than the read): it has begun and has not ended; the hump before is the one stored before it (the order proof shows it had ended)
+            jb, jb_why = j - 1, "the last hump begun began at the read's own nanosecond and has not ended: the hump before is the one stored before it (proved ended when the humps are loaded)"
         else:
             jb, jb_why = None, "not decided: no hump is under way and the line is not at zero"
     else:
@@ -230,6 +234,7 @@ def shape_for(pr, ctx, k, tick):
         L[key + "how it began"] = hh["how_it_began"]
         L[key + "began on"] = hh["began_on"]
         jb, jb_why = h - 1, "the hump stored before the one under way: it had ended before this one began (proved when the humps are loaded)"
+    L["shape | the last hump began at the read's own nanosecond"] = bool(answer == "no" and cur in (None, 0) and j >= 0 and int(r.m[i]) == int(pr.humps[j]["began_received_ns"]))
     key = "shape | hump before | "
     if jb is not None and jb >= 0:
         hb = pr.humps[jb]
@@ -247,6 +252,23 @@ def shape_for(pr, ctx, k, tick):
         signs = [1 if x > 0 else -1 for x in r.v["flow"][a:i + 1] if x not in (None, 0)]
         L[f"shape | crossings of zero | {name}"] = sum(1 for x, y in zip(signs, signs[1:]) if x != y)
     return L
+
+
+def moves_where_the_last_hump_began_at_the_reads_own_nanosecond(folder, day, moves=None):
+    """The moves whose read of the 20-second line before the first step is zero or empty and lies at the SAME nanosecond as the last hump's beginning (V1): counted from the stored tables."""
+    folder = Path(folder)
+    moves = moves if moves is not None else load_moves(folder, day)
+    humps = load_humps(folder, day)
+    r = pb.Reads(folder / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{day}.parquet")
+    began = np.array([h["began_received_ns"] for h in humps], np.int64)
+    n = 0
+    for m in moves:
+        i = r.before(m["onset_received_ns"], m["onset_position_on_tape"])
+        if i < 0 or r.v["flow"][i] not in (None, 0):
+            continue
+        j = int(np.searchsorted(began, int(r.m[i]), "right")) - 1
+        n += 1 if j >= 0 and int(r.m[i]) == int(began[j]) else 0
+    return n
 
 
 def _key_extra(t):
@@ -479,7 +501,7 @@ def own_facts_merged(kind, recs):
                 if chosen and len(set(chosen.values())) > 1:
                     lacking = [d for d in days if n not in where[d]]
                     out.append(dict(move_kind=kind, reading=n, state_kind=sk,
-                                    the_reading_is="the state's own fact again: one value inside each value of the state, on all three trade days" if not lacking else
+                                    the_reading_is=f"the state's own fact again: one value inside each value of the state, on {'all three trade days' if len(days) == 3 else 'the trade days laid (' + ' '.join(days) + ')'}" if not lacking else
                                     f"the state's own fact again on the trade days that have the reading; trade days {' '.join(lacking)} do not have it (it reads none there)"))
     return out
 
@@ -741,17 +763,19 @@ def prove_tape_words(cols):
     return len(own_other_columns(cols))
 
 
-def columns_by_when_known(files):
+def columns_by_when_known(files, run_files=()):
     """S-B and U3: EVERY column of EVERY file the run writes (`files` = {file name: columns}), each with its file and its class: known at the tick before the first step | needs the move's direction (known at the
     first step) | known only afterwards. The own/other columns say their tape-words column only because the run has proved it (`prove_tape_words`)."""
     rows = []
     for fname, cols in files.items():
         afterwards = fname.startswith(AFTERWARDS + "/")
-        tape = dict(own_other_columns(cols)) if not afterwards else {}
+        tape = dict(own_other_columns(cols)) if not afterwards and fname not in run_files else {}
         if tape:
             prove_tape_words(cols)
         for c in cols:
-            if afterwards:
+            if fname in run_files:
+                rows.append((c, fname, "how the run went: not a reading; written when the run ends", "a disposition, a count or a key of the run itself"))
+            elif afterwards:
                 rows.append((c, fname, "known only afterwards", "the steps of a move are its result, or a count of moves by how they ended"))
             elif c in KEY_COLUMNS or c in tape:
                 rows.append((c, fname, "needs the move's direction (known at the first step)",
@@ -774,7 +798,7 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
     pr = prepare_moves(rows_root, day, moves, first_trades=len(moves) if first_of_each_kind_n else None)
     counts = dict(wide=0, book=0, mbo=0, aside=0)
     began = time.time()
-    unseen = mismatched = 0
+    unseen = mismatched = same_ns = 0
     part = 0
     aside_all, wide_columns, book_columns, mbo_columns = [], [], [], []
     for lo in range(0, len(moves), CHUNK):
@@ -788,6 +812,7 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
                 mbo += ml
                 unseen += w["carry_unseen_orders"]
                 mismatched += 0 if w["book_matches_the_row_totals"] else 1
+                same_ns += 1 if w["shape | the last hump began at the read's own nanosecond"] else 0
         wide_columns = list(dict.fromkeys(wide_columns + [c for w in wide for c in w]))
         book_columns = list(dict.fromkeys(book_columns + [c for w in book[:1] for c in w]))
         mbo_columns = list(dict.fromkeys(mbo_columns + [c for w in mbo for c in w]))
@@ -817,18 +842,12 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
                 w.writerow([day, kind, direction, open_end.get((kind, direction), 0)])
     t4 = no_move_ticks(folder, day)
     (out / AFTERWARDS / f"research-layers-moves-{day}-no-move-ticks.json").write_text(json.dumps(dict(trade_day=day, job=JOB, counts_only=True, **t4), indent=1))
-    with open(out / "columns-by-when-known.csv", "w", newline="") as fh:
-        w = csv.writer(fh, lineterminator="\n")
-        w.writerow(["column", "file", "when its value is known", "note"])
-        w.writerows(columns_by_when_known({"research-layers-moves-<day>-part*.parquet": wide_columns, "research-layers-moves-<day>-book-part*.parquet": book_columns,
-                                           "research-layers-moves-<day>-mbo-part*.parquet": mbo_columns, "afterwards/research-moves-steps-<day>.parquet": list(steps[0]) if steps else [],
-                                           "afterwards/research-moves-open-at-the-end-<day>.csv": OPEN_AT_THE_END_COLUMNS}))
     agree = step_agreement(steps)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     counts["peak_memory_mb"] = peak
     clean = counts["aside"] == 0 and unseen == 0 and mismatched == 0 and counts["wide"] == len(moves)
     rec = dict(trade_day=day, job=JOB, moves=len(moves), lines=dict(wide=counts["wide"], book=counts["book"], mbo=counts["mbo"], steps=counts["steps"]), moves_without_a_line=counts["aside"],
-               carry_unseen_orders=unseen, book_differs_from_the_rows_totals=mismatched, hump_reads_proved_not_empty_zero_or_on_the_other_side=pr.hump_reads_proved,
+               carry_unseen_orders=unseen, book_differs_from_the_rows_totals=mismatched, hump_reads_proved_not_empty_zero_or_on_the_other_side=pr.hump_reads_proved, moves_where_the_last_hump_began_at_the_reads_own_nanosecond=same_ns,
                seconds=round(time.time() - began, 1), peak_memory_mb=round(peak, 1),
                verdict="clean: every move has its line, no order unseen, the carried book equals the rows' totals at every tick" if clean else "NOT clean: see the counts above",
                part_run_first_of_each_kind=first_of_each_kind_n)
@@ -837,6 +856,21 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
     after = dict(trade_day=day, second_step_moment_against_the_stored_one=agree, moves_open_at_the_end={f"{k[0]} | {k[1]}": v for k, v in open_end.items()}, no_move_ticks=t4)
     (out / AFTERWARDS / f"research-layers-moves-{day}-receipt-afterwards.json").write_text(json.dumps(after, indent=1))
     rec = dict(rec, **{k: v for k, v in after.items() if k != "trade_day"})        # returned whole to the caller; written in two places
+    # EVERY file the run writes is in the columns table, its columns taken from the files' own schemas over every part (and the keys of the json files)
+    parts = lambda pat: list(dict.fromkeys(c for f in sorted(out.glob(pat)) for c in pq.read_schema(f).names))
+    keys = lambda f: list(json.loads(Path(f).read_text()))
+    files = {"research-layers-moves-<day>-part*.parquet": parts(f"research-layers-moves-{day}-part*.parquet"), "research-layers-moves-<day>-book-part*.parquet": parts(f"research-layers-moves-{day}-book-part*.parquet"),
+             "research-layers-moves-<day>-mbo-part*.parquet": parts(f"research-layers-moves-{day}-mbo-part*.parquet"),
+             "afterwards/research-moves-steps-<day>.parquet": pq.read_schema(out / AFTERWARDS / f"research-moves-steps-{day}.parquet").names, "afterwards/research-moves-open-at-the-end-<day>.csv": OPEN_AT_THE_END_COLUMNS,
+             "research-layers-moves-<day>-set-aside.csv": ["move_number", "move_kind", "move_direction", "first_step_position", "reason"],
+             "research-layers-moves-<day>-receipt.json": keys(out / f"research-layers-moves-{day}-receipt.json"),
+             "afterwards/research-layers-moves-<day>-receipt-afterwards.json": keys(out / AFTERWARDS / f"research-layers-moves-{day}-receipt-afterwards.json"),
+             "afterwards/research-layers-moves-<day>-no-move-ticks.json": keys(out / AFTERWARDS / f"research-layers-moves-{day}-no-move-ticks.json"),
+             "columns-by-when-known.csv": ["column", "file", "when its value is known", "note"]}
+    with open(out / "columns-by-when-known.csv", "w", newline="") as fh:
+        w = csv.writer(fh, lineterminator="\n")
+        w.writerow(["column", "file", "when its value is known", "note"])
+        w.writerows(columns_by_when_known(files, run_files={"research-layers-moves-<day>-set-aside.csv", "research-layers-moves-<day>-receipt.json", "columns-by-when-known.csv"}))
     del pr
     gc.collect()
     return rec
