@@ -180,7 +180,7 @@ def build(store: GraphStore, task: str | None, budget_tokens: int | None = None,
         seen = ev["attrs"].get("what_was_observed") or []
         seen = [seen] if isinstance(seen, str) else seen
         figs = list(dict.fromkeys(m for t in seen for m in re.findall(r"\d[\d,]*(?:\.\d+)?", str(t))))
-        return ", ".join(figs) if figs else "; ".join(str(t) for t in seen)[:160]
+        return ", ".join(figs) if figs else "; ".join(str(t) for t in seen)
 
     marks: dict[str, list[str]] = {}
     for cid, c in claims.items():
@@ -231,12 +231,10 @@ def build(store: GraphStore, task: str | None, budget_tokens: int | None = None,
         return (doc_of(cid), a.get("line_start") or 0, cid)
 
     # the units of the body, in the documents' own order: a group that differs, or one claim of a document
-    single = sorted((c for c in reached if c not in group_of), key=position)
-    units: list[tuple[str, list[str]]] = []
-    for g in sorted(groups, key=lambda g: position(min(g, key=position))):
-        units.append(("differ", sorted(g, key=position)))
-    for c in single:
-        units.append(("claim", [c]))
+    # a group that differs stands at the place of its FIRST member in that order, among the claims of the documents, not before them all
+    units: list[tuple[str, list[str]]] = [("differ", sorted(g, key=position)) for g in groups]
+    units += [("claim", [c]) for c in reached if c not in group_of]
+    units.sort(key=lambda u: position(u[1][0]))
     written = [c for kind, ids in units for c in ids]
 
     not_read = [t["attrs"] for t in store.nodes("Task") if t["attrs"]["state"] == "not_extracted"]
@@ -285,7 +283,7 @@ def build(store: GraphStore, task: str | None, budget_tokens: int | None = None,
             r = t["attrs"].get("reason") or "no reason on the Task line"
             why[r] = why.get(r, 0) + 1
         foot.append(f"- {len(thrown)} claims a reader returned were not believed as they are; they are kept as Task "
-                    "lines. By reason: " + "; ".join(f"{n} {r}" for r, n in sorted(why.items(), key=lambda x: (-x[1], x[0]))) + ".")
+                    "lines. By reason: " + "; ".join(f"{n} {r}" for r, n in sorted(why.items())) + ".")
     if evaluations:
         by_dec: dict[str, int] = {}
         for e in evaluations:

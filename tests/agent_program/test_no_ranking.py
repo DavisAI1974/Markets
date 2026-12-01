@@ -22,7 +22,7 @@ CLEAN = "9a224bdb"
 HAD = "12d680ef^"
 KGRAPH = Path(__file__).resolve().parents[2] / "tools" / "kgraph"
 TYPE = "SUPER" + "SEDES"            # the plan's own name for the type; written apart so this file does not hold the word whole
-OWNED_BY_OTHERS = {"context.py"}     # builder 491's module (and its check file): not touched here
+OWNED_BY_OTHERS = set()              # context.py is in the scan now: its claim-over-claim link code is gone (bdb2c55)
 
 
 def _archive(commit, dest):
@@ -44,10 +44,11 @@ def test_no_link_between_two_claims_sets_one_over_the_other_in_the_graph_as_it_s
 
 
 def test_no_module_of_the_graph_tools_writes_or_defines_a_function_that_writes_such_a_link():
-    bad = []
+    bad, scanned = [], []
     for f in sorted(KGRAPH.glob("*.py")):
         if f.name in OWNED_BY_OTHERS or f.name == "schema.py":                       # schema.py keeps the type's name, as the plan gives it
             continue
+        scanned.append(f.name)
         tree = ast.parse(f.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in ("supersede", "consolidate", "apply_parts"):
@@ -59,6 +60,7 @@ def test_no_module_of_the_graph_tools_writes_or_defines_a_function_that_writes_s
                 if any(n.split(".")[-1].startswith("consolidate") for n in names if n):
                     bad.append(f"{f.name}:{node.lineno} imports a consolidation module")
     assert bad == []
+    assert "context.py" in scanned and "grounding.py" in scanned and "read_driver.py" in scanned        # context.py is scanned like the rest (H12)
     assert not list(KGRAPH.glob("consolidate*")) and not list(KGRAPH.glob("CONSOLIDATION*"))
 
 

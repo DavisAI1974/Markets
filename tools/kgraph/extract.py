@@ -123,7 +123,7 @@ Each claim is an object with exactly these fields:
   decision the lines say he made; a rule restated in someone else's prose is said_by null.
 - "said_on": a date as YYYY-MM-DD if the lines give one for this statement, else null.
 - "mentions": the names of things the claim is about, copied as written (file names, folders, branches,
-  commit ids, rule ids like CL14, stage numbers like "stage 4b", run folders, components). At most 6.
+  commit ids, rule ids like CL14, stage numbers like "stage 4b", run folders, components). All of them.
 
 Return: {"pieces": [{"piece": "<the piece id given below>", "claims": [ ... ]}, ...]}
 One entry in "pieces" for each piece below, in order, even when it has no claim.
@@ -501,7 +501,7 @@ def _stated_counts(handbacks: list[str], wanted: list[str]) -> dict:
         for line in text.splitlines():
             ms = list(re.finditer(_RANGES, line))
             for i, m in enumerate(ms):
-                tail = line[m.end():ms[i + 1].start() if i + 1 < len(ms) else len(line)][:200]
+                tail = line[m.end():ms[i + 1].start() if i + 1 < len(ms) else len(line)]
                 hit = re.search(_COUNTS, tail)
                 if not hit or "Tool calls" in tail[:hit.end()]:
                     continue
@@ -618,7 +618,7 @@ def _prepare_piece(dirs, piece) -> dict:
     """Everything a piece needs, checked: raises Refused before anything is written."""
     m = re.fullmatch(r"(src:([^:@]+):(.+))@([0-9a-f]{10})#L(\d+)-L(\d+)", str(piece.get("piece", "")))
     if not m:
-        raise schema.Refused(f"a returned piece has no usable id: {str(piece.get('piece'))[:80]}")
+        raise schema.Refused(f"a returned piece has no usable id: {str(piece.get('piece'))}")
     sid, repo, rel, cut_at = m.group(1), m.group(2), m.group(3), m.group(4)
     if repo not in dirs:
         raise schema.Refused(f"a returned piece names {repo}, which is not a checkout given here")
@@ -721,7 +721,7 @@ def load_result(store: GraphStore, dirs: dict[str, Path], result: dict, run: str
             new_claims.append(cid)
             edges.append(link("SUPPORTS", sid, cid, line_start=a, line_end=b))
             edges.append(link("PRODUCED", run, cid))
-            for name in (c.get("mentions") or [])[:6]:
+            for name in (c.get("mentions") or []):
                 if not isinstance(name, str) or not name.strip():
                     continue
                 eid = entity_id(name)

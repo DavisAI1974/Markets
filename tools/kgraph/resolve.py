@@ -131,7 +131,7 @@ def rule_merges(store: GraphStore, dirs: dict[str, Path]) -> tuple[list[dict], l
         if hits is not None:
             if len(hits) > 1:
                 unplaced.append({"entity": ent["id"], "name": name,
-                                 "why": f"{len(hits)} tracked files carry this name: " + ", ".join(f"{r}:{p}" for r, p in hits[:6])})
+                                 "why": f"{len(hits)} tracked files carry this name: " + ", ".join(f"{r}:{p}" for r, p in hits)})
                 continue
             repo, path = hits[0]
             if path.endswith(NEVER_READ):
@@ -299,7 +299,7 @@ def candidates(store: GraphStore) -> str:
             continue
         claims = by_ent.get(ent["id"], [])
         example = store.node(claims[0])["attrs"]["text"] if claims else ""
-        rows.append(f"{ent['id']} | {ent['attrs']['name']} | {len(claims)} | {example[:160]}")
+        rows.append(f"{ent['id']} | {ent['attrs']['name']} | {len(claims)} | {example}")
     return BRIEF + "\n" + "\n".join(rows) + "\n"
 
 

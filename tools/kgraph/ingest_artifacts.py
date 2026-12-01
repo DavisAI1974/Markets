@@ -359,16 +359,14 @@ def ingest(store: GraphStore, snap: dict) -> dict:
             "metrics": metrics, "listed": listed, "skipped": snap["skipped"], "runs_skipped": runs_skipped}
 
 
-def current_versions_lines(store: GraphStore, budget_tokens: int) -> list[str]:
-    """The CURRENT VERSIONS block of the session text, built from the Artifact nodes and nothing else.
-    The four branch lines and the closing sentence are NEVER cut. The block is held to 10 per cent of the
-    budget by cutting file lines (control files, decider programs) from the end; when any are cut, a line
-    says how many are not shown."""
-    from .context import CHARS_PER_TOKEN
+def current_versions_lines(store: GraphStore, budget_tokens: int | None = None) -> list[str]:
+    """The CURRENT VERSIONS block of the session text, built from the Artifact nodes and nothing else. EVERY line is given: the four
+    branch lines, every control file and decider program, the counts of the other sets and the closing sentence. No budget cuts it
+    (`budget_tokens` is accepted for the callers that still pass one, and ignored: Greg, 2026-12-01, "Limits should be lifted if it
+    cuts off messages or drops data")."""
     arts = {a["id"]: a for a in store.nodes("Artifact")}
     if not arts:
         return ["CURRENT VERSIONS: none on record (run tools.kgraph.ingest_artifacts)"]
-    limit = int(budget_tokens * CHARS_PER_TOKEN * 0.10)
     top = ["CURRENT VERSIONS (as last read into the graph):"]
     for repo, tag, label in LABELS:
         a = arts.get(f"artifact:{repo}:{tag}")
@@ -391,22 +389,7 @@ def current_versions_lines(store: GraphStore, budget_tokens: int) -> list[str]:
     order = ("rule files", "execution plans", "run plans", "plan files", "agent files")
     tail = ["- " + ", ".join(f"{sets.get(s, 0)} {s}" for s in order),
             "These are the versions as last read into the graph; check each with git before trusting it."]
-    shown = len(files)
-
-    def size(fl, hidden):
-        return sum(len(l) + 1 for l in top + fl + tail) + (160 if hidden else 0)
-    while shown and size(files[:shown], shown < len(files)) > limit:
-        shown -= 1
-    hidden = len(files) - shown
-    note = [f"- {hidden} control files and decider programs are not shown for want of budget "
-            "(the branch lines and the closing sentence are never cut)"] if hidden else []
-    # where the lines that are never cut (the branch lines, the note on what is not shown, the closing lines)
-    # are over a tenth of the budget by themselves, the block says so, with the two figures
-    kept_chars = sum(len(l) + 1 for l in top + files[:shown] + note + tail)
-    if kept_chars > limit:
-        note.append(f"- the branch lines are kept whole and, with the closing lines, take {kept_chars} characters, "
-                    f"more than their share of {limit} characters (a tenth of the budget of {budget_tokens} tokens)")
-    return top + files[:shown] + note + tail
+    return top + files + tail
 
 
 def main(argv=None) -> int:

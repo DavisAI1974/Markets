@@ -403,43 +403,22 @@ def test_the_block_is_counted_in_the_room_the_claims_are_chosen_from(world, monk
         assert with_block["included"] == without["included"], budget
 
 
-def test_at_a_small_budget_the_branch_lines_stay_and_the_file_lines_go(world):
-    lines = ingest_artifacts.current_versions_lines(world["store"], 1000)
-    assert len([l for l in lines if ": branch " in l and l.startswith("- ")]) == 4
-    assert not [l for l in lines if l.startswith("- tools/")]
-    # each control file (tools/ratchet/programs) and decider program (tools/decider/programs) is one hidden file line: 4 and 5 at ticket 25, 4 and 7 now
-    nfiles = sum(1 for d in ("tools/ratchet/programs", "tools/decider/programs") for p in os.listdir(MARKETS / d) if (MARKETS / d / p).is_file())
-    assert any(f"- {nfiles} control files and decider programs are not shown" in l and "never cut" in l for l in lines)
-    assert lines[-1].endswith("check each with git before trusting it.")
-    _held_to_a_tenth_or_says_it_is_not(lines, 1000)
-    assert any("branch lines are kept whole" in l for l in lines)       # four branch lines are over a tenth of 1,000 tokens
-
-
-def _held_to_a_tenth_or_says_it_is_not(lines, budget):
-    """At every budget the block is within a tenth of it, or one line says the branch lines are kept whole and
-    take more than their share, with the two figures: the characters of the lines never cut (the header, the
-    four branch lines, the note on what is not shown and the closing lines) and the tenth in characters. Then no file line is shown."""
-    limit = int(budget * context.CHARS_PER_TOKEN * 0.10)
-    said = [l for l in lines if "branch lines are kept whole" in l]
-    if sum(len(l) + 1 for l in lines) <= limit:
-        assert not said, budget
-        return
-    kept = [l for l in lines if l not in said]
-    kept_chars = sum(len(l) + 1 for l in kept)
-    assert len(said) == 1 and "more than their share" in said[0], budget
-    assert f"take {kept_chars} characters" in said[0] and f"{limit} characters" in said[0], (budget, said)
-    assert kept_chars > limit and not [l for l in lines if l.startswith("- tools/")], budget
-
-
-def test_current_versions_block_is_held_to_a_tenth_and_says_what_it_cut(world):
-    for budget in (1000, 1500, 1800, 2000, 2300, 2500, 3000):
-        lines = ingest_artifacts.current_versions_lines(world["store"], budget)
-        files = [l for l in lines if l.startswith("- tools/")]
-        assert any("not shown for want of budget" in l for l in lines)
-        assert len(files) < 9
-        _held_to_a_tenth_or_says_it_is_not(lines, budget)
+def test_at_any_budget_every_line_of_the_block_is_given_and_none_is_said_to_be_not_shown(world):
+    """(Was: held to a tenth of the budget and says what it cut.) Greg, 2026-12-01: "Limits should be lifted if it cuts off messages or drops
+    data": the block holds every control file and decider program whatever the budget, and the same lines at every budget."""
     full = ingest_artifacts.current_versions_lines(world["store"], 400000)
-    assert not any("not shown" in l for l in full)
+    nfiles = sum(1 for d in ("tools/ratchet/programs", "tools/decider/programs") for p in os.listdir(MARKETS / d) if (MARKETS / d / p).is_file())
+    assert len([l for l in full if l.startswith("- tools/")]) >= 8 and len(full) > 8
+    for budget in (None, 0, 1000, 1500, 1800, 2000, 2300, 2500, 3000):
+        lines = ingest_artifacts.current_versions_lines(world["store"], budget)
+        assert lines == full, budget                                                    # nothing hidden, whatever the budget
+        assert len([l for l in lines if ": branch " in l and l.startswith("- ")]) == 4
+        assert not any("not shown" in l or "branch lines are kept whole" in l for l in lines), budget
+        assert lines[-1].endswith("check each with git before trusting it.")
+
+
+def test_current_versions_block_names_every_file_with_its_version_and_author(world):
+    full = ingest_artifacts.current_versions_lines(world["store"], 400000)
     # change: the line for decider_v1.py named version 04f4378 and run:0087; it now names version 9173ca4 and run:0407 and
     # the basis [field] (ticket 49, run 407)
     assert any("decider_v1.py" in l and "9173ca4" in l and "run:0407" in l and "[field]" in l for l in full)

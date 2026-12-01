@@ -153,7 +153,7 @@ def _falsifiers(d: dict, where: str) -> list:
     out = []
     for f in v:
         if not (isinstance(f, dict) and str(f.get("observation", "")).strip() and str(f.get("record", "")).strip()):
-            raise schema.Refused(f"{where}: falsifiers entry needs both observation (what) and record (in which record): {str(f)[:80]}")
+            raise schema.Refused(f"{where}: falsifiers entry needs both observation (what) and record (in which record): {str(f)}")
         out.append({"observation": f["observation"].strip(), "record": f["record"].strip()})
     return out
 
@@ -243,7 +243,7 @@ def _ground(store: GraphStore, dirs: dict, g, i: int) -> dict:
     """Resolve one ground, or refuse naming rests_on[i]."""
     where = f"rests_on[{i}]"
     if not isinstance(g, dict) or "kind" not in g:
-        raise schema.Refused(f"{where}: a ground is an object with a kind (claim, rule or cited): {str(g)[:80]}")
+        raise schema.Refused(f"{where}: a ground is an object with a kind (claim, rule or cited): {str(g)}")
     k = g["kind"]
     if k == "claim":
         c = store.node(str(g.get("id")))
@@ -875,7 +875,7 @@ def undefended(store: GraphStore) -> list[str]:
             continue
         if not any(e["attrs"]["claim_revision"] == c["rev"] for e in challenges_of(store, c["id"])):
             fl = _falsifiers_line(c["attrs"])
-            out.append(f"{c['id']}  revision {c['rev']}  {c['attrs']['exact_claim'][:100]}" + (f"  [{fl}]" if fl else ""))
+            out.append(f"{c['id']}  revision {c['rev']}  {c['attrs']['exact_claim']}" + (f"  [{fl}]" if fl else ""))
     return out
 
 

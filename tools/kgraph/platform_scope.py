@@ -233,7 +233,7 @@ def main(argv=None) -> int:
     elif a.verb == "list":
         for nid, t in sorted(ties(store).items()):
             n = store.node(nid)
-            print(f"{nid} | {t['rule']} | {t['why']} | {(n['attrs'].get('text') or n['type'])[:110]}")
+            print(f"{nid} | {t['rule']} | {t['why']} | {(n['attrs'].get('text') or n['type'])}")
     elif a.verb == "brief":
         text = brief(store)
         Path(a.out).write_text(text, encoding="utf-8")
