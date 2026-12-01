@@ -156,6 +156,15 @@ def _plain_shape(m, rows, humps):
     return last[0], cur
 
 
+def moment_coincides(m, rows, humps):
+    """True where the moment-based plain read could differ from the line's own order: the read before the first step shares its nanosecond with a stored hump's beginning or end."""
+    before = [r for r in rows if r["moment_received_ns"] < m["onset_received_ns"] or (r["moment_received_ns"] == m["onset_received_ns"] and r["position_on_tape"] is not None and r["position_on_tape"] < m["onset_position_on_tape"])]
+    if not before:
+        return False
+    ns = before[-1]["moment_received_ns"]
+    return any(h["began_received_ns"] == ns or h["ended_received_ns"] == ns for h in humps)
+
+
 def test_T5_the_hump_under_way_and_the_hump_before_equal_a_plain_read_of_the_stored_humps(sample):
     pick, (wide, book, mbo, aside, ctx) = sample
     rows = pq.read_table(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet", columns=["moment_received_ns", "position_on_tape", "flow", "nothing_traded"]).to_pylist()
@@ -164,9 +173,7 @@ def test_T5_the_hump_under_way_and_the_hump_before_equal_a_plain_read_of_the_sto
     for m, w in zip(pick, wide):
         h, cur = _plain_shape(m, rows, humps)
         key = "shape | hump under way at the tick before | "
-        if w[key + "yes or no"] == lm.NOT_DECIDED:
-            continue                       # said in its own word and counted: the order inside one nanosecond cannot be decided
-        assert w[key + "yes or no"] == ("yes" if h else "no")
+        assert w[key + "yes or no"] == ("yes" if h else "no") or w["shape | the last hump began at the read's own nanosecond"] or moment_coincides(m, rows, humps), m["trade"]
         if h:
             seen += 1
             assert h["ended_received_ns"] is None or h["ended_received_ns"] > cur["moment_received_ns"]            # the check only: the stored end lies after the read
@@ -363,6 +370,7 @@ def test_S_B_U3_and_V2_one_table_of_EVERY_column_of_EVERY_file_by_when_its_value
     assert set(by["afterwards/research-layers-moves-<day>-receipt-afterwards.json"]) == set(json.loads((tmp_path / "afterwards" / f"research-layers-moves-{DAY}-receipt-afterwards.json").read_text()))
     assert set(by["afterwards/research-layers-moves-<day>-no-move-ticks.json"]) == set(json.loads((tmp_path / "afterwards" / f"research-layers-moves-{DAY}-no-move-ticks.json").read_text()))
     assert set(by["columns-by-when-known.csv"]) == {"column", "file", "when its value is known", "note"}
+    assert set(by["afterwards/research-humps-on-the-tape-<day>.parquet"]) == set(lm.HUMP_COLUMNS)
     every = {f.relative_to(tmp_path).as_posix() for f in tmp_path.rglob("*") if f.is_file()}
     listed = {f.replace("<day>", DAY) for f in by}
     for name in every:
@@ -374,11 +382,11 @@ def test_S_B_U3_and_V2_one_table_of_EVERY_column_of_EVERY_file_by_when_its_value
     assert wide["shape | hump under way at the tick before | ticks so far"][0] == "known at the tick before the first step"
     assert wide["prebirth | exhaustion 20s | at the tick before | side"][0].startswith("needs the move's direction") and "proved" in wide["prebirth | exhaustion 20s | at the tick before | side"][1]
     assert wide["calendar_seconds_to_the_settlement_window_start"][0] == "known at the tick before the first step"
-    assert {v[0] for f, d in by.items() if f.startswith("afterwards/") for v in d.values()} == {"known only afterwards"}
+    assert {v[0] for f, d in by.items() if f.startswith("afterwards/") and "humps-on-the-tape" not in f for v in d.values()} == {"known only afterwards"}
     assert {v[0] for f in ("research-layers-moves-<day>-set-aside.csv", "research-layers-moves-<day>-receipt.json", "columns-by-when-known.csv") for v in by[f].values()} == {"how the run went: not a reading; written when the run ends"}
 
 
-def test_V1_the_hump_that_begins_at_the_reads_own_nanosecond_is_not_the_hump_before_and_the_cases_are_counted(tmp_path):
+def test_V1_and_W2_the_hump_that_begins_at_the_reads_own_nanosecond_is_decided_by_the_lines_order_and_the_cases_are_counted(tmp_path):
     import json
     import numpy as np
     f = ROWS / DAY
@@ -386,34 +394,112 @@ def test_V1_the_hump_that_begins_at_the_reads_own_nanosecond_is_not_the_hump_bef
     assert [lm.moves_where_the_last_hump_began_at_the_reads_own_nanosecond(ROWS / d, d) for d in DAYS] == [4, 2, 2]            # the cases of each trade day
     humps = lm.load_humps(f, DAY)
     reads = pb.Reads(f / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet")
+    lm.match_humps_to_the_line(humps, reads, DAY)
     began = np.array([h["began_received_ns"] for h in humps], np.int64)
+    end_read = np.array([h["end_read"] for h in humps], np.int64)
     cases, later = [], []
     for m in moves:
         i = reads.before(m["onset_received_ns"], m["onset_position_on_tape"])
         if i >= 0 and reads.v["flow"][i] in (None, 0):
             j = int(np.searchsorted(began, int(reads.m[i]), "right")) - 1
             if j >= 1 and int(reads.m[i]) == int(began[j]):
-                cases.append((m, j))
+                cases.append((m, j, i))
             elif j >= 1 and int(reads.m[i]) > int(began[j]) and len(later) < 1 and m["trade"] < 3000:
-                later.append((m, j, int(reads.m[i])))
+                later.append((m, j, i, int(reads.m[i])))
     assert len(cases) == 4 and later
     pr = lm.prepare_moves(ROWS, DAY, [c[0] for c in cases])
-    for (m, j), (k, w, bl, ml) in zip(cases, rl.lines_for(pr, range(len(cases)), extra_fn=lm._extra(pr), key_extra=lm._key_extra)):
+    for (m, j, i), (k, w, bl, ml) in zip(cases, rl.lines_for(pr, range(len(cases)), extra_fn=lm._extra(pr), key_extra=lm._key_extra)):
         assert w["shape | the last hump began at the read's own nanosecond"] is True
-        assert "own nanosecond and has not ended" in w["shape | hump before | how it was decided"]
-        assert w["shape | hump before | how it ended"] == humps[j - 1]["how_it_ended"] and w["shape | hump before | length seconds"] == humps[j - 1]["length_seconds"]
-    # change: a real move whose zero read lies after the last hump's beginning is changed so that the hump began at the read's own nanosecond
-    m, j, moment = later[0]
+        assert w["shape | the last hump began at the read's own nanosecond | how the line's order decides it"] is not None
+        jb = int(np.searchsorted(end_read, i, "right")) - 1                                     # the hump before by the line's own order: the last hump whose run had ended at or before the read
+        assert w["shape | hump before | how it ended"] == humps[jb]["how_it_ended"] and w["shape | hump before | length seconds"] == humps[jb]["length_seconds"]
+        assert w["shape | hump under way at the tick before | yes or no"] == "no" and "NOT decided" not in w["shape | hump before | how it was decided"]
+    # change: a real move whose zero read lies after the last hump's beginning is changed so that the hump began at the read's own nanosecond (the moment only: the line's order is not touched)
+    m, j, i, moment = later[0]
     pr = lm.prepare_moves(ROWS, DAY, [m])
     (k, before, _b, _m), = list(rl.lines_for(pr, range(1), extra_fn=lm._extra(pr), key_extra=lm._key_extra))
-    assert before["shape | the last hump began at the read's own nanosecond"] is False and "which lies after the hump's beginning moment" in before["shape | hump before | how it was decided"]
-    pr.humps[j]["began_received_ns"] = moment
+    assert before["shape | the last hump began at the read's own nanosecond"] is False
     pr.hump_began[j] = moment
     (k, after, _b, _m), = list(rl.lines_for(pr, range(1), extra_fn=lm._extra(pr), key_extra=lm._key_extra))
-    assert after["shape | the last hump began at the read's own nanosecond"] is True and after["shape | hump before | how it ended"] == humps[j - 1]["how_it_ended"]
-    # the receipt counts them per trade day
+    assert after["shape | the last hump began at the read's own nanosecond"] is True
+    assert after["shape | hump before | how it ended"] == before["shape | hump before | how it ended"]       # the order decides it, so the moment changes nothing of the reading
     lm.run_day(ROWS, tmp_path, DAY, moves=[c[0] for c in cases])
-    assert json.loads((tmp_path / f"research-layers-moves-{DAY}-receipt.json").read_text())["moves_where_the_last_hump_began_at_the_reads_own_nanosecond"] == 4
+    rec = json.loads((tmp_path / f"research-layers-moves-{DAY}-receipt.json").read_text())
+    assert rec["moves_where_the_last_hump_began_at_the_reads_own_nanosecond"] == 4 and rec["humps_matched_to_runs_of_the_line"] == 4459
+    assert 0 <= rec["of_them_the_hump_begins_after_the_read_in_the_lines_order"] <= 4
+
+
+def test_W1_every_stored_hump_is_one_run_of_the_line_and_a_hump_that_does_not_match_is_refused():
+    for d, n in zip(DAYS, (4459, 4579, 4103)):
+        humps = lm.load_humps(ROWS / d, d)
+        reads = pb.Reads(ROWS / d / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{d}.parquet")
+        assert lm.match_humps_to_the_line(humps, reads, d) == n
+        assert all("began_read" in h and "end_read" in h and h["began_read"] < h["end_read"] for h in humps)
+    humps = lm.load_humps(ROWS / DAY, DAY)
+    reads = pb.Reads(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet")
+    bad = [dict(h) for h in humps]
+    bad[10]["began_received_ns"] += 1                                                                   # change: a hump's moment moved
+    with pytest.raises(ValueError, match="does not match its run"):
+        lm.match_humps_to_the_line(bad, reads, DAY)
+    bad = [dict(h) for h in humps]
+    bad[11]["side"] = "sell" if bad[11]["side"] == "buy" else "buy"                                      # change: a hump's side changed
+    with pytest.raises(ValueError, match="does not match its run"):
+        lm.match_humps_to_the_line(bad, reads, DAY)
+    bad = [dict(h) for h in humps]
+    del bad[12]                                                                                         # change: a hump taken out
+    with pytest.raises(ValueError, match="runs of one side"):
+        lm.match_humps_to_the_line(bad, reads, DAY)
+
+
+def test_W3_each_humps_place_on_the_tape_is_a_table_of_its_own_with_the_beginning_known_earlier_than_the_end(tmp_path):
+    import csv
+    lm.run_day(ROWS, tmp_path, DAY, first_of_each_kind_n=5)
+    t = pq.read_table(tmp_path / "afterwards" / f"research-humps-on-the-tape-{DAY}.parquet").to_pylist()
+    assert len(t) == 4459 and not list(tmp_path.glob("research-humps-on-the-tape*"))
+    reads = pq.read_table(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet", columns=["moment_received_ns", "position_on_tape"]).to_pylist()
+    last = []
+    cur = None
+    for r in reads:
+        cur = r["position_on_tape"] if r["position_on_tape"] is not None else cur
+        last.append(cur)
+    for r in t[:400]:
+        b = r["began_read"]
+        own = reads[b]["position_on_tape"]
+        assert r["began_place_on_the_tape"] == (own if own is not None else (last[b - 1] if b else None))
+        assert (r["began_place_is"] == "the read's own position on the tape") == (own is not None)
+        assert r["began_received_ns"] == reads[b]["moment_received_ns"]
+    assert sum(1 for r in t if r["began_place_is"] == "the place of the last read before it that has one") == 2133
+    assert t[-1]["end_read"] is None and t[-1]["ended_place_is"].startswith("none: the hump is open")
+    rows = list(csv.DictReader(open(tmp_path / "columns-by-when-known.csv")))
+    cls = {r["column"]: r["when its value is known"] for r in rows if "humps-on-the-tape" in r["file"]}
+    assert set(cls) == set(lm.HUMP_COLUMNS)
+    assert all(v.startswith("known at the hump's beginning") for c, v in cls.items() if c.startswith("began") or c in ("hump", "side"))
+    assert all(v.startswith("known only at the hump's end") for c, v in cls.items() if c.startswith(("end", "ended")))
+
+
+def test_W4_the_lines_hump_under_way_and_hump_before_are_the_same_as_the_moment_based_read_except_the_moves_the_new_order_decides_differently_each_named(sample):
+    import numpy as np
+    pick, (wide, book, mbo, aside, ctx) = sample
+    rows = pq.read_table(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet", columns=["moment_received_ns", "position_on_tape", "flow", "nothing_traded"]).to_pylist()
+    humps = pq.read_table(ROWS / DAY / "research-threads" / f"research-humps-{DAY}.parquet", columns=["hump", "side", "began_received_ns", "ended_received_ns", "how_it_ended", "length_seconds"]).to_pylist()
+    differ = []
+    for m, w in zip(pick, wide):
+        h, cur = _plain_shape(m, rows, humps)
+        yes = w["shape | hump under way at the tick before | yes or no"] == "yes"
+        if yes != (h is not None):
+            differ.append((m["trade"], "hump under way"))
+            assert yes and h is None                         # the moment-based read counted a read of the same nanosecond that comes BEFORE the hump's beginning in the line's order
+            continue
+        if not yes and cur is not None and w["shape | hump before | how it ended"] is not None:
+            old = [x for x in humps if x["ended_received_ns"] is not None and x["ended_received_ns"] < cur["moment_received_ns"]][-1:]       # the moment-based hump before (a strict end before the read)
+            if old and (old[0]["how_it_ended"], old[0]["length_seconds"]) != (w["shape | hump before | how it ended"], w["shape | hump before | length seconds"]):
+                differ.append((m["trade"], "hump before"))
+    for trade, what in differ:
+        mv = next(m for m in pick if m["trade"] == trade)
+        assert moment_coincides(mv, rows, humps), (trade, what)                        # each is a move whose read shares its nanosecond with a stored hump's beginning or end
+    # the moves the new order decides differently, named (found on the 150-move sample of 2023-10-02)
+    assert sorted(t for t, what in differ if what == "hump under way") == [128, 130, 132, 133, 135, 136, 137, 138, 141, 143, 144, 146, 149, 151, 187, 193, 195]
+    assert sorted(t for t, what in differ if what == "hump before") == [111, 119, 120, 121, 202, 230]
 
 
 def test_V3_load_tapes_refuses_the_unseen_trade_day_and_load_legs_has_its_docstring_first():

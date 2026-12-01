@@ -170,13 +170,70 @@ def prove_no_hump_runs_through_a_zero_read(humps, reads, day):
     return proved
 
 
-NOT_DECIDED = "not decided inside one nanosecond"
+def match_humps_to_the_line(humps, reads, day):
+    """W1. Per trade day, at load: every stored hump is exactly one run of one side of the stored 20-second line in the line's own order of reads (an empty flow and a zero flow are no side). The count of runs equals
+    the count of humps; for every hump the run's first read has the hump's `began_received_ns`, its side and its `began_position` (empty where the read has no position on the tape), and the first read after the run
+    has its `ended_received_ns` (none for the hump open at the end of the trade day). Refuses to run if one does not match. Each hump gets its BEGINNING READ (`began_read`) and its END READ (`end_read`: the first read
+    after its run, the number of reads where it is open): numbers of the line's own reads."""
+    side = np.array([0 if x is None else (1 if x > 0 else -1 if x < 0 else 0) for x in reads.v["flow"]], np.int64)
+    runs = []
+    n = len(side)
+    i = 0
+    while i < n:
+        if side[i] == 0:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and side[j + 1] == side[i]:
+            j += 1
+        runs.append((i, j + 1, "buy" if side[i] > 0 else "sell"))
+        i = j + 1
+    if len(runs) != len(humps):
+        raise ValueError(f"{day}: the line holds {len(runs)} runs of one side and {len(humps)} humps are stored")
+    for h, (b, e, sd) in zip(humps, runs):
+        pos_b = None if reads.pos[b] < 0 else int(reads.pos[b])
+        want_end = None if e >= n else int(reads.m[e])
+        if (int(reads.m[b]) != h["began_received_ns"] or sd != h["side"] or pos_b != h["began_position"] or want_end != h["ended_received_ns"]):
+            raise ValueError(f"{day}: hump {h['hump']} does not match its run of the line (reads {b} to {e - 1}): moment, side, beginning place or end moment differs")
+        h["began_read"], h["end_read"] = b, e
+    return len(runs)
+
+
+HUMP_COLUMNS = ["hump", "side", "began_read", "began_received_ns", "began_place_on_the_tape", "began_place_is", "end_read", "ended_received_ns", "ended_place_on_the_tape", "ended_place_is"]
+
+
+def humps_on_the_tape(humps, reads):
+    """W3: each hump's place on the tape, one line a hump. The beginning read and the end read (numbers of the line's own reads), the moment of each, and for each its place on the tape: the `position_on_tape` of
+    that read where it has one, and otherwise the place of the last read before it (in read order) that has one, with a column that says which of the two it is."""
+    n = len(reads.m)
+    last = np.full(n, -1, np.int64)
+    cur = -1
+    for i in range(n):
+        if reads.pos[i] >= 0:
+            cur = int(reads.pos[i])
+        last[i] = cur
+    def place(i):
+        if i >= n:
+            return None, "none: the hump is open at the end of the trade day"
+        if reads.pos[i] >= 0:
+            return int(reads.pos[i]), "the read's own position on the tape"
+        if i >= 1 and last[i - 1] >= 0:
+            return int(last[i - 1]), "the place of the last read before it that has one"
+        return None, "none: no read before it has a place on the tape"
+    rows = []
+    for h in humps:
+        b, e = h["began_read"], h["end_read"]
+        pb_, wb = place(b)
+        pe, we = place(e)
+        rows.append(dict(hump=h["hump"], side=h["side"], began_read=int(b), began_received_ns=int(h["began_received_ns"]), began_place_on_the_tape=pb_, began_place_is=wb,
+                         end_read=int(e) if e < n else None, ended_received_ns=h["ended_received_ns"], ended_place_on_the_tape=pe, ended_place_is=we))
+    return rows
 
 
 def shape_for(pr, ctx, k, tick):
-    """T5: the hump under way, the hump before and the crossings of zero, each known at the tick before the first step. NO stored end of a hump is read here: the hump under way is the last hump that began at or
-    before the read, kept only where the line's own side at the read is its side and every read of the line from its beginning to the read is on that side; where the order inside one nanosecond cannot be decided
-    the reading says so (`not decided inside one nanosecond`) and the line is counted; nothing is guessed."""
+    """T5: the hump under way, the hump before and the crossings of zero, each known at the tick before the first step. NO stored end of a hump is read here and NO moment decides a hump: each stored hump is one run of
+    the stored line in the line's own order of reads (proved at load, `match_humps_to_the_line`), so with read i the read before the first step (as `before` finds it) a hump is under way where began_read <= i < end_read,
+    it had ended where end_read <= i and it has not begun where began_read > i. Nothing is left that the line cannot order: no line is `not decided inside one nanosecond`."""
     t = ctx.trades[k]
     r = pr.reads["line-20s"]
     i = r.before(t["onset_received_ns"], t["onset_position_on_tape"])
@@ -184,57 +241,47 @@ def shape_for(pr, ctx, k, tick):
     L = {}
     rel = lambda side: "none" if side is None else ("own" if (side == "buy") == (t["side"] == "buy") else "other")
     key = "shape | hump under way at the tick before | "
-    j = int(np.searchsorted(pr.hump_began, int(r.m[i]), "right")) - 1 if i >= 0 else -1
-    h, answer, why = None, "no", "no: the line stood at zero or had no read at the tick before"
-    if cur not in (None, 0):
-        want = "buy" if cur > 0 else "sell"
-        if j < 0 or pr.humps[j]["side"] != want:
-            why = "no: the last hump begun is on the other side of the line's side at the read (or none has begun); the line is counted, nothing is guessed"
-        else:
-            hh = pr.humps[j]
-            b, bp = int(hh["began_received_ns"]), hh["began_position"]
-            if bp is not None and bp > int(ctx.pos[tick]):
-                why = "no: the hump began at the tick's own nanosecond after the tick's row"
-            elif bp is None and b == int(ctx.recv[tick]):
-                answer, why = NOT_DECIDED, "the hump began at the tick's own nanosecond with no tick of its own: its order against the tick's row cannot be decided"
-            else:
-                a = int(np.searchsorted(r.m, b, "left"))
-                if any(x is None or x == 0 or (x > 0) != (cur > 0) for x in r.v["flow"][a:i + 1]):
-                    why = "no: a read of the line between the hump's beginning and the read is not on its side"
-                else:
-                    h, answer, why = j, "yes", "yes: the last hump begun, on the line's side, every read of the line since its beginning on that side"
+    h = None
+    if i >= 0:
+        kk = int(np.searchsorted(pr.hump_began_read, i, "right")) - 1
+        if kk >= 0 and i < pr.hump_end_read[kk]:
+            h = kk
+    if h is not None:
+        answer, why = "yes", f"yes: the read before the first step (read {i}) lies in the hump's run of the line (reads {int(pr.hump_began_read[h])} to {int(pr.hump_end_read[h]) - 1}), by the line's own order of reads"
+    else:
+        answer, why = "no", "no: the read before the first step is no read inside any hump's run: the line read zero or nothing there, or had no read"
     L[key + "yes or no"] = answer
     L[key + "how it was decided"] = why
     names = ("side", "side in the tape's words", "ticks so far", "tape trades so far", "seconds so far", "furthest read so far", "rising or falling over its last reads", "how it began", "began on")
     if h is None:
         for n in names:
             L[key + n] = None
-        # the hump before: where the line stood at zero or empty the last hump begun had ended (the line itself shows it); otherwise it is not decided
-        if answer == "no" and cur in (None, 0) and j >= 0 and int(r.m[i]) > int(pr.humps[j]["began_received_ns"]):
-            jb, jb_why = j, "the last hump begun: the line stood at zero or empty at the read, which lies after the hump's beginning moment, so it had ended"
-        elif answer == "no" and cur in (None, 0) and j >= 1:
-            # the last hump begun began at the read's OWN nanosecond (earlier on the tape than the read): it has begun and has not ended; the hump before is the one stored before it (the order proof shows it had ended)
-            jb, jb_why = j - 1, "the last hump begun began at the read's own nanosecond and has not ended: the hump before is the one stored before it (proved ended when the humps are loaded)"
-        else:
-            jb, jb_why = None, "not decided: no hump is under way and the line is not at zero"
+        jb = int(np.searchsorted(pr.hump_end_read, i, "right")) - 1 if i >= 0 else -1          # the last hump whose run ended at or before the read
+        jb_why = "the last hump whose run of the line had ended at or before the read before the first step (end read <= the read)" if jb >= 0 else "no hump had ended"
     else:
         hh = pr.humps[h]
         b = int(hh["began_received_ns"])
         first = int(np.searchsorted(ctx.pos, hh["began_position"])) if hh["began_position"] is not None else int(np.searchsorted(ctx.recv, b, "left"))
-        a = int(np.searchsorted(r.m, b, "left"))
-        reads = [x for x in r.v["flow"][a:i + 1] if x not in (None, 0) and (x > 0) == (cur > 0)]
+        a = int(pr.hump_began_read[h])
+        reads = [x for x in r.v["flow"][a:i + 1] if x not in (None, 0)]
         prev = lambda back: (abs(r.v["flow"][i - back]) if i - back >= 0 and r.v["flow"][i - back] is not None else None)
         L[key + "side"] = rel(hh["side"])
         L[key + "side in the tape's words"] = hh["side"]
-        L[key + "ticks so far"] = tick - first + 1
+        L[key + "ticks so far"] = max(tick - first + 1, 1)
         L[key + "tape trades so far"] = int(np.searchsorted(ctx.tapes, ctx.pos[tick], "right") - np.searchsorted(ctx.tapes, ctx.pos[min(first, tick)], "left"))
         L[key + "seconds so far"] = (int(ctx.recv[tick]) - b) / rl.NS
         L[key + "furthest read so far"] = max(reads, key=abs) if reads else None
         L[key + "rising or falling over its last reads"] = " | ".join(f"{('none' if prev(n) is None else 'rising' if abs(cur) > prev(n) else 'falling' if abs(cur) < prev(n) else 'the same')} against {n} reads back" for n in (1, 5))
         L[key + "how it began"] = hh["how_it_began"]
         L[key + "began on"] = hh["began_on"]
-        jb, jb_why = h - 1, "the hump stored before the one under way: it had ended before this one began (proved when the humps are loaded)"
-    L["shape | the last hump began at the read's own nanosecond"] = bool(answer == "no" and cur in (None, 0) and j >= 0 and int(r.m[i]) == int(pr.humps[j]["began_received_ns"]))
+        jb, jb_why = h - 1, "the hump stored before the one under way: its run ended where this one's began (end read <= this hump's beginning read)"
+    # the moves whose read before the first step is zero or empty and lies at the same nanosecond as the last hump's beginning (by moment): how the line's own order decides them
+    jm = int(np.searchsorted(pr.hump_began, int(r.m[i]), "right")) - 1 if i >= 0 else -1
+    same_ns = bool(i >= 0 and cur in (None, 0) and jm >= 0 and int(r.m[i]) == int(pr.hump_began[jm]))
+    L["shape | the last hump began at the read's own nanosecond"] = same_ns
+    L["shape | the last hump began at the read's own nanosecond | how the line's order decides it"] = None if not same_ns else (
+        "its beginning read comes AFTER the read before the first step in the line's order: the hump has not begun" if int(pr.hump_began_read[jm]) > i
+        else "its beginning read comes at or before the read before the first step in the line's order: the hump has begun and, the read being zero or empty, has ended")
     key = "shape | hump before | "
     if jb is not None and jb >= 0:
         hb = pr.humps[jb]
@@ -242,7 +289,7 @@ def shape_for(pr, ctx, k, tick):
                   key + "how it ended": hb["how_it_ended"], key + "how it began": hb["how_it_began"], key + "how it was decided": jb_why})
     else:
         L.update({key + n: None for n in ("side", "side in the tape's words", "length seconds", "furthest flow", "how it ended", "how it began")})
-        L[key + "how it was decided"] = jb_why if jb is None else "no hump before"
+        L[key + "how it was decided"] = jb_why
     prev_end = pr.ticks[k][1]
     for name, (lo, hi, _cut) in rl.span_bounds(ctx, tick, prev_end).items():
         if hi < lo or i < 0:
@@ -291,6 +338,9 @@ def prepare_moves(rows_root, day, moves, first_trades=None):
     pr.legs = load_legs(folder, day, len(pr.R["position_on_tape"]))
     pr.humps = load_humps(folder, day)
     pr.hump_reads_proved = prove_no_hump_runs_through_a_zero_read(pr.humps, pr.reads["line-20s"], day)
+    pr.humps_matched = match_humps_to_the_line(pr.humps, pr.reads["line-20s"], day)                 # W1: every hump is one run of the line; each gets its beginning read and its end read
+    pr.hump_began_read = np.array([h["began_read"] for h in pr.humps], np.int64)
+    pr.hump_end_read = np.array([h["end_read"] for h in pr.humps], np.int64)
     pr.hump_began = np.array([h["began_received_ns"] for h in pr.humps], np.int64)
     return pr
 
@@ -763,7 +813,7 @@ def prove_tape_words(cols):
     return len(own_other_columns(cols))
 
 
-def columns_by_when_known(files, run_files=()):
+def columns_by_when_known(files, run_files=(), column_classes=None):
     """S-B and U3: EVERY column of EVERY file the run writes (`files` = {file name: columns}), each with its file and its class: known at the tick before the first step | needs the move's direction (known at the
     first step) | known only afterwards. The own/other columns say their tape-words column only because the run has proved it (`prove_tape_words`)."""
     rows = []
@@ -773,7 +823,9 @@ def columns_by_when_known(files, run_files=()):
         if tape:
             prove_tape_words(cols)
         for c in cols:
-            if fname in run_files:
+            if column_classes and fname in column_classes and c in column_classes[fname]:
+                rows.append((c, fname) + tuple(column_classes[fname][c]))
+            elif fname in run_files:
                 rows.append((c, fname, "how the run went: not a reading; written when the run ends", "a disposition, a count or a key of the run itself"))
             elif afterwards:
                 rows.append((c, fname, "known only afterwards", "the steps of a move are its result, or a count of moves by how they ended"))
@@ -798,7 +850,7 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
     pr = prepare_moves(rows_root, day, moves, first_trades=len(moves) if first_of_each_kind_n else None)
     counts = dict(wide=0, book=0, mbo=0, aside=0)
     began = time.time()
-    unseen = mismatched = same_ns = 0
+    unseen = mismatched = same_ns = same_ns_after = 0
     part = 0
     aside_all, wide_columns, book_columns, mbo_columns = [], [], [], []
     for lo in range(0, len(moves), CHUNK):
@@ -813,6 +865,7 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
                 unseen += w["carry_unseen_orders"]
                 mismatched += 0 if w["book_matches_the_row_totals"] else 1
                 same_ns += 1 if w["shape | the last hump began at the read's own nanosecond"] else 0
+                same_ns_after += 1 if (w["shape | the last hump began at the read's own nanosecond | how the line's order decides it"] or "").startswith("its beginning read comes AFTER") else 0
         wide_columns = list(dict.fromkeys(wide_columns + [c for w in wide for c in w]))
         book_columns = list(dict.fromkeys(book_columns + [c for w in book[:1] for c in w]))
         mbo_columns = list(dict.fromkeys(mbo_columns + [c for w in mbo for c in w]))
@@ -840,14 +893,17 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
         for kind in KINDS:
             for direction in ("up", "down"):
                 w.writerow([day, kind, direction, open_end.get((kind, direction), 0)])
+    hump_rows = humps_on_the_tape(pr.humps, pr.reads["line-20s"])
+    pq.write_table(pa.table({c: pa.array([r[c] for r in hump_rows]) for c in HUMP_COLUMNS}), out / AFTERWARDS / f"research-humps-on-the-tape-{day}.parquet", compression="zstd")
+    counts["humps"] = len(hump_rows)
     t4 = no_move_ticks(folder, day)
     (out / AFTERWARDS / f"research-layers-moves-{day}-no-move-ticks.json").write_text(json.dumps(dict(trade_day=day, job=JOB, counts_only=True, **t4), indent=1))
     agree = step_agreement(steps)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     counts["peak_memory_mb"] = peak
     clean = counts["aside"] == 0 and unseen == 0 and mismatched == 0 and counts["wide"] == len(moves)
-    rec = dict(trade_day=day, job=JOB, moves=len(moves), lines=dict(wide=counts["wide"], book=counts["book"], mbo=counts["mbo"], steps=counts["steps"]), moves_without_a_line=counts["aside"],
-               carry_unseen_orders=unseen, book_differs_from_the_rows_totals=mismatched, hump_reads_proved_not_empty_zero_or_on_the_other_side=pr.hump_reads_proved, moves_where_the_last_hump_began_at_the_reads_own_nanosecond=same_ns,
+    rec = dict(trade_day=day, job=JOB, moves=len(moves), lines=dict(wide=counts["wide"], book=counts["book"], mbo=counts["mbo"], steps=counts["steps"], humps_on_the_tape=counts["humps"]), moves_without_a_line=counts["aside"],
+               carry_unseen_orders=unseen, book_differs_from_the_rows_totals=mismatched, hump_reads_proved_not_empty_zero_or_on_the_other_side=pr.hump_reads_proved, moves_where_the_last_hump_began_at_the_reads_own_nanosecond=same_ns, of_them_the_hump_begins_after_the_read_in_the_lines_order=same_ns_after, humps_matched_to_runs_of_the_line=pr.humps_matched,
                seconds=round(time.time() - began, 1), peak_memory_mb=round(peak, 1),
                verdict="clean: every move has its line, no order unseen, the carried book equals the rows' totals at every tick" if clean else "NOT clean: see the counts above",
                part_run_first_of_each_kind=first_of_each_kind_n)
@@ -866,11 +922,14 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
              "research-layers-moves-<day>-receipt.json": keys(out / f"research-layers-moves-{day}-receipt.json"),
              "afterwards/research-layers-moves-<day>-receipt-afterwards.json": keys(out / AFTERWARDS / f"research-layers-moves-{day}-receipt-afterwards.json"),
              "afterwards/research-layers-moves-<day>-no-move-ticks.json": keys(out / AFTERWARDS / f"research-layers-moves-{day}-no-move-ticks.json"),
+             "afterwards/research-humps-on-the-tape-<day>.parquet": HUMP_COLUMNS,
              "columns-by-when-known.csv": ["column", "file", "when its value is known", "note"]}
+    hump_classes = {"afterwards/research-humps-on-the-tape-<day>.parquet": {c: (("known at the hump's beginning", "the hump's beginning read, its moment and its place on the tape") if c in ("hump", "side") or c.startswith("began") else
+                                                                         ("known only at the hump's end (later than its beginning)", "the hump's end read, its moment and its place on the tape")) for c in HUMP_COLUMNS}}
     with open(out / "columns-by-when-known.csv", "w", newline="") as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(["column", "file", "when its value is known", "note"])
-        w.writerows(columns_by_when_known(files, run_files={"research-layers-moves-<day>-set-aside.csv", "research-layers-moves-<day>-receipt.json", "columns-by-when-known.csv"}))
+        w.writerows(columns_by_when_known(files, run_files={"research-layers-moves-<day>-set-aside.csv", "research-layers-moves-<day>-receipt.json", "columns-by-when-known.csv"}, column_classes=hump_classes))
     del pr
     gc.collect()
     return rec
