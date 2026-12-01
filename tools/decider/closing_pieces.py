@@ -669,6 +669,12 @@ def claims(platform=PLATFORM, code_commit="", artifact_sha256="", rule_commit=""
 
 # ----------------------------------------------------------------------------------------------- the kept command (W1)
 CODE_FILES = ("tools/decider/closing_pieces.py", "tools/decider/closing_options.py")
+RULES_DIR = "paper_platform/rules"       # the platform's rule files, which `_rule_quote` reads from the working tree
+
+
+def claims_file_name(run) -> str:
+    """The claims file's name follows the run it is registered under: run:0489 -> claims-ticket50-run489.json (reviewer 913, N7)."""
+    return f"claims-ticket50-run{str(run).split(':')[-1].lstrip('0') or '0'}.json"
 
 
 def _git(repo, *args) -> str:
@@ -680,7 +686,8 @@ def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say
     """Build `claims()` at the code commit of `checkout` (default: the checkout this module is run from) and register each with the graph's own
     registration (`tools.kgraph.defend.register`). Refuses (ValueError, nothing written) a checkout with uncommitted changes to closing_pieces.py or
     closing_options.py, and a `run` that is not an AgentRun of the graph (this command never writes a run node: on the real graph run 489 comes from
-    `python3 -m tools.kgraph.ingest_agent_runs`). Writes into `out` the claims file `claims-ticket50-run489.json`, the claim files and one line a claim
+    `python3 -m tools.kgraph.ingest_agent_runs`). Also refuses a platform checkout with uncommitted changes under paper_platform/rules (the rule files are quoted from the working tree and stamped
+    with the platform's HEAD). Writes into `out` the claims file `claims-ticket50-run<N>.json` (N from `run`), the claim files and one line a claim
     of the tool's output (`register-output.jsonl`). Returns the counts: registered, revised, unchanged, refused."""
     import hashlib
     import json
@@ -692,6 +699,9 @@ def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say
     dirty = _git(here, "status", "--porcelain", "--", *CODE_FILES).strip()
     if dirty:
         raise ValueError(f"the checkout {here} has uncommitted changes to {', '.join(CODE_FILES)}: commit them first\n{dirty}")
+    dirty_platform = _git(platform, "status", "--porcelain", "--", RULES_DIR).strip()
+    if dirty_platform:       # the rule files are quoted from the working tree and stamped with the platform's HEAD: both must be the same
+        raise ValueError(f"the platform checkout {platform} has uncommitted changes under {RULES_DIR}: commit them first\n{dirty_platform}")
     commit = _git(here, "rev-parse", "HEAD").strip()
     sha = hashlib.sha256(__import__("subprocess").run(["git", "-C", str(here), "show", f"{commit}:{CODE_FILES[0]}"], check=True, capture_output=True).stdout).hexdigest()
     store = GraphStore(data, graph_dir=graph_dir)
@@ -703,7 +713,7 @@ def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say
     made = claims(platform, code_commit=commit, artifact_sha256=sha, rule_commit=platform_commit)
     out = Path(out)
     (out / "claim-files").mkdir(parents=True, exist_ok=True)
-    (out / "claims-ticket50-run489.json").write_text(json.dumps(made, indent=1))
+    (out / claims_file_name(run)).write_text(json.dumps(made, indent=1))
     dirs = repo_dirs(Path(data), str(here), str(platform))
     counts = dict(registered=0, revised=0, unchanged=0, refused=0)
     with open(out / "register-output.jsonl", "w") as log:
