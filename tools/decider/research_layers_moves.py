@@ -23,6 +23,7 @@ It writes a part at a time (`CHUNK` moves) and frees a trade day before the next
 from __future__ import annotations
 
 import argparse
+import collections
 import csv
 import gc
 import glob
@@ -88,17 +89,31 @@ def tape_word(v):
     return "none" if v is None or v == 0 else "buy" if v > 0 else "sell"
 
 
-def prebirth_for(pr, ctx, k, tick):
-    """The pre-birth readings of research_prebirth.py at the tick before the first step: each line's last read strictly before the first step's tick (by moment, then by tape position), said relative to the move's direction;
-    the trade leg under way at the tick (momentum). Every value is read at or before the tick."""
-    t = ctx.trades[k]
+TICK_LABEL = "at the tick before the first step"
+JUST_LABEL = "just before the first step"
+
+
+def read_at_the_tick(r, tick_recv_ns, tick_pos):
+    """Y1: the last read of a line that is no later than the tick row: its moment no earlier than... no later than the tick row's received time; at the tick row's own nanosecond, a read that has a place on the tape at or
+    before the tick row's place. A read with no place at the tick row's own nanosecond is left out (its order against the tick row cannot be told). -1 where none."""
+    lo = int(np.searchsorted(r.m, tick_recv_ns, "left")) - 1
+    hi = int(np.searchsorted(r.m, tick_recv_ns, "right"))
+    i = lo
+    for kk in range(lo + 1, hi):
+        if 0 <= r.pos[kk] <= tick_pos:
+            i = kk
+    return i
+
+
+def _lines_at(pr, t, label, idx):
+    """The pre-birth readings of research_prebirth.py at the read `idx[line]` of each line, said relative to the move's direction and in the tape's own words."""
     L = {}
     for name, f in LINES:
         r = pr.reads[f]
-        i = r.before(t["onset_received_ns"], t["onset_position_on_tape"])
+        i = idx[f]
         cur = r.v["flow"][i] if i >= 0 else None
         prv = r.v["flow"][i - 1] if i >= 1 else None
-        key = f"prebirth | {name} | at the tick before"
+        key = f"prebirth | {name} | {label}"
         L[key + " | value"] = cur
         L[key + " | side"] = pb._relative(cur, t["side"])
         L[key + " | side in the tape's words"] = tape_word(cur)
@@ -111,10 +126,36 @@ def prebirth_for(pr, ctx, k, tick):
             for w in ("bought", "sold", "sum"):
                 a = r.v[w][i] if i >= 0 else None
                 b = r.v[w][i - 1] if i >= 1 else None
-                L[f"prebirth | 20s flow {w} | at the tick before | value"] = a
-                L[f"prebirth | 20s flow {w} | at the tick before | change since the read before"] = pb._change(a, b, t["side"], False)
-        L[f"prebirth | {name} | at the tick before | read moment ns"] = int(r.m[i]) if i >= 0 else None
-    L.update(shape_for(pr, ctx, k, tick))
+                L[f"prebirth | 20s flow {w} | {label} | value"] = a
+                L[f"prebirth | 20s flow {w} | {label} | change since the read before"] = pb._change(a, b, t["side"], False)
+        L[f"prebirth | {name} | {label} | read moment ns"] = int(r.m[i]) if i >= 0 else None
+        L[f"prebirth | {name} | {label} | read place on the tape"] = int(r.pos[i]) if i >= 0 and r.pos[i] >= 0 else None
+    return L
+
+
+def prebirth_for(pr, ctx, k, tick):
+    """The pre-birth readings of research_prebirth.py, BOTH readings, each named for what it is (reviewer 912, M-09: the read `before` gives can fall AFTER the tick row, between it and the first step):
+    `at the tick before the first step` (Y1): the last read no later than the tick row, `read_at_the_tick`; every column of this class is known at the tick; and `just before the first step` (Y2): the last read before
+    the first step (`Reads.before`), a class of its own: later than the tick before it on the moves marked. Each also carries the shape (the hump under way, the hump before, the crossings of zero), and one column on
+    every line says whether the two reads are the same read. The trade leg under way (momentum) is a row of the tick."""
+    t = ctx.trades[k]
+    tick_recv, tick_pos = int(ctx.recv[tick]), int(ctx.pos[tick])
+    at_tick = {f: read_at_the_tick(pr.reads[f], tick_recv, tick_pos) for _n, f in LINES}
+    just = {f: pr.reads[f].before(t["onset_received_ns"], t["onset_position_on_tape"]) for _n, f in LINES}
+    # Y3: the Y1 read is no later than the tick row, proved on every line (a line where it is not is refused, not clipped)
+    for f in at_tick:
+        r, i = pr.reads[f], at_tick[f]
+        if i >= 0 and (int(r.m[i]) > tick_recv or (int(r.m[i]) == tick_recv and not 0 <= r.pos[i] <= tick_pos)):
+            raise ValueError(f"move {t['trade']}: the read at the tick before the first step is later than the tick row")
+    L = {}
+    L.update(_lines_at(pr, t, TICK_LABEL, at_tick))
+    L.update(_lines_at(pr, t, JUST_LABEL, just))
+    L.update(shape_for(pr, ctx, k, tick, TICK_LABEL, at_tick["line-20s"]))
+    L.update(shape_for(pr, ctx, k, tick, JUST_LABEL, just["line-20s"]))
+    for name, f in LINES:
+        L[f"prebirth | {name} | the two reads are the same read"] = at_tick[f] == just[f]
+        L[f"prebirth | {name} | the read just before the first step is later than the tick row"] = at_tick[f] != just[f]
+        L[f"prebirth | {name} | the read just before the first step has no place on the tape"] = bool(just[f] >= 0 and pr.reads[f].pos[just[f]] < 0)
     d = pr.legs[0][tick]
     L["prebirth | the trade leg under way at the tick before | direction"] = None if d is None else ("own" if (d == "up") == (t["side"] == "buy") else "other")
     L["prebirth | the trade leg under way at the tick before | direction in the tape's words"] = d
@@ -199,6 +240,7 @@ def match_humps_to_the_line(humps, reads, day):
     return len(runs)
 
 
+HUMP_FULL_COLUMNS = ('side', 'began_received_ns', 'how_it_began', 'ended_received_ns', 'how_it_ended', 'length_seconds', 'furthest_flow', 'furthest_received_ns', 'trades_inside', 'first_trade_position', 'last_trade_position', 'first_trade_price', 'last_trade_price', 'highest_trade_price', 'lowest_trade_price', 'first_trade_leg', 'last_trade_leg', 'trade_legs_under_way', 'began_on', 'began_position', 'ended_on', 'best_bid_at_began', 'best_ask_at_began', 'dipole_60s_at_began', 'best_bid_at_furthest', 'best_ask_at_furthest', 'dipole_60s_at_furthest', 'best_bid_at_ended', 'best_ask_at_ended', 'dipole_60s_at_ended', 'next_bid_step_position', 'next_bid_step_received_ns', 'next_bid_step_price_from', 'next_bid_step_price_to', 'next_bid_step_same_event', 'next_ask_step_position', 'next_ask_step_received_ns', 'next_ask_step_price_from', 'next_ask_step_price_to', 'next_ask_step_same_event', 'next_same_side_trade_position', 'next_same_side_trade_received_ns', 'next_same_side_trade_same_event', 'next_other_side_trade_position', 'next_other_side_trade_received_ns', 'next_other_side_trade_same_event', 'last_bid_step_position', 'last_bid_step_received_ns', 'last_bid_step_price_from', 'last_bid_step_price_to', 'last_ask_step_position', 'last_ask_step_received_ns', 'last_ask_step_price_from', 'last_ask_step_price_to', 'last_same_side_trade_position', 'last_same_side_trade_received_ns', 'last_other_side_trade_position', 'last_other_side_trade_received_ns')      # every stored column of research-humps but the hump's number (its whole life: known only afterwards)
 HUMP_COLUMNS = ["hump", "side", "began_read", "began_received_ns", "began_place_on_the_tape", "began_place_is", "end_read", "ended_received_ns", "ended_place_on_the_tape", "ended_place_is"]
 
 
@@ -230,17 +272,16 @@ def humps_on_the_tape(humps, reads):
     return rows
 
 
-def shape_for(pr, ctx, k, tick):
+def shape_for(pr, ctx, k, tick, label=TICK_LABEL, i=None):
     """T5: the hump under way, the hump before and the crossings of zero, each known at the tick before the first step. NO stored end of a hump is read here and NO moment decides a hump: each stored hump is one run of
     the stored line in the line's own order of reads (proved at load, `match_humps_to_the_line`), so with read i the read before the first step (as `before` finds it) a hump is under way where began_read <= i < end_read,
     it had ended where end_read <= i and it has not begun where began_read > i. Nothing is left that the line cannot order: no line is `not decided inside one nanosecond`."""
     t = ctx.trades[k]
     r = pr.reads["line-20s"]
-    i = r.before(t["onset_received_ns"], t["onset_position_on_tape"])
     cur = r.v["flow"][i] if i >= 0 else None
     L = {}
     rel = lambda side: "none" if side is None else ("own" if (side == "buy") == (t["side"] == "buy") else "other")
-    key = "shape | hump under way at the tick before | "
+    key = f"shape | hump under way {label} | "
     h = None
     if i >= 0:
         kk = int(np.searchsorted(pr.hump_began_read, i, "right")) - 1
@@ -252,7 +293,9 @@ def shape_for(pr, ctx, k, tick):
         answer, why = "no", "no: the read before the first step is no read inside any hump's run: the line read zero or nothing there, or had no read"
     L[key + "yes or no"] = answer
     L[key + "how it was decided"] = why
-    names = ("side", "side in the tape's words", "ticks so far", "tape trades so far", "seconds so far", "furthest read so far", "rising or falling over its last reads", "how it began", "began on")
+    L[key + "hump number"] = pr.humps[h]["hump"] if h is not None else None
+    L[key + "read number"] = int(i) if i >= 0 else None
+    names = ("side", "side in the tape's words", "ticks so far", "tape trades so far", "began after the tick row", "seconds so far", "furthest read so far", "rising or falling over its last reads", "how it began", "began on")
     if h is None:
         for n in names:
             L[key + n] = None
@@ -267,9 +310,13 @@ def shape_for(pr, ctx, k, tick):
         prev = lambda back: (abs(r.v["flow"][i - back]) if i - back >= 0 and r.v["flow"][i - back] is not None else None)
         L[key + "side"] = rel(hh["side"])
         L[key + "side in the tape's words"] = hh["side"]
-        L[key + "ticks so far"] = max(tick - first + 1, 1)
-        L[key + "tape trades so far"] = int(np.searchsorted(ctx.tapes, ctx.pos[tick], "right") - np.searchsorted(ctx.tapes, ctx.pos[min(first, tick)], "left"))
-        L[key + "seconds so far"] = (int(ctx.recv[tick]) - b) / rl.NS
+        after_tick = first > tick
+        if after_tick and label == TICK_LABEL:
+            raise ValueError(f"move {t['trade']}: the hump under way at the tick before the first step began after the tick row")      # Y3: proved by construction, never clipped
+        L[key + "ticks so far"] = 0 if after_tick else tick - first + 1
+        L[key + "tape trades so far"] = 0 if after_tick else int(np.searchsorted(ctx.tapes, ctx.pos[tick], "right") - np.searchsorted(ctx.tapes, ctx.pos[first], "left"))
+        L[key + "began after the tick row"] = "yes: the hump began between the tick row and the first step; ticks and tape trades so far count to the tick row and are 0" if after_tick else "no"
+        L[key + "seconds so far"] = 0.0 if after_tick else (int(ctx.recv[tick]) - b) / rl.NS
         L[key + "furthest read so far"] = max(reads, key=abs) if reads else None
         L[key + "rising or falling over its last reads"] = " | ".join(f"{('none' if prev(n) is None else 'rising' if abs(cur) > prev(n) else 'falling' if abs(cur) < prev(n) else 'the same')} against {n} reads back" for n in (1, 5))
         L[key + "how it began"] = hh["how_it_began"]
@@ -278,11 +325,11 @@ def shape_for(pr, ctx, k, tick):
     # the moves whose read before the first step is zero or empty and lies at the same nanosecond as the last hump's beginning (by moment): how the line's own order decides them
     jm = int(np.searchsorted(pr.hump_began, int(r.m[i]), "right")) - 1 if i >= 0 else -1
     same_ns = bool(i >= 0 and cur in (None, 0) and jm >= 0 and int(r.m[i]) == int(pr.hump_began[jm]))
-    L["shape | the last hump began at the read's own nanosecond"] = same_ns
-    L["shape | the last hump began at the read's own nanosecond | how the line's order decides it"] = None if not same_ns else (
+    L[f"shape | the last hump began at the read's own nanosecond {label}"] = same_ns
+    L[f"shape | the last hump began at the read's own nanosecond {label} | how the line's order decides it"] = None if not same_ns else (
         "its beginning read comes AFTER the read before the first step in the line's order: the hump has not begun" if int(pr.hump_began_read[jm]) > i
         else "its beginning read comes at or before the read before the first step in the line's order: the hump has begun and, the read being zero or empty, has ended")
-    key = "shape | hump before | "
+    key = f"shape | hump before {label} | "
     if jb is not None and jb >= 0:
         hb = pr.humps[jb]
         L.update({key + "side": rel(hb["side"]), key + "side in the tape's words": hb["side"], key + "length seconds": hb["length_seconds"], key + "furthest flow": hb["furthest_flow"],
@@ -293,12 +340,34 @@ def shape_for(pr, ctx, k, tick):
     prev_end = pr.ticks[k][1]
     for name, (lo, hi, _cut) in rl.span_bounds(ctx, tick, prev_end).items():
         if hi < lo or i < 0:
-            L[f"shape | crossings of zero | {name}"] = 0
+            L[f"shape | crossings of zero {label} | {name}"] = 0
             continue
         a = int(np.searchsorted(r.m, int(ctx.recv[lo]), "left"))
         signs = [1 if x > 0 else -1 for x in r.v["flow"][a:i + 1] if x not in (None, 0)]
-        L[f"shape | crossings of zero | {name}"] = sum(1 for x, y in zip(signs, signs[1:]) if x != y)
+        L[f"shape | crossings of zero {label} | {name}"] = sum(1 for x, y in zip(signs, signs[1:]) if x != y)
     return L
+
+
+def moves_where_the_two_reads_differ(folder, day, moves=None, line="line-20s"):
+    """Y2: the moves whose read just before the first step (`Reads.before`) is LATER than the tick row, so that it differs from the read at the tick before the first step (`read_at_the_tick`), with the counts of the moves
+    whose read just before the first step has no place on the tape. Counted from the stored tables (the rows' two columns, the line table, the moves)."""
+    rl.refuse_unseen([day])
+    folder = Path(folder)
+    moves = moves if moves is not None else load_moves(folder, day)
+    rows = pa.concat_tables([pq.read_table(f, columns=["position_on_tape", "received_time_ns"]) for f in rl.part_files(folder, "rows", day)])
+    pos, rec = rows.column(0).to_numpy(), rows.column(1).to_numpy()
+    r = pb.Reads(folder / "crypto-ng-tick" / f"crypto-ng-tick-{line}-{day}.parquet")
+    differ, no_place = [], 0
+    for m in moves:
+        tk = int(np.searchsorted(pos, m["onset_position_on_tape"])) - 1
+        if tk < 0:
+            continue
+        a = read_at_the_tick(r, int(rec[tk]), int(pos[tk]))
+        b = r.before(m["onset_received_ns"], m["onset_position_on_tape"])
+        if a != b:
+            differ.append(m)
+        no_place += 1 if b >= 0 and r.pos[b] < 0 else 0
+    return differ, no_place
 
 
 def moves_where_the_last_hump_began_at_the_reads_own_nanosecond(folder, day, moves=None):
@@ -316,6 +385,33 @@ def moves_where_the_last_hump_began_at_the_reads_own_nanosecond(folder, day, mov
         j = int(np.searchsorted(began, int(r.m[i]), "right")) - 1
         n += 1 if j >= 0 and int(r.m[i]) == int(began[j]) else 0
     return n
+
+
+def load_humps_whole(folder, day):
+    """Every stored column of research-humps, one dict a hump in the order of the file (the whole life of each hump, known only afterwards)."""
+    rl.refuse_unseen([day])
+    return pq.read_table(Path(folder) / "research-threads" / f"research-humps-{day}.parquet").to_pylist()
+
+
+def hump_whole_life_line(pr, w, full_by):
+    """Y6: for the hump under way at each read (Y1 and Y2), its WHOLE-LIFE fields as stored, and how much it still had to run after the read: each KNOWN ONLY AFTERWARDS (written in the afterwards table, apart from the
+    at-the-tick columns). A move with no hump under way at a read has the fields empty."""
+    ctx = pr.ctx
+    tick = int(np.searchsorted(ctx.pos, w["tick_position_on_tape"]))
+    out = dict(move_number=w["move_number"], move_kind=w["move_kind"], move_direction=w["move_direction"], first_step_position=w["onset_position_on_tape"])
+    for tag, label, line_read in (("tick", TICK_LABEL, "prebirth | exhaustion 20s | " + TICK_LABEL + " | read moment ns"), ("just", JUST_LABEL, "prebirth | exhaustion 20s | " + JUST_LABEL + " | read moment ns")):
+        key = f"shape | hump under way {label} | "
+        h = w[key + "hump number"]
+        out[f"{tag}__hump_under_way"] = h
+        rec = None if h is None else full_by[h]
+        for col in HUMP_FULL_COLUMNS:
+            out[f"{tag}__{col}"] = None if rec is None else rec[col]
+        ended, read_moment, read_no, end_read = (None if rec is None else rec["ended_received_ns"]), w[line_read], w[key + "read number"], (None if h is None else pr.humps[h]["end_read"])
+        out[f"{tag}__seconds_still_to_run_after_the_read"] = None if rec is None or ended is None else (ended - read_moment) / rl.NS
+        out[f"{tag}__reads_still_to_run_after_the_read"] = None if rec is None else int(end_read) - int(read_no)
+        out[f"{tag}__ticks_still_to_run_after_the_tick_row"] = None if rec is None or ended is None else int(np.searchsorted(ctx.recv, ended, "left")) - tick
+        out[f"{tag}__open_at_the_end_of_the_trade_day"] = None if rec is None else ended is None
+    return out
 
 
 def _key_extra(t):
@@ -476,7 +572,7 @@ class MoveDay(lay.Day):
                 return "no best ask"
             return "equal" if bid == ask else "bid larger" if bid > ask else "ask larger"
         self.size_state = np.array([size_word(t) for t in self.trade], object)
-        self.line_state = wide["prebirth | exhaustion 20s | at the tick before | side"].fillna("none").to_numpy().astype(object)
+        self.line_state = wide["prebirth | exhaustion 20s | at the tick before the first step | side"].fillna("none").to_numpy().astype(object)
 
 
 def groups_of(D, comparison, direction, state=None):
@@ -514,7 +610,7 @@ def own_fact_record(kind, R, D):
             A, W = R.A[day][idx][:, have["amount"]], R.W[day][idx][:, have["word"]]
             amin, amax, wmin, wmax = A.min(0), A.max(0), W.min(0), W.max(0)
             rec["states"][f"{sk}|{v}"] = {"trades": int(len(idx)),
-                                         "amount": [AMOUNT_LABELS[int(c)] if lo == hi else None for lo, hi, c in zip(amin, amax, amin)],
+                                         "amount": [lay.AMOUNT_LABELS[int(c)] if lo == hi else None for lo, hi, c in zip(amin, amax, amin)],
                                          "word": [R.labels[R.word[j]][int(c)] if lo == hi else None for j, lo, hi, c in zip(have["word"], wmin, wmax, wmin)]}
     return rec
 
@@ -823,7 +919,10 @@ def columns_by_when_known(files, run_files=(), column_classes=None):
         if tape:
             prove_tape_words(cols)
         for c in cols:
-            if column_classes and fname in column_classes and c in column_classes[fname]:
+            if "just before the first step" in c or c.endswith("the two reads are the same read") or "the read just before the first step" in c:
+                rows.append((c, fname, "known before the first step; later than the tick before it on the moves marked", "the read just before the first step (Reads.before), which can fall between the tick row and the first step; "
+                             + ("said own or other against the move's direction (known at the first step), also in the tape's words" if c in tape else "") + "the moves where it differs from the read at the tick before are marked in `prebirth | ... | the two reads are the same read`"))
+            elif column_classes and fname in column_classes and c in column_classes[fname]:
                 rows.append((c, fname) + tuple(column_classes[fname][c]))
             elif fname in run_files:
                 rows.append((c, fname, "how the run went: not a reading; written when the run ends", "a disposition, a count or a key of the run itself"))
@@ -851,8 +950,10 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
     counts = dict(wide=0, book=0, mbo=0, aside=0)
     began = time.time()
     unseen = mismatched = same_ns = same_ns_after = 0
+    differ, no_place = collections.Counter(), collections.Counter()
     part = 0
-    aside_all, wide_columns, book_columns, mbo_columns = [], [], [], []
+    aside_all, wide_columns, book_columns, mbo_columns, wide_all = [], [], [], [], []
+    full_by = {h["hump"]: h for h in load_humps_whole(folder, day)}
     for lo in range(0, len(moves), CHUNK):
         wide, book, mbo, aside = [], [], [], []
         for k, w, bl, ml in rl.lines_for(pr, range(lo, min(lo + CHUNK, len(moves))), extra_fn=_extra(pr), key_extra=_key_extra):
@@ -864,9 +965,13 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
                 mbo += ml
                 unseen += w["carry_unseen_orders"]
                 mismatched += 0 if w["book_matches_the_row_totals"] else 1
-                same_ns += 1 if w["shape | the last hump began at the read's own nanosecond"] else 0
-                same_ns_after += 1 if (w["shape | the last hump began at the read's own nanosecond | how the line's order decides it"] or "").startswith("its beginning read comes AFTER") else 0
+                same_ns += 1 if w[f"shape | the last hump began at the read's own nanosecond {JUST_LABEL}"] else 0
+                same_ns_after += 1 if (w[f"shape | the last hump began at the read's own nanosecond {JUST_LABEL} | how the line's order decides it"] or "").startswith("its beginning read comes AFTER") else 0
+                for f_, n_ in (("line-20s", "20-second line"), ("lean-60s", "60-second dipole")):
+                    differ[n_] += 0 if w[f"prebirth | {'exhaustion 20s' if f_ == 'line-20s' else 'dipole 60s'} | the two reads are the same read"] else 1
+                    no_place[n_] += 1 if w[f"prebirth | {'exhaustion 20s' if f_ == 'line-20s' else 'dipole 60s'} | the read just before the first step has no place on the tape"] else 0
         wide_columns = list(dict.fromkeys(wide_columns + [c for w in wide for c in w]))
+        wide_all += [{k_: w[k_] for k_ in ("move_number", "move_kind", "move_direction", "onset_position_on_tape", "tick_position_on_tape") + tuple(c for c in w if c.startswith(("shape | hump under way", "prebirth | exhaustion 20s | ")) and (c.endswith(("hump number", "read number", "read moment ns")))) } for w in wide]
         book_columns = list(dict.fromkeys(book_columns + [c for w in book[:1] for c in w]))
         mbo_columns = list(dict.fromkeys(mbo_columns + [c for w in mbo for c in w]))
         counts["wide"] += _flush(None, f"research-layers-moves-{day}", wide, out, part)
@@ -894,16 +999,27 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
             for direction in ("up", "down"):
                 w.writerow([day, kind, direction, open_end.get((kind, direction), 0)])
     hump_rows = humps_on_the_tape(pr.humps, pr.reads["line-20s"])
+    whole_life = [hump_whole_life_line(pr, w_, full_by) for w_ in wide_all]
     pq.write_table(pa.table({c: pa.array([r[c] for r in hump_rows]) for c in HUMP_COLUMNS}), out / AFTERWARDS / f"research-humps-on-the-tape-{day}.parquet", compression="zstd")
     counts["humps"] = len(hump_rows)
+    wl_cols = list(whole_life[0]) if whole_life else []
+    pq.write_table(pa.table({c: pa.array([r[c] for r in whole_life]) for c in wl_cols}), out / AFTERWARDS / f"research-moves-hump-whole-life-{day}.parquet", compression="zstd")
+    counts["hump_whole_life"] = len(whole_life)
+    # everything the moves file stores about each move, written here too (Y6): the first-step columns are known at the first step, the end columns only afterwards
+    mv_table = pq.read_table(folder / "research-threads" / f"research-moves-{day}.parquet")
+    keep = [m["trade"] for m in moves]
+    mv_cols = ["move_number"] + list(mv_table.schema.names)
+    mv_out = pa.table({"move_number": pa.array(keep, pa.int64()), **{c: mv_table.column(c).take(pa.array(keep, pa.int64())) for c in mv_table.schema.names}})
+    pq.write_table(mv_out, out / AFTERWARDS / f"research-moves-whole-life-{day}.parquet", compression="zstd")
+    counts["moves_whole_life"] = len(keep)
     t4 = no_move_ticks(folder, day)
     (out / AFTERWARDS / f"research-layers-moves-{day}-no-move-ticks.json").write_text(json.dumps(dict(trade_day=day, job=JOB, counts_only=True, **t4), indent=1))
     agree = step_agreement(steps)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     counts["peak_memory_mb"] = peak
     clean = counts["aside"] == 0 and unseen == 0 and mismatched == 0 and counts["wide"] == len(moves)
-    rec = dict(trade_day=day, job=JOB, moves=len(moves), lines=dict(wide=counts["wide"], book=counts["book"], mbo=counts["mbo"], steps=counts["steps"], humps_on_the_tape=counts["humps"]), moves_without_a_line=counts["aside"],
-               carry_unseen_orders=unseen, book_differs_from_the_rows_totals=mismatched, hump_reads_proved_not_empty_zero_or_on_the_other_side=pr.hump_reads_proved, moves_where_the_last_hump_began_at_the_reads_own_nanosecond=same_ns, of_them_the_hump_begins_after_the_read_in_the_lines_order=same_ns_after, humps_matched_to_runs_of_the_line=pr.humps_matched,
+    rec = dict(trade_day=day, job=JOB, moves=len(moves), lines=dict(wide=counts["wide"], book=counts["book"], mbo=counts["mbo"], steps=counts["steps"], humps_on_the_tape=counts["humps"], hump_whole_life=counts["hump_whole_life"], moves_whole_life=counts["moves_whole_life"]), moves_without_a_line=counts["aside"],
+               carry_unseen_orders=unseen, book_differs_from_the_rows_totals=mismatched, hump_reads_proved_not_empty_zero_or_on_the_other_side=pr.hump_reads_proved, moves_where_the_last_hump_began_at_the_reads_own_nanosecond=same_ns, moves_where_the_read_just_before_the_first_step_is_later_than_the_tick_row=dict(differ), moves_where_the_read_just_before_the_first_step_has_no_place_on_the_tape=dict(no_place), of_them_the_hump_begins_after_the_read_in_the_lines_order=same_ns_after, humps_matched_to_runs_of_the_line=pr.humps_matched,
                seconds=round(time.time() - began, 1), peak_memory_mb=round(peak, 1),
                verdict="clean: every move has its line, no order unseen, the carried book equals the rows' totals at every tick" if clean else "NOT clean: see the counts above",
                part_run_first_of_each_kind=first_of_each_kind_n)
@@ -923,13 +1039,18 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
              "afterwards/research-layers-moves-<day>-receipt-afterwards.json": keys(out / AFTERWARDS / f"research-layers-moves-{day}-receipt-afterwards.json"),
              "afterwards/research-layers-moves-<day>-no-move-ticks.json": keys(out / AFTERWARDS / f"research-layers-moves-{day}-no-move-ticks.json"),
              "afterwards/research-humps-on-the-tape-<day>.parquet": HUMP_COLUMNS,
+             "afterwards/research-moves-whole-life-<day>.parquet": mv_cols,
+             "afterwards/research-moves-hump-whole-life-<day>.parquet": list(pq.read_schema(out / AFTERWARDS / f"research-moves-hump-whole-life-{day}.parquet").names),
              "columns-by-when-known.csv": ["column", "file", "when its value is known", "note"]}
+    first_step_known = lambda c: c in ("move_number", "move", "direction", "move_start_position", "first_step_position", "first_step_received_ns", "first_step_price") or "_at_first_step" in c or c.endswith("_at_first_trade") or c.endswith("_at_turn") or c.startswith("level_")
+    whole_classes = {"afterwards/research-moves-whole-life-<day>.parquet": {c: (("known at the first step (not at the tick before it)", "a column of the stored moves file about the first step") if first_step_known(c) else
+                                                                              ("known only afterwards", "a column of the stored moves file about how the move went on or ended")) for c in mv_cols}}
     hump_classes = {"afterwards/research-humps-on-the-tape-<day>.parquet": {c: (("known at the hump's beginning", "the hump's beginning read, its moment and its place on the tape") if c in ("hump", "side") or c.startswith("began") else
                                                                          ("known only at the hump's end (later than its beginning)", "the hump's end read, its moment and its place on the tape")) for c in HUMP_COLUMNS}}
     with open(out / "columns-by-when-known.csv", "w", newline="") as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(["column", "file", "when its value is known", "note"])
-        w.writerows(columns_by_when_known(files, run_files={"research-layers-moves-<day>-set-aside.csv", "research-layers-moves-<day>-receipt.json", "columns-by-when-known.csv"}, column_classes=hump_classes))
+        w.writerows(columns_by_when_known(files, run_files={"research-layers-moves-<day>-set-aside.csv", "research-layers-moves-<day>-receipt.json", "columns-by-when-known.csv"}, column_classes={**hump_classes, **whole_classes}))
     del pr
     gc.collect()
     return rec

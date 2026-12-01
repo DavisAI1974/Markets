@@ -17,6 +17,7 @@ ROWS = Path(os.environ.get("RESEARCH_OUT", "/home/user/out")) / "rows"
 DAYS = ("20231002", "20231003", "20231017")
 DAY = "20231002"
 KINDS = ("run of the best bid", "run of the best ask", "trade leg")
+SRC = Path(__file__).resolve().parents[2] / "tools" / "decider"
 pytestmark = pytest.mark.skipif(not all((ROWS / d / "research-threads").exists() and (ROWS / d / "crypto-ng-tick").exists() for d in DAYS), reason="the stored files of the three trade days are not on this machine")
 
 
@@ -51,9 +52,9 @@ def test_T1_the_pre_birth_readings_at_the_tick_before_equal_a_plain_read_of_the_
         for m, w in zip(pick, wide):
             before = [r for r in rows if r["moment_received_ns"] < m["onset_received_ns"] or (r["moment_received_ns"] == m["onset_received_ns"] and r["position_on_tape"] is not None and r["position_on_tape"] < m["onset_position_on_tape"])]
             want = None if not before or before[-1]["nothing_traded"] else before[-1]["flow"]
-            assert w[f"prebirth | {name} | at the tick before | value"] == want
+            assert w[f"prebirth | {name} | just before the first step | value"] == want
             side = "none" if want in (None, 0) else ("own" if (want > 0) == (m["side"] == "buy") else "other")
-            assert w[f"prebirth | {name} | at the tick before | side"] == side
+            assert w[f"prebirth | {name} | just before the first step | side"] == side
 
 
 def test_T1_every_reading_is_known_at_the_tick_the_same_readings_from_arrays_cut_at_the_tick_are_identical(sample):
@@ -156,24 +157,30 @@ def _plain_shape(m, rows, humps):
     return last[0], cur
 
 
-def moment_coincides(m, rows, humps):
-    """True where the moment-based plain read could differ from the line's own order: the read before the first step shares its nanosecond with a stored hump's beginning or end."""
+def moment_coincides(m, rows, humps, reads=None):
+    """True where the moment-based plain read could differ from the line's own order: the read before the first step shares its nanosecond with a stored hump's beginning or end, OR the last hump begun by
+    moment began at a nanosecond that an EARLIER read in the line's order shares (a zero or opposite read of that nanosecond comes before the hump's beginning read, and the plain read counts it)."""
     before = [r for r in rows if r["moment_received_ns"] < m["onset_received_ns"] or (r["moment_received_ns"] == m["onset_received_ns"] and r["position_on_tape"] is not None and r["position_on_tape"] < m["onset_position_on_tape"])]
     if not before:
         return False
     ns = before[-1]["moment_received_ns"]
-    return any(h["began_received_ns"] == ns or h["ended_received_ns"] == ns for h in humps)
+    if any(h["began_received_ns"] == ns or h["ended_received_ns"] == ns for h in humps):
+        return True
+    last = [h for h in humps if h["began_received_ns"] <= ns][-1:]
+    return bool(last and reads is not None and int(np.searchsorted(reads.m, last[0]["began_received_ns"], "left")) < last[0]["began_read"])
 
 
 def test_T5_the_hump_under_way_and_the_hump_before_equal_a_plain_read_of_the_stored_humps(sample):
     pick, (wide, book, mbo, aside, ctx) = sample
     rows = pq.read_table(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet", columns=["moment_received_ns", "position_on_tape", "flow", "nothing_traded"]).to_pylist()
-    humps = pq.read_table(ROWS / DAY / "research-threads" / f"research-humps-{DAY}.parquet", columns=["hump", "side", "began_received_ns", "ended_received_ns", "how_it_began", "how_it_ended", "length_seconds", "furthest_flow", "began_on"]).to_pylist()
+    humps = lm.load_humps(ROWS / DAY, DAY)
+    reads_obj = pb.Reads(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet")
+    lm.match_humps_to_the_line(humps, reads_obj, DAY)
     seen = 0
     for m, w in zip(pick, wide):
         h, cur = _plain_shape(m, rows, humps)
-        key = "shape | hump under way at the tick before | "
-        assert w[key + "yes or no"] == ("yes" if h else "no") or w["shape | the last hump began at the read's own nanosecond"] or moment_coincides(m, rows, humps), m["trade"]
+        key = "shape | hump under way just before the first step | "
+        assert w[key + "yes or no"] == ("yes" if h else "no") or w["shape | the last hump began at the read's own nanosecond just before the first step"] or moment_coincides(m, rows, humps, reads_obj), m["trade"]
         if h:
             seen += 1
             assert h["ended_received_ns"] is None or h["ended_received_ns"] > cur["moment_received_ns"]            # the check only: the stored end lies after the read
@@ -184,11 +191,11 @@ def test_T5_the_hump_under_way_and_the_hump_before_equal_a_plain_read_of_the_sto
         else:
             before = []
         if before:
-            assert w["shape | hump before | how it ended"] == before[0]["how_it_ended"] and w["shape | hump before | length seconds"] == before[0]["length_seconds"]
-            assert w["shape | hump under way at the tick before | ticks so far"] >= 1
+            assert w["shape | hump before just before the first step | how it ended"] == before[0]["how_it_ended"] and w["shape | hump before just before the first step | length seconds"] == before[0]["length_seconds"]
+            assert w["shape | hump under way just before the first step | ticks so far"] >= 1
     assert seen > 30
     for span in rl.SPAN_NAMES:
-        assert all(f"shape | crossings of zero | {span}" in w for w in wide)
+        assert all(f"shape | crossings of zero just before the first step | {span}" in w for w in wide)
 
 
 def test_T5_the_crossings_of_zero_in_a_span_equal_a_plain_count_of_sign_changes_of_the_stored_reads(sample):
@@ -205,7 +212,7 @@ def test_T5_the_crossings_of_zero_in_a_span_equal_a_plain_count_of_sign_changes_
                 continue
             reads = [r for r in rows if r["moment_received_ns"] >= int(ctx.recv[lo]) and (r["moment_received_ns"] < m["onset_received_ns"] or (r["moment_received_ns"] == m["onset_received_ns"] and r["position_on_tape"] is not None and r["position_on_tape"] < m["onset_position_on_tape"]))]
             signs = [1 if r["flow"] > 0 else -1 for r in reads if not r["nothing_traded"] and r["flow"] not in (None, 0)]
-            assert wide[k][f"shape | crossings of zero | {name}"] == sum(1 for a, b in zip(signs, signs[1:]) if a != b), (k, name)
+            assert wide[k][f"shape | crossings of zero just before the first step | {name}"] == sum(1 for a, b in zip(signs, signs[1:]) if a != b), (k, name)
 
 
 def test_T5_the_start_laying_carries_the_shape_readings_and_a_table_of_its_own_lays_up_against_down(start_laid):
@@ -267,11 +274,11 @@ def test_Q4_ticks_so_far_is_never_below_one_where_a_hump_is_under_way(sample):
     pick, (wide, book, mbo, aside, ctx) = sample
     n = 0
     for w in wide:
-        if w["shape | hump under way at the tick before | yes or no"] == "yes":
+        if w["shape | hump under way at the tick before the first step | yes or no"] == "yes":
             n += 1
-            assert w["shape | hump under way at the tick before | ticks so far"] >= 1 and w["shape | hump under way at the tick before | seconds so far"] >= 0
+            assert w["shape | hump under way at the tick before the first step | ticks so far"] >= 1 and w["shape | hump under way at the tick before the first step | seconds so far"] >= 0
         else:
-            assert w["shape | hump under way at the tick before | ticks so far"] is None
+            assert w["shape | hump under way at the tick before the first step | ticks so far"] is None
     assert n > 30
 
 
@@ -335,17 +342,18 @@ def test_Q15_the_unseen_trade_day_is_refused_by_name_in_every_program(tmp_path):
 def test_S_A_every_own_or_other_reading_is_also_written_in_the_tapes_own_words(sample):
     pick, (wide, book, mbo, aside, ctx) = sample
     for m, w in zip(pick, wide):
-        for name in ("dipole 60s", "exhaustion 20s"):
-            key = f"prebirth | {name} | at the tick before | side"
+        for name, lab in (("dipole 60s", "at the tick before the first step"), ("exhaustion 20s", "at the tick before the first step"), ("dipole 60s", "just before the first step"), ("exhaustion 20s", "just before the first step")):
+            key = f"prebirth | {name} | {lab} | side"
             assert w[key + " in the tape's words"] in ("buy", "sell", "none")
             assert (w[key] == "none") == (w[key + " in the tape's words"] == "none")
             if w[key] != "none":
                 assert (w[key] == "own") == (w[key + " in the tape's words"] == m["side"])
         if w["prebirth | the trade leg under way at the tick before | direction"] is not None:
             assert w["prebirth | the trade leg under way at the tick before | direction in the tape's words"] in ("up", "down")
-        yk = "shape | hump under way at the tick before | "
-        if w[yk + "yes or no"] == "yes":
-            assert (w[yk + "side"] == "own") == (w[yk + "side in the tape's words"] == m["side"])
+        for lab in ("at the tick before the first step", "just before the first step"):
+            yk = f"shape | hump under way {lab} | "
+            if w[yk + "yes or no"] == "yes":
+                assert (w[yk + "side"] == "own") == (w[yk + "side in the tape's words"] == m["side"])
     assert "THE KEY" in lm.START_READ_FIRST and "known at the FIRST STEP" in lm.START_READ_FIRST
 
 
@@ -379,10 +387,10 @@ def test_S_B_U3_and_V2_one_table_of_EVERY_column_of_EVERY_file_by_when_its_value
         for c in ("move", "move_direction", "trade_side"):
             assert by[f][c][0].startswith("needs the move's direction"), (f, c)
     wide = by["research-layers-moves-<day>-part*.parquet"]
-    assert wide["shape | hump under way at the tick before | ticks so far"][0] == "known at the tick before the first step"
-    assert wide["prebirth | exhaustion 20s | at the tick before | side"][0].startswith("needs the move's direction") and "proved" in wide["prebirth | exhaustion 20s | at the tick before | side"][1]
+    assert wide["shape | hump under way at the tick before the first step | ticks so far"][0] == "known at the tick before the first step"
+    assert wide["prebirth | exhaustion 20s | at the tick before the first step | side"][0].startswith("needs the move's direction") and "proved" in wide["prebirth | exhaustion 20s | at the tick before the first step | side"][1]
     assert wide["calendar_seconds_to_the_settlement_window_start"][0] == "known at the tick before the first step"
-    assert {v[0] for f, d in by.items() if f.startswith("afterwards/") and "humps-on-the-tape" not in f for v in d.values()} == {"known only afterwards"}
+    assert {v[0] for f, d in by.items() if f.startswith("afterwards/") and "humps-on-the-tape" not in f and "whole-life" not in f for v in d.values()} == {"known only afterwards"}
     assert {v[0] for f in ("research-layers-moves-<day>-set-aside.csv", "research-layers-moves-<day>-receipt.json", "columns-by-when-known.csv") for v in by[f].values()} == {"how the run went: not a reading; written when the run ends"}
 
 
@@ -409,20 +417,20 @@ def test_V1_and_W2_the_hump_that_begins_at_the_reads_own_nanosecond_is_decided_b
     assert len(cases) == 4 and later
     pr = lm.prepare_moves(ROWS, DAY, [c[0] for c in cases])
     for (m, j, i), (k, w, bl, ml) in zip(cases, rl.lines_for(pr, range(len(cases)), extra_fn=lm._extra(pr), key_extra=lm._key_extra)):
-        assert w["shape | the last hump began at the read's own nanosecond"] is True
-        assert w["shape | the last hump began at the read's own nanosecond | how the line's order decides it"] is not None
+        assert w["shape | the last hump began at the read's own nanosecond just before the first step"] is True
+        assert w["shape | the last hump began at the read's own nanosecond just before the first step | how the line's order decides it"] is not None
         jb = int(np.searchsorted(end_read, i, "right")) - 1                                     # the hump before by the line's own order: the last hump whose run had ended at or before the read
-        assert w["shape | hump before | how it ended"] == humps[jb]["how_it_ended"] and w["shape | hump before | length seconds"] == humps[jb]["length_seconds"]
-        assert w["shape | hump under way at the tick before | yes or no"] == "no" and "NOT decided" not in w["shape | hump before | how it was decided"]
+        assert w["shape | hump before just before the first step | how it ended"] == humps[jb]["how_it_ended"] and w["shape | hump before just before the first step | length seconds"] == humps[jb]["length_seconds"]
+        assert w["shape | hump under way just before the first step | yes or no"] == "no" and "NOT decided" not in w["shape | hump before just before the first step | how it was decided"]
     # change: a real move whose zero read lies after the last hump's beginning is changed so that the hump began at the read's own nanosecond (the moment only: the line's order is not touched)
     m, j, i, moment = later[0]
     pr = lm.prepare_moves(ROWS, DAY, [m])
     (k, before, _b, _m), = list(rl.lines_for(pr, range(1), extra_fn=lm._extra(pr), key_extra=lm._key_extra))
-    assert before["shape | the last hump began at the read's own nanosecond"] is False
+    assert before["shape | the last hump began at the read's own nanosecond just before the first step"] is False
     pr.hump_began[j] = moment
     (k, after, _b, _m), = list(rl.lines_for(pr, range(1), extra_fn=lm._extra(pr), key_extra=lm._key_extra))
-    assert after["shape | the last hump began at the read's own nanosecond"] is True
-    assert after["shape | hump before | how it ended"] == before["shape | hump before | how it ended"]       # the order decides it, so the moment changes nothing of the reading
+    assert after["shape | the last hump began at the read's own nanosecond just before the first step"] is True
+    assert after["shape | hump before just before the first step | how it ended"] == before["shape | hump before just before the first step | how it ended"]       # the order decides it, so the moment changes nothing of the reading
     lm.run_day(ROWS, tmp_path, DAY, moves=[c[0] for c in cases])
     rec = json.loads((tmp_path / f"research-layers-moves-{DAY}-receipt.json").read_text())
     assert rec["moves_where_the_last_hump_began_at_the_reads_own_nanosecond"] == 4 and rec["humps_matched_to_runs_of_the_line"] == 4459
@@ -481,22 +489,24 @@ def test_W4_the_lines_hump_under_way_and_hump_before_are_the_same_as_the_moment_
     import numpy as np
     pick, (wide, book, mbo, aside, ctx) = sample
     rows = pq.read_table(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet", columns=["moment_received_ns", "position_on_tape", "flow", "nothing_traded"]).to_pylist()
-    humps = pq.read_table(ROWS / DAY / "research-threads" / f"research-humps-{DAY}.parquet", columns=["hump", "side", "began_received_ns", "ended_received_ns", "how_it_ended", "length_seconds"]).to_pylist()
+    humps = lm.load_humps(ROWS / DAY, DAY)
+    reads_obj = pb.Reads(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet")
+    lm.match_humps_to_the_line(humps, reads_obj, DAY)
     differ = []
     for m, w in zip(pick, wide):
         h, cur = _plain_shape(m, rows, humps)
-        yes = w["shape | hump under way at the tick before | yes or no"] == "yes"
+        yes = w["shape | hump under way just before the first step | yes or no"] == "yes"
         if yes != (h is not None):
             differ.append((m["trade"], "hump under way"))
             assert yes and h is None                         # the moment-based read counted a read of the same nanosecond that comes BEFORE the hump's beginning in the line's order
             continue
-        if not yes and cur is not None and w["shape | hump before | how it ended"] is not None:
+        if not yes and cur is not None and w["shape | hump before just before the first step | how it ended"] is not None:
             old = [x for x in humps if x["ended_received_ns"] is not None and x["ended_received_ns"] < cur["moment_received_ns"]][-1:]       # the moment-based hump before (a strict end before the read)
-            if old and (old[0]["how_it_ended"], old[0]["length_seconds"]) != (w["shape | hump before | how it ended"], w["shape | hump before | length seconds"]):
+            if old and (old[0]["how_it_ended"], old[0]["length_seconds"]) != (w["shape | hump before just before the first step | how it ended"], w["shape | hump before just before the first step | length seconds"]):
                 differ.append((m["trade"], "hump before"))
     for trade, what in differ:
         mv = next(m for m in pick if m["trade"] == trade)
-        assert moment_coincides(mv, rows, humps), (trade, what)                        # each is a move whose read shares its nanosecond with a stored hump's beginning or end
+        assert moment_coincides(mv, rows, humps, reads_obj), (trade, what)                        # each is a move whose read shares its nanosecond with a stored hump's beginning or end
     # the moves the new order decides differently, named (found on the 150-move sample of 2023-10-02)
     assert sorted(t for t, what in differ if what == "hump under way") == [128, 130, 132, 133, 135, 136, 137, 138, 141, 143, 144, 146, 149, 151, 187, 193, 195]
     assert sorted(t for t, what in differ if what == "hump before") == [111, 119, 120, 121, 202, 230]
@@ -528,15 +538,29 @@ def test_U2_every_own_other_column_has_its_tape_words_column_and_the_run_fails_i
     pick, (wide, book, mbo, aside, ctx) = sample
     cols = list(wide[0])
     n = lm.prove_tape_words(cols)
-    assert n > 10
+    tw = " in the tape's words"
+    want = {("calc-quote_runs.bid_run_direction | at the tick, own or other", "calc-quote_runs.bid_run_direction | at the tick"),
+            ("calc-quote_runs.ask_run_direction | at the tick, own or other", "calc-quote_runs.ask_run_direction | at the tick"),
+            ("calc-turn_peaks.run_side | at the tick, own or other", "calc-turn_peaks.run_side | at the tick"),
+            ("prebirth | the trade leg under way at the tick before | direction", "prebirth | the trade leg under way at the tick before | direction" + tw)}
+    for lab in ("at the tick before the first step", "just before the first step"):
+        for c in (f"shape | hump under way {lab} | side", f"shape | hump before {lab} | side"):
+            want.add((c, c + tw))
+        for name in ("dipole 60s", "exhaustion 20s"):
+            for tail in ("side", "change since the read before"):
+                c = f"prebirth | {name} | {lab} | {tail}"
+                want.add((c, c + tw))
+    assert set(lm.own_other_columns(cols)) == want and n == len(want) == 16            # exactly these sixteen pairs, by name (ten of the tick-before class and the first-step class together with the four row and leg ones)
     assert all((t in cols) for c, t in lm.own_other_columns(cols))
-    assert "prebirth | exhaustion 20s | at the tick before | change since the read before in the tape's words" in cols
+    assert "prebirth | exhaustion 20s | at the tick before the first step | change since the read before in the tape's words" in cols
+    assert "prebirth | exhaustion 20s | just before the first step | change since the read before in the tape's words" in cols
     for w in wide:
         for name in ("dipole 60s", "exhaustion 20s"):
-            k = f"prebirth | {name} | at the tick before | change since the read before"
-            assert (w[k] == "none") == (w[k + " in the tape's words"] == "none")
-            assert w[k + " in the tape's words"] in ("rose", "fell", "the same", "none")
-    broken = [c for c in cols if c != "prebirth | dipole 60s | at the tick before | side in the tape's words"]            # change: one tape-words column is taken out
+            for lab in ("at the tick before the first step", "just before the first step"):
+                k = f"prebirth | {name} | {lab} | change since the read before"
+                assert (w[k] == "none") == (w[k + " in the tape's words"] == "none")
+                assert w[k + " in the tape's words"] in ("rose", "fell", "the same", "none")
+    broken = [c for c in cols if c != "prebirth | dipole 60s | at the tick before the first step | side in the tape's words"]            # change: one tape-words column is taken out
     with pytest.raises(ValueError, match="no column in the tape's own words"):
         lm.prove_tape_words(broken)
     with pytest.raises(ValueError):
@@ -576,7 +600,11 @@ def test_U7_the_state_own_fact_is_joined_on_the_word_and_the_two_step_and_the_on
     assert key(one) == key(merged)
     assert not any(r["reading"] == col and r["state_kind"] == lm.STATES[0] for r in merged)       # the words differ between trade days: not the state's own fact
     # the old comparison of codes would have called it one (the same code on every trade day inside each value)
-    codes = {d: {v: set(lm.lay.Readings({d: days[d]}).W[d][np.nonzero(days[d].size_state == v)[0], :][:, lm.lay.Readings({d: days[d]}).word.index(col)]) for v in ("bid larger",)} for d in DAYS[1:]}
+    codes = {}
+    for d in DAYS[1:]:
+        with lm._OneDay((d,)):
+            Rd = lm.lay.Readings({d: days[d]})
+            codes[d] = set(Rd.W[d][np.nonzero(days[d].size_state == "bid larger")[0], :][:, Rd.word.index(col)])
     assert codes[DAYS[1]] == codes[DAYS[2]]
     # V4: "on all three trade days" is written only where three trade days were laid
     assert all("on all three trade days" in r["the_reading_is"] for r in merged)
@@ -612,3 +640,113 @@ def test_the_two_step_laying_equals_the_one_call_laying_value_for_value_and_meas
     for name in ("research-layers-start-groups.csv", "research-layers-start-own-facts.csv"):
         assert (out / "afterwards" / name).read_text() == (tmp_path / "merged" / "afterwards" / name).read_text(), name
     assert all(v > 0 for v in peaks.values())
+
+
+# ---------------------------------------------------------------------------------------------------------------- Y1 to Y5 (reviewer 912, M-09): the read at the tick before the first step and the read just before it
+Y1, Y2 = "at the tick before the first step", "just before the first step"
+
+
+def test_Y2_the_two_counts_of_2023_10_02_equal_the_reviewers_and_the_receipt_counts_them(tmp_path):
+    import json
+    differ, no_place = lm.moves_where_the_two_reads_differ(ROWS / DAY, DAY)
+    assert (len(differ), no_place) == (765, 3780)
+    first = differ[:50]
+    lm.run_day(ROWS, tmp_path, DAY, moves=first)
+    rec = json.loads((tmp_path / f"research-layers-moves-{DAY}-receipt.json").read_text())
+    assert rec["moves_where_the_read_just_before_the_first_step_is_later_than_the_tick_row"]["20-second line"] == 50
+
+
+def test_Y1_Y2_a_move_of_the_765_has_its_two_reads_named_and_no_Y1_read_is_later_than_its_tick_row(sample):
+    differ, _n = lm.moves_where_the_two_reads_differ(ROWS / DAY, DAY)
+    first = differ[:50]
+    pr = lm.prepare_moves(ROWS, DAY, first)
+    lines = [w for k, w, bl, ml in rl.lines_for(pr, range(len(first)), extra_fn=lm._extra(pr), key_extra=lm._key_extra)]
+    assert len(lines) == 50
+    reads = pb.Reads(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet")
+    for m, w in zip(first, lines):
+        name = "exhaustion 20s"
+        assert w[f"prebirth | {name} | the two reads are the same read"] is False and w[f"prebirth | {name} | the read just before the first step is later than the tick row"] is True
+        y1, y2 = w[f"prebirth | {name} | {Y1} | read moment ns"], w[f"prebirth | {name} | {Y2} | read moment ns"]
+        rec, tpos = w["tick_received_ns"], w["tick_position_on_tape"]
+        assert y1 <= rec <= y2                                                                      # the later read falls at or after the tick row's moment (at it only with a later place)
+        ok = [j for j in range(len(reads.m)) if reads.m[j] < rec or (reads.m[j] == rec and 0 <= reads.pos[j] <= tpos)]
+        assert y1 == int(reads.m[ok[-1]])                                                          # the plain read at the tick: the last read no later than the tick row
+        before = [j for j in range(len(reads.m)) if reads.m[j] < m["onset_received_ns"] or (reads.m[j] == m["onset_received_ns"] and 0 <= reads.pos[j] < m["onset_position_on_tape"])]
+        assert y2 == int(reads.m[before[-1]])                                                      # the plain read just before the first step
+    pick, (wide, book, mbo, aside, ctx) = sample
+    for w in wide + lines:
+        for name in ("exhaustion 20s", "dipole 60s"):
+            mv = w[f"prebirth | {name} | {Y1} | read moment ns"]
+            if mv is not None:
+                assert mv <= w["tick_received_ns"]
+                if mv == w["tick_received_ns"]:
+                    assert w[f"prebirth | {name} | {Y1} | read place on the tape"] is not None and w[f"prebirth | {name} | {Y1} | read place on the tape"] <= w["tick_position_on_tape"]
+
+
+def test_Y3_no_clip_and_a_proof_the_hump_under_way_at_the_tick_began_at_or_before_the_tick_row_and_a_case_that_did_not_is_refused(sample):
+    import inspect
+    assert "max(tick - first + 1, 1)" not in inspect.getsource(lm.shape_for)
+    pick, (wide, book, mbo, aside, ctx) = sample
+    pr = lm.PREP_CACHE["prep"]
+    k = next(i for i, w in enumerate(wide) if w[f"shape | hump under way {Y1} | yes or no"] == "yes")
+    tick, prev_end = pr.ticks[k]
+    r = pr.reads["line-20s"]
+    i = lm.read_at_the_tick(r, int(ctx.recv[tick]), int(ctx.pos[tick]))
+    h = int(np.searchsorted(pr.hump_began_read, i, "right")) - 1
+    saved = pr.humps[h]["began_position"]
+    pr.humps[h]["began_position"] = int(ctx.pos[tick]) + 5                                   # change: the hump under way is made to begin after the tick row
+    with pytest.raises(ValueError, match="began after the tick row"):
+        lm.shape_for(pr, ctx, k, tick, lm.TICK_LABEL, i)
+    pr.humps[h]["began_position"] = saved
+    first = lm.moves_where_the_two_reads_differ(ROWS / DAY, DAY)[0][:50]
+    pr2 = lm.prepare_moves(ROWS, DAY, first)
+    for kk, w, bl, ml in rl.lines_for(pr2, range(len(first)), extra_fn=lm._extra(pr2), key_extra=lm._key_extra):
+        key = f"shape | hump under way {Y2} | "
+        if w[key + "yes or no"] == "yes":
+            assert (w[key + "began after the tick row"] == "no") == (w[key + "ticks so far"] >= 1)
+            assert w[key + "ticks so far"] >= 0 and w[key + "seconds so far"] >= 0
+
+
+def test_Y4_the_laying_takes_the_Y1_columns_for_its_states_and_carries_the_Y2_columns_beside_them(start_laid):
+    import inspect
+    assert f"prebirth | exhaustion 20s | {Y1} | side" in inspect.getsource(lm.MoveDay) and Y2 not in inspect.getsource(lm.MoveDay)
+    layers, out, got = start_laid
+    t = pq.read_table(out / "afterwards" / "research-layers-start-laid.parquet", columns=["reading"]).to_pandas()
+    assert t.reading.str.startswith(f"shape | hump under way {Y1}").any() and t.reading.str.startswith(f"shape | hump under way {Y2}").any()
+    assert t.reading.str.startswith(f"prebirth | dipole 60s | {Y2}").any() and t.reading.str.startswith(f"prebirth | dipole 60s | {Y1}").any()
+
+
+def test_Y6_what_is_known_later_is_written_and_labelled_the_whole_life_of_the_hump_under_way_and_of_every_move(tmp_path):
+    import csv
+    lm.run_day(ROWS, tmp_path, DAY, first_of_each_kind_n=5)
+    wl = pq.read_table(tmp_path / "afterwards" / f"research-moves-hump-whole-life-{DAY}.parquet").to_pylist()
+    wide = pq.read_table(sorted(tmp_path.glob(f"research-layers-moves-{DAY}-part*.parquet"))[0]).to_pylist()
+    stored = {h["hump"]: h for h in pq.read_table(ROWS / DAY / "research-threads" / f"research-humps-{DAY}.parquet").to_pylist()}
+    assert len(wl) == len(wide) == 15
+    seen = 0
+    for row, w in zip(wl, wide):
+        assert row["move_number"] == w["move_number"]
+        for tag, label in (("tick", Y1), ("just", Y2)):
+            h = w[f"shape | hump under way {label} | hump number"]
+            assert row[f"{tag}__hump_under_way"] == h
+            if h is None:
+                assert all(row[f"{tag}__{c}"] is None for c in lm.HUMP_FULL_COLUMNS)
+                continue
+            seen += 1
+            assert all(row[f"{tag}__{c}"] == stored[h][c] for c in lm.HUMP_FULL_COLUMNS)           # the whole life, as stored
+            moment = w[f"prebirth | exhaustion 20s | {label} | read moment ns"]
+            ended = stored[h]["ended_received_ns"]
+            assert row[f"{tag}__seconds_still_to_run_after_the_read"] == (None if ended is None else (ended - moment) / 1e9)
+            assert row[f"{tag}__reads_still_to_run_after_the_read"] >= 1 and row[f"{tag}__open_at_the_end_of_the_trade_day"] == (ended is None)
+    assert seen == sum(1 for w in wide for label in (Y1, Y2) if w[f"shape | hump under way {label} | hump number"] is not None) and seen > 0
+    mv = pq.read_table(ROWS / DAY / "research-threads" / f"research-moves-{DAY}.parquet").to_pylist()
+    got = pq.read_table(tmp_path / "afterwards" / f"research-moves-whole-life-{DAY}.parquet").to_pylist()
+    for r in got:
+        assert all(r[c] == v for c, v in mv[r["move_number"]].items())                             # every stored column of the move, as stored
+    rows = list(csv.DictReader(open(tmp_path / "columns-by-when-known.csv")))
+    cls = {(r["file"], r["column"]): r["when its value is known"] for r in rows}
+    assert {v for (f, c), v in cls.items() if f == "afterwards/research-moves-hump-whole-life-<day>.parquet"} == {"known only afterwards"}
+    whole = {c: v for (f, c), v in cls.items() if f == "afterwards/research-moves-whole-life-<day>.parquet"}
+    assert whole["dipole_60s_at_end"] == "known only afterwards" and whole["given_back"] == "known only afterwards" and whole["end_position"] == "known only afterwards"
+    assert whole["best_bid_size_at_first_step"].startswith("known at the first step") and whole["first_step_position"].startswith("known at the first step")
+    assert set(whole) == set(["move_number"] + pq.read_schema(ROWS / DAY / "research-threads" / f"research-moves-{DAY}.parquet").names)
