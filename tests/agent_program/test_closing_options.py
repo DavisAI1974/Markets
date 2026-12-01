@@ -307,6 +307,29 @@ def _at(co, ticks, i, side="long", **more):
                      stretch_end_ns=10 ** 30, **more)
 
 
+def test_n1_the_readings_kept_for_a_call_are_keyed_by_the_place_of_the_message_too(run, folder):
+    """Reviewer 913, N1: rows of the stored daily file that share one received time get different keys. The question is a real hold
+    call's (rule and trade id as the run wrote them); the two rows are real stored rows with one received time."""
+    from tools.decider import row_deciders as rd, row_feed as rf
+    _, rows, _, _ = run
+    q = next(r for r in rows if r["kind"] == "hold call")["question"]
+    stored = list(rf.stored_rows(folder, base.DAY, base.FROM_NS))
+    first_of = {}
+    pair = None
+    for r in stored:
+        t = r[rf.RECEIVED]
+        if t in first_of:
+            pair = (first_of[t], r)
+            break
+        first_of[t] = r
+    assert pair, "no two stored rows of the 2023-10-02 rows before 18:30 share a received time"
+    a, b = pair
+    assert a[rf.RECEIVED] == b[rf.RECEIVED] and a[rf.POSITION] != b[rf.POSITION]
+    asked = dict(q, received=a[rf.RECEIVED])           # the question's own received time set to the pair's (a real value of a real row)
+    assert rd.reading_key(asked, a) != rd.reading_key(asked, b)
+    assert rd.reading_key(asked, a)[:3] == rd.reading_key(asked, b)[:3]     # what the old key held is the same for the two: the case
+
+
 def _line(t, col):
     return (t.per_tick.get("calc-research_columns") or [{}])[0].get(col)
 
