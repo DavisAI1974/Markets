@@ -406,8 +406,16 @@ DISPOSITION_RUBRIC = ("human-reviewed disposition v1: a person's own words on on
 
 
 def dispositions_of(store: GraphStore, claim_id: str) -> list[dict]:
-    return [e for e in (store.node(x["src"]) for x in store.edges("EVALUATES") if x["dst"] == claim_id)
-            if e and e["attrs"].get("rubric") == DISPOSITION_RUBRIC]
+    """The dispositions on record for a claim, in the links' own order. The EVALUATES links are read once for the links as they stand
+    (`GraphStore.memo`), not once for each claim asked about."""
+    def make():
+        by: dict[str, list[dict]] = {}
+        for x in store.edges("EVALUATES"):
+            e = store.node(x["src"])
+            if e and e["attrs"].get("rubric") == DISPOSITION_RUBRIC:
+                by.setdefault(x["dst"], []).append(e)
+        return by
+    return list(store.memo("verify: dispositions by claim", make).get(claim_id, []))
 
 
 def newest_disposition(store: GraphStore, claim_id: str) -> dict | None:

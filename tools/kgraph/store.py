@@ -90,6 +90,17 @@ class GraphStore:
         self.skipped_lines: list[str] = []
         self._nodes: dict[str, list[dict]] | None = None   # id -> every line, oldest first
         self._edges: dict[str, list[dict]] | None = None
+        self._version = 0                                   # raised by every change of the tables (a load, a write)
+        self._memo: dict[str, tuple[int, object]] = {}
+
+    def memo(self, key: str, make):
+        """What `make()` gives from the links and nodes as they stand, worked out ONCE for as long as they do not change (a write
+        puts a new version in its place). A reader that asks for the same thing for every claim reads the links once, not once each."""
+        self._load_lines()
+        got = self._memo.get(key)
+        if got is None or got[0] != self._version:
+            got = self._memo[key] = (self._version, make())
+        return got[1]
 
     # ---- reading -------------------------------------------------------------------------------
     def _load_lines(self) -> None:
@@ -105,6 +116,7 @@ class GraphStore:
         for into in (self._nodes, self._edges):
             for lines in into.values():
                 lines.sort(key=lambda x: (x["rev"], x["written_at"], x["content_sha"]))
+        self._version += 1
 
     def node(self, node_id: str) -> dict | None:
         self._load_lines()
@@ -246,6 +258,7 @@ class GraphStore:
                 if path.parent.name == kind:
                     for line in lines:
                         table.setdefault(line["id"], []).append(line)
+        self._version += 1
         return result
 
     def is_real_graph(self) -> bool:

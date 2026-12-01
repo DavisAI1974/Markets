@@ -50,13 +50,16 @@ def clean(name: str) -> str:
 
 
 def _standing_merges(store: GraphStore) -> dict[str, list[dict]]:
-    """surface form -> its standing RESOLVED_TO links, the earliest written first."""
-    by: dict[str, list[dict]] = {}
-    for e in store.edges("RESOLVED_TO"):
-        by.setdefault(e["src"], []).append(e)
-    for v in by.values():
-        v.sort(key=lambda e: (e["written_at"], e["id"]))
-    return by
+    """surface form -> its standing RESOLVED_TO links, the earliest written first. Worked out once for the links as they stand (every
+    `canonical` call of one build asks for it): the links are read once, not once for each call."""
+    def make():
+        by: dict[str, list[dict]] = {}
+        for e in store.edges("RESOLVED_TO"):
+            by.setdefault(e["src"], []).append(e)
+        for v in by.values():
+            v.sort(key=lambda e: (e["written_at"], e["id"]))
+        return by
+    return store.memo("resolve: standing merges", make)
 
 
 def double_merges(store: GraphStore) -> list[str]:
