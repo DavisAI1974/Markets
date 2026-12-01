@@ -401,11 +401,8 @@ HAND = [
     ("line_against_the_trade_once_the_dipole_is_with", 36, 5, "short", "stay"),         # line against, dipole 0.312 also against
     ("ticks_held_since_the_start", 36, 7, "short", "no reading"),     # a measure: 7 ticks held in the reading, no saying
     ("line_on_the_other_side_at_the_start", 36, 10, "short", "stay"),       # line 0.733 at the start, above zero, the other side from a short
-    ("line_on_the_other_side_at_the_start", 36, 10, "long", "no reading"),  # the same line is on a long's own side
     ("dipole_against_at_the_start", 36, 10, "short", "stay"),         # dipole 0.312 at the start, against a short
-    ("dipole_against_at_the_start", 36, 10, "long", "no reading"),
     ("dipole_against_at_the_tick_before_the_start", 36, 10, "short", "stay"),       # dipole 0.333 at the tick before, against a short
-    ("dipole_against_at_the_tick_before_the_start", 36, 10, "long", "no reading"),
     ("line_has_crossed_zero_since_the_start", 36, 32, "short", "stay"),     # 0.733 at the start, -0.333 now: crossed
     ("line_has_crossed_zero_since_the_start", 36, 43, "short", "stay"),     # 1.000 now, back on the start's side, but it was below zero at 32 to 42: crossed SINCE
     ("line_has_crossed_zero_since_the_start", 36, 5, "short", "no reading"),   # above zero at every tick so far
@@ -440,7 +437,7 @@ def _state(co, win, off, side, opened_off=0):
                  for v in [(ticks[o].per_tick["calc-research_columns"][0]["exhaustion_20s"])] if v}
         kw = dict(opened_tick=ticks[opened_off], opened_before_tick=ticks.get(opened_off - 1), ticks_held=off - opened_off,
                   line_signs_since_opening=frozenset(signs))
-    q = dict(side=side, rule="CL11", trade_id="t") if side else {}
+    q = dict(side=side) if side else {}       # trades 36 and 1071 are sells: the side is the trade's own; the pieces read no rule or trade id here
     return co.AtTick(question=q, tick=ticks[off], before_tick=ticks.get(off - 1), lines=None, rule_spec=None, stretch_end_ns=10 ** 30, **kw)
 
 
@@ -455,9 +452,31 @@ def test_p8_each_new_piece_says_what_is_worked_by_hand_from_the_stored_values_of
     assert {h[0] for h in HAND} == set(NEW_PIECES)
 
 
+# ---- SEPARATED SECTION: the same real windows, the trade's opening read at another real tick of the window.
+# Trades 36 and 1071 are sells and every real start tick of them is against (or, for 1071, not in the window), so the case where a piece
+# says "no reading" for a sell is read here on real ticks of the same windows, each with ONE thing changed.
+# change: (all three) the opening tick is NOT the trade's own start: it is the real tick at the offset named, and the tick before it
+# is the real tick before that one; the trade's side stays the sell it is; nothing else of any tick is changed.
+# Worked by hand from the stored values printed above: trade 36 at offset 32 has line -0.333 (below zero: a short's own side);
+# trade 1071 at offset 56 has dipole -0.015 (negative: with a short) and at offset 55 (the tick before) dipole -0.015.
+HAND_OPENED_ELSEWHERE = [
+    # (piece, window, opened at offset, read at offset, side, expected saying)
+    ("line_on_the_other_side_at_the_start", 36, 32, 40, "short", "no reading"),
+    ("dipole_against_at_the_start", 1071, 56, 56, "short", "no reading"),
+    ("dipole_against_at_the_tick_before_the_start", 1071, 56, 56, "short", "no reading"),
+]
+
+
+def test_n5_a_sell_whose_opening_is_on_its_own_side_or_with_the_dipole_says_no_reading_on_real_ticks(real_windows):
+    from tools.decider import closing_options as co, closing_pieces as cp
+    for piece, win, opened, off, side, want in HAND_OPENED_ELSEWHERE:
+        got = {e["name"]: e for e in cp.read_pieces(_state(co, real_windows[win], off, side, opened_off=opened))}[piece]
+        assert got["says"] == want, (piece, win, opened, off, got["says"], got["reason"], got["reading"])
+
+
 def test_p8_every_piece_has_a_real_tick_where_it_speaks_and_one_where_it_does_not_but_the_two_run_words_and_ticks_held():
     speaks = {h[0] for h in HAND if h[4] != "no reading"}
-    silent = {h[0] for h in HAND if h[4] == "no reading"}
+    silent = {h[0] for h in HAND if h[4] == "no reading"} | {h[0] for h in HAND_OPENED_ELSEWHERE}
     # the two run direction words say up or down at every tick of these real windows (each holds a run direction at every tick), so no real tick
     # was found where they say nothing; line_against_the_trade_once_the_dipole_is_with says `stay` (not `no reading`) where it does not close;
     # ticks_held_since_the_start is a measure (U5) and never says anything but `no reading`, its figure is in the reading (EXTRA_FIGURES)
