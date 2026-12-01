@@ -1,4 +1,4 @@
-"""Ticket 50, W1 (run 489): the registration of the 76 claims as ONE KEPT COMMAND, `python3 -m tools.decider.closing_pieces register-claims`.
+"""Ticket 50, W1 (run 489): the registration of the 77 claims as ONE KEPT COMMAND, `python3 -m tools.decider.closing_pieces register-claims`.
 
 Real records only: a scratch copy of the real graph at markets-data commit c4495d2a (the graph as it stood when run 489's line was in the records),
 the real markets-data checkout (the decisions file the claims cite) and the real platform checkout (the rule files). The graph is written ONLY in the
@@ -64,7 +64,7 @@ def test_w1_a_run_that_is_not_in_the_graph_is_refused_with_nothing_written(graph
     assert _digest(graph) == before and not out.exists()
 
 
-def test_w1_the_command_registers_all_76_claims_and_a_second_run_registers_nothing_new(graph):
+def test_w1_the_command_registers_all_77_claims_and_a_second_run_registers_nothing_new(graph):
     from tools.kgraph.ingest_agent_runs import agent_runs
     from tools.kgraph.store import GraphStore
     store = GraphStore(DATA, graph_dir=graph)
@@ -75,16 +75,16 @@ def test_w1_the_command_registers_all_76_claims_and_a_second_run_registers_nothi
     out = SCRATCH / "out"
     r = _run(graph, out)
     assert r.returncode == 0, (r.stdout[-800:], r.stderr[-800:])
-    assert "registered 76" in r.stdout and "refused 0" in r.stdout and "revised 0" in r.stdout and "unchanged 0" in r.stdout, r.stdout[-600:]
+    assert "registered 77" in r.stdout and "refused 0" in r.stdout and "revised 0" in r.stdout and "unchanged 0" in r.stdout, r.stdout[-600:]
     commit = subprocess.check_output(["git", "-C", str(MARKETS), "rev-parse", "HEAD"], text=True).strip()
     assert commit in r.stdout and hashlib.sha256((MARKETS / "tools/decider/closing_pieces.py").read_bytes()).hexdigest() in r.stdout
     claims = json.loads((out / "claims-ticket50-run489.json").read_text())
     lines = [json.loads(l) for l in (out / "register-output.jsonl").read_text().splitlines()]
-    assert len(claims) == len(lines) == 76 and all("refused" not in l for l in lines) and [l["entry"] for l in lines] == [c["entry"] for c in claims]
+    assert len(claims) == len(lines) == 77 and all("refused" not in l for l in lines) and [l["entry"] for l in lines] == [c["entry"] for c in claims]
     assert all(c["claim"]["code_commit"] == commit for c in claims)
     after_first = _digest(graph)
     r2 = _run(graph, out)
-    assert r2.returncode == 0 and "unchanged 76" in r2.stdout and "registered 0" in r2.stdout and "refused 0" in r2.stdout, r2.stdout[-600:]
+    assert r2.returncode == 0 and "unchanged 77" in r2.stdout and "registered 0" in r2.stdout and "refused 0" in r2.stdout, r2.stdout[-600:]
     assert _digest(graph) == after_first                        # nothing new written
 
 
@@ -102,4 +102,30 @@ def test_w1_a_checkout_with_uncommitted_changes_to_the_two_files_is_refused(tmp_
         f.write("\n# an uncommitted change\n")
     with pytest.raises(ValueError, match="uncommitted"):
         cp.register_claims(DATA, PLATFORM, RUN, tmp_path / "out", checkout=repo)
+    assert not (tmp_path / "out").exists()
+
+
+def test_n7_the_claims_file_is_named_for_the_run():
+    from tools.decider import closing_pieces as cp
+    assert cp.claims_file_name("run:0489") == "claims-ticket50-run489.json"
+    assert cp.claims_file_name("run:0918") == "claims-ticket50-run918.json" and cp.claims_file_name("run:0910") == "claims-ticket50-run910.json"
+
+
+# ---- SEPARATED: a real platform rule file with one change
+def test_n7_a_platform_checkout_with_an_uncommitted_change_to_a_rule_file_is_refused(tmp_path):
+    from tools.decider import closing_pieces as cp
+    rules = sorted((PLATFORM / "paper_platform" / "rules").glob("*.json"))
+    assert rules, f"no rule file under {PLATFORM}"
+    plat = tmp_path / "platform"
+    (plat / "paper_platform" / "rules").mkdir(parents=True)
+    shutil.copy(rules[0], plat / "paper_platform" / "rules" / rules[0].name)
+    git = lambda *a: subprocess.run(["git", "-C", str(plat), *a], check=True, capture_output=True)
+    git("init", "-q")
+    git("add", ".")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x")
+    # change: the real rule file's text has one line added at its end after the commit, so the working tree is not the commit
+    with (plat / "paper_platform" / "rules" / rules[0].name).open("a") as f:
+        f.write("\n")
+    with pytest.raises(ValueError, match="uncommitted changes under paper_platform/rules"):
+        cp.register_claims(DATA, plat, RUN, tmp_path / "out")
     assert not (tmp_path / "out").exists()

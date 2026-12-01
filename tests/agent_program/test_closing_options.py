@@ -285,7 +285,7 @@ KIND_OF_THE_13 = {"rule_close": ("exit",), "give_back": ("exit",), "give_back_al
 NEW_PIECES = ["size_larger_at_the_best_quotes", "quote_run_goes_on_with_the_larger_size", "bid_run_direction_word",
               "ask_run_direction_word", "step_with_the_20s_line_on_its_side", "line_with_the_trade_while_the_dipole_is_against",
               "line_against_the_trade_once_the_dipole_is_with", "ticks_held_since_the_start", "line_on_the_other_side_at_the_start",
-              "dipole_against_at_the_start", "dipole_against_at_the_tick_before_the_start",
+              "line_and_dipole_both_against_at_the_start", "dipole_against_at_the_start", "dipole_against_at_the_tick_before_the_start",
               "line_has_crossed_zero_since_the_start"]
 
 
@@ -401,11 +401,9 @@ HAND = [
     ("line_against_the_trade_once_the_dipole_is_with", 36, 5, "short", "stay"),         # line against, dipole 0.312 also against
     ("ticks_held_since_the_start", 36, 7, "short", "no reading"),     # a measure: 7 ticks held in the reading, no saying
     ("line_on_the_other_side_at_the_start", 36, 10, "short", "stay"),       # line 0.733 at the start, above zero, the other side from a short
-    ("line_on_the_other_side_at_the_start", 36, 10, "long", "no reading"),  # the same line is on a long's own side
+    ("line_and_dipole_both_against_at_the_start", 36, 10, "short", "stay"),   # line 0.733 and dipole 0.312 at the start, both against a short
     ("dipole_against_at_the_start", 36, 10, "short", "stay"),         # dipole 0.312 at the start, against a short
-    ("dipole_against_at_the_start", 36, 10, "long", "no reading"),
     ("dipole_against_at_the_tick_before_the_start", 36, 10, "short", "stay"),       # dipole 0.333 at the tick before, against a short
-    ("dipole_against_at_the_tick_before_the_start", 36, 10, "long", "no reading"),
     ("line_has_crossed_zero_since_the_start", 36, 32, "short", "stay"),     # 0.733 at the start, -0.333 now: crossed
     ("line_has_crossed_zero_since_the_start", 36, 43, "short", "stay"),     # 1.000 now, back on the start's side, but it was below zero at 32 to 42: crossed SINCE
     ("line_has_crossed_zero_since_the_start", 36, 5, "short", "no reading"),   # above zero at every tick so far
@@ -413,6 +411,7 @@ HAND = [
 EXTRA_FIGURES = {   # a figure carried in the reading, worked by hand from the values above
     ("ticks_held_since_the_start", 36, 7): dict(ticks_held=7),
     ("line_on_the_other_side_at_the_start", 36, 10): dict(exhaustion_20s_at_the_start=0.733),
+    ("line_and_dipole_both_against_at_the_start", 36, 10): dict(dipole_60s_at_the_start=0.312, exhaustion_20s_at_the_start=0.733),
     ("dipole_against_at_the_start", 36, 10): dict(dipole_60s_at_the_start=0.312, exhaustion_20s_at_the_start=0.733),
 }
 
@@ -440,7 +439,7 @@ def _state(co, win, off, side, opened_off=0):
                  for v in [(ticks[o].per_tick["calc-research_columns"][0]["exhaustion_20s"])] if v}
         kw = dict(opened_tick=ticks[opened_off], opened_before_tick=ticks.get(opened_off - 1), ticks_held=off - opened_off,
                   line_signs_since_opening=frozenset(signs))
-    q = dict(side=side, rule="CL11", trade_id="t") if side else {}
+    q = dict(side=side) if side else {}       # trades 36 and 1071 are sells: the side is the trade's own; the pieces read no rule or trade id here
     return co.AtTick(question=q, tick=ticks[off], before_tick=ticks.get(off - 1), lines=None, rule_spec=None, stretch_end_ns=10 ** 30, **kw)
 
 
@@ -455,9 +454,33 @@ def test_p8_each_new_piece_says_what_is_worked_by_hand_from_the_stored_values_of
     assert {h[0] for h in HAND} == set(NEW_PIECES)
 
 
+# ---- SEPARATED SECTION: the same real windows, the trade's opening read at another real tick of the window.
+# Trades 36 and 1071 are sells and every real start tick of them is against (or, for 1071, not in the window), so the case where a piece
+# says "no reading" for a sell is read here on real ticks of the same windows, each with ONE thing changed.
+# change: (all three) the opening tick is NOT the trade's own start: it is the real tick at the offset named, and the tick before it
+# is the real tick before that one; the trade's side stays the sell it is; nothing else of any tick is changed.
+# Worked by hand from the stored values printed above: trade 36 at offset 32 has line -0.333 (below zero: a short's own side);
+# trade 1071 at offset 56 has dipole -0.015 (negative: with a short) and at offset 55 (the tick before) dipole -0.015.
+HAND_OPENED_ELSEWHERE = [
+    # (piece, window, opened at offset, read at offset, side, expected saying)
+    ("line_on_the_other_side_at_the_start", 36, 32, 40, "short", "no reading"),
+    ("line_and_dipole_both_against_at_the_start", 36, 32, 40, "short", "no reading"),     # line -0.333 is a short's own side
+    ("line_and_dipole_both_against_at_the_start", 1071, 56, 56, "short", "no reading"),   # dipole -0.015 is with a short
+    ("dipole_against_at_the_start", 1071, 56, 56, "short", "no reading"),
+    ("dipole_against_at_the_tick_before_the_start", 1071, 56, 56, "short", "no reading"),
+]
+
+
+def test_n5_a_sell_whose_opening_is_on_its_own_side_or_with_the_dipole_says_no_reading_on_real_ticks(real_windows):
+    from tools.decider import closing_options as co, closing_pieces as cp
+    for piece, win, opened, off, side, want in HAND_OPENED_ELSEWHERE:
+        got = {e["name"]: e for e in cp.read_pieces(_state(co, real_windows[win], off, side, opened_off=opened))}[piece]
+        assert got["says"] == want, (piece, win, opened, off, got["says"], got["reason"], got["reading"])
+
+
 def test_p8_every_piece_has_a_real_tick_where_it_speaks_and_one_where_it_does_not_but_the_two_run_words_and_ticks_held():
     speaks = {h[0] for h in HAND if h[4] != "no reading"}
-    silent = {h[0] for h in HAND if h[4] == "no reading"}
+    silent = {h[0] for h in HAND if h[4] == "no reading"} | {h[0] for h in HAND_OPENED_ELSEWHERE}
     # the two run direction words say up or down at every tick of these real windows (each holds a run direction at every tick), so no real tick
     # was found where they say nothing; line_against_the_trade_once_the_dipole_is_with says `stay` (not `no reading`) where it does not close;
     # ticks_held_since_the_start is a measure (U5) and never says anything but `no reading`, its figure is in the reading (EXTRA_FIGURES)
@@ -518,10 +541,17 @@ def test_p8_the_exit_form_of_the_step_piece_by_hand(real_windows):
     f = lambda off, side: next(x for x in cp.read_by_kind(_state(co, real_windows[36], off, side), "exit", thirteen=False)
                                if x["name"] == "step_with_the_20s_line_on_its_side")["says"]
     assert f(3, "short") == "close"       # bid steps up (against a short) with the line 0.733 above zero
-    assert f(3, "long") == "stay"         # that step is not against a long
-    assert f(39, "long") == "close"       # bid steps down (against a long) with the line -0.333 below zero
-    assert f(39, "short") == "stay"
+    assert f(39, "short") == "stay"       # bid steps down (with a short)
     assert f(5, "short") == "stay"        # no step at this tick
+
+
+# change: the real sell, trade 36, is read as the long it is NOT (only its side word is changed; every tick is as stored), to give the long side of the exit form
+def test_n5_the_exit_form_of_the_step_piece_with_the_side_word_changed_to_long_on_the_real_ticks_of_a_sell(real_windows):
+    from tools.decider import closing_options as co, closing_pieces as cp
+    f = lambda off, side: next(x for x in cp.read_by_kind(_state(co, real_windows[36], off, side), "exit", thirteen=False)
+                               if x["name"] == "step_with_the_20s_line_on_its_side")["says"]
+    assert f(3, "long") == "stay"         # bid steps up: not against a long
+    assert f(39, "long") == "close"       # bid steps down (against a long) with the line -0.333 below zero
 
 
 def test_p9_the_32_rules_are_entered_one_for_each_opening_and_each_close_with_builder_470s_kinds():
@@ -654,7 +684,7 @@ def test_p11_how_the_decider_picks_is_unchanged_on_the_real_hold_calls_with_ever
         action2, picked2, more = co.picking_as_run_9c738b13(bare + pieces)
         assert (action2, picked2) == (action, picked)
         assert more[:len(bare)] == journaled                                  # the 13's dispositions byte for byte
-        assert len(more) == len(bare) + 12 + 64
+        assert len(more) == len(bare) + 13 + 64
         assert all(e["disposition"].startswith("not picked: ") and e["picking"] == co.PICKING_IN_FORCE for e in more[len(bare):])
     print("REAL HOLD CALLS HELD TO THE PICKING:", len(calls))
 
@@ -695,7 +725,7 @@ def test_p12_each_new_entry_has_its_claim_written_beforehand_with_mechanism_fals
         assert c["claim"]["outcome_visibility"]["outcome_seen"] in (True, False) and c["claim"]["rests_on"]
 
 
-def test_p12_the_record_beside_the_entries_all_twelve_pieces_and_the_counted_rules_declare_the_outcome_seen_and_carry_their_status():
+def test_p12_the_record_beside_the_entries_all_thirteen_pieces_and_the_counted_rules_declare_the_outcome_seen_and_carry_their_status():
     from tools.decider import closing_pieces as cp
     by = {c["entry"]: c["claim"] for c in cp.claims(PLATFORM_RULES, code_commit="0" * 40, artifact_sha256="0" * 64)}
     assert all(c["outcome_visibility"]["outcome_seen"] is True for c in by.values()), "the research counted every piece and every rule on the three research trade days"
@@ -711,5 +741,6 @@ def test_p12_the_record_beside_the_entries_all_twelve_pieces_and_the_counted_rul
         assert "UNDER THE EXHAUSTION-LINE BASE ONLY" in m and "reads no exhaustion-line base" in m and "for the downs by ticks they move nothing" in m
     assert "a MEASURE" in by["ticks_held_since_the_start"]["mechanism"] and "no reading, always" in by["ticks_held_since_the_start"]["exact_claim"]
     assert "SECOND LEAD" in by["dipole_against_at_the_tick_before_the_start"]["mechanism"]
+    assert "both against the trade at its start" in by["line_and_dipole_both_against_at_the_start"]["mechanism"]      # kept beside it, not replaced
     assert "same dipole" in by["dipole_against_at_the_start"]["mechanism"] and "O3c" in by["dipole_against_at_the_start"]["mechanism"]
 

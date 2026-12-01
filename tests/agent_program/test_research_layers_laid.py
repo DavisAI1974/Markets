@@ -205,3 +205,29 @@ def test_a_constant_reading_is_listed_as_constant_and_the_run_refuses_to_write_i
 
 def test_M0_the_read_first_says_both_counts_of_readings_148_names_and_501_by_measure_and_direction():
     assert "148 reading NAMES" in lay.READ_FIRST and "501" in lay.READ_FIRST and "338 by name and measure" in lay.READ_FIRST and "245 by name and direction" in lay.READ_FIRST
+
+
+def test_Q6_every_one_of_the_5515_cells_is_listed_with_whether_it_is_laid_and_why_not(laid):
+    folder, out, made = laid
+    allc = pd.read_csv(out / "research-layers-cells-all.csv", dtype=str, keep_default_na=False)
+    assert len(allc) == 5515
+    laid_n = allc[allc.laid == "yes"]
+    assert len(laid_n) == 1091 and (laid_n.why_not == "").all()
+    no = allc[allc.laid == "no"]
+    assert len(no) == 5515 - 1091 and (no.why_not != "").all()
+    for d in DAYS:
+        assert (allc[f"cell_trades_{d}"].astype(int) >= 0).all()
+    under = no[no.why_not.str.contains("fewer than 15 trades")]
+    for r in under.itertuples():
+        assert any(int(getattr(r, f"cell_trades_{d}")) < 15 for d in DAYS)
+    assert "main session's choice" in lay.READ_FIRST
+
+
+def test_Q7_a_label_no_trade_of_a_cell_holds_has_its_row_with_count_0_so_every_cell_has_the_same_rows(laid):
+    folder, out, made = laid
+    w = pq.read_table(out / "research-layers-laid-words.parquet").to_pandas()
+    per = w.groupby("cell_number").size()
+    assert per.nunique() == 1 and len(per) == 40
+    e = pq.read_table(out / "research-layers-exceptions-words.parquet").to_pandas()
+    assert e.groupby("cell_number").size().nunique() == 1
+    assert (w[[f"n_{d}" for d in DAYS]].sum(axis=1) == 0).any()

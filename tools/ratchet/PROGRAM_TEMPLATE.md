@@ -9,10 +9,10 @@ repo: /path/to/the/git/checkout   # the git repository the loop changes (a path;
                                   # The loop works in its own worktree, never in your working tree.
 
 mutable:                          # globs a trial MAY change (paths from the repo root; ** crosses folders)
-  - "paper_platform/**"
-  - ".github/**"
+  - "paper_platform/**"             # the workflow files (.github/**) are NOT mutable: a loop copied from this file never changes them
 protected:                        # globs a trial may NEVER change. A trial that touches one is not run:
   - "paper_platform/run.py"         # it is recorded as crash, "touched <file>", undone, and
+  - ".github/**"
                                     # raised to Greg. A file matching neither list is "outside
                                                 # mutable": also a crash, "touched <file>".
 

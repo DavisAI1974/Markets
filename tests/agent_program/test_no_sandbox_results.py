@@ -4,7 +4,7 @@ not much of it.").
 
 Two things are held here, on real records only.
 
-1. No file under tools/ or tests/ names a path of the sandbox's recordings or runs (the folders `7e/`, `live-runs/`,
+1. No file of the repository (every tracked text file; Greg's own handoff files are listed by name in LEFT_ON_HIS_WORD, printed and not changed) names a path of the sandbox's recordings or runs (the folders `7e/`, `live-runs/`,
    `step0-20261124/`), the sandbox account, a sandbox run's name (orders-2026..., closeout-2026...,
    feed-only-2026...) or a figure of the recordings. The words that would be named are held in the lists below; this file
    is the one file that may hold them.
@@ -42,21 +42,48 @@ FORBIDDEN = [
 ]
 
 
+# Greg's own handoff files (the zip he sent, committed as he sent them): they are NOT changed here. Left on his word, by name: a hit in one of
+# them is printed (pytest -s shows it) and is not a failure; a hit in any other file of the repository is.
+LEFT_ON_HIS_WORD = (
+    "research/kalshi/frankie_boss/CLAUDE_ARCH_PLAN_GRAPH_ENGINEERING_ADOPTION_20261123.md",
+    "research/kalshi/frankie_boss/CODEX_PROMPT_AMENDMENTS_20261123.md",
+    "research/kalshi/frankie_boss/README_HANDOFF_20261123.md",
+)
+
+
 def _files():
-    for top in ("tools", "tests"):
-        for p in sorted((MARKETS / top).rglob("*")):
-            if p.is_file() and p.suffix in TEXT and "__pycache__" not in p.parts and p != Path(__file__).resolve():
-                yield p
+    """EVERY tracked text file of the repository (git ls-files), this file apart."""
+    names = subprocess.run(["git", "-C", str(MARKETS), "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
+    for name in names:
+        p = MARKETS / name
+        if p.suffix in TEXT and p.is_file() and p != Path(__file__).resolve():
+            yield p
 
 
-def test_no_file_of_tools_or_tests_names_the_sandboxs_results():
-    found = []
+def _hits(p):
+    out = []
+    for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1):
+        for what, pat in FORBIDDEN:
+            if re.search(pat, line, re.I if what in ("the sandbox's results by name", "a figure of the recordings") else 0):
+                out.append(f"{p.relative_to(MARKETS)}:{n}: {what}: {line.strip()[:110]}")
+    return out
+
+
+def test_no_file_of_the_repository_names_the_sandboxs_results_but_the_ones_left_on_gregs_word():
+    found, left = [], []
     for p in _files():
-        for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1):
-            for what, pat in FORBIDDEN:
-                if re.search(pat, line, re.I if what in ("the sandbox's results by name", "a figure of the recordings") else 0):
-                    found.append(f"{p.relative_to(MARKETS)}:{n}: {what}: {line.strip()[:110]}")
+        (left if str(p.relative_to(MARKETS)) in LEFT_ON_HIS_WORD else found).extend(_hits(p))
+    for line in left:
+        print("LEFT ON GREG'S WORD, not changed:", line)
     assert not found, f"{len(found)} lines name the sandbox's results:\n" + "\n".join(found)
+
+
+def test_the_scan_reaches_gregs_files_and_prints_what_it_finds_there():
+    names = {str(p.relative_to(MARKETS)) for p in _files()}
+    assert set(LEFT_ON_HIS_WORD) <= names, set(LEFT_ON_HIS_WORD) - names
+    hits = [h for n in LEFT_ON_HIS_WORD for h in _hits(MARKETS / n)]
+    assert any("CLAUDE_ARCH_PLAN_GRAPH_ENGINEERING_ADOPTION_20261123.md:179: the sandbox's results by name" in h for h in hits), hits
+    assert any(str(p.relative_to(MARKETS)).startswith("research/") for p in _files()), "the scan does not reach research/"
 
 
 def _graph_at(commit, dest):

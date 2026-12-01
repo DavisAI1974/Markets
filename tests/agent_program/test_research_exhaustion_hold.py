@@ -28,8 +28,9 @@ def made(tmp_path_factory):
 def plain_states(day):
     """A plain read: for each trade, the tick positions of the gated table from its start to its end, and the state at each, from the stored values."""
     d = ROWS / day
-    pos = np.concatenate([pq.read_table(f, columns=["position_on_tape"]).column(0).to_numpy()
-                          for f in sorted(glob.glob(str(d / "afterwards" / "rules-say" / "**" / f"calc-rules_say-{day}-part*.parquet"), recursive=True))])
+    tabs = [pq.read_table(f, columns=["position_on_tape", "received_time_ns"]) for f in sorted(glob.glob(str(d / "afterwards" / "rules-say" / "**" / f"calc-rules_say-{day}-part*.parquet"), recursive=True))]
+    pos = np.concatenate([t.column(0).to_numpy() for t in tabs])
+    rec = np.concatenate([t.column(1).to_numpy() for t in tabs])
     val = {}
     for f in sorted(glob.glob(str(d / f"calc-research_columns-{day}-part*.parquet"))):
         t = pq.read_table(f, columns=["position_on_tape", "dipole_60s", "exhaustion_20s"]).to_pydict()
@@ -37,7 +38,13 @@ def plain_states(day):
             val[p] = (a, b)
     trades = pq.read_table(d / "crypto-ng-tick" / f"crypto-ng-tick-program-trades-{day}.parquet",
                            columns=["trade", "side", "onset_position_on_tape", "end_position_on_tape", "end_received_ns"]).to_pylist()
-    return pos, val, trades
+    return pos, val, trades, rec
+
+
+def end_index(t, pos, rec):
+    """The stored program's own end tick index of the gated table: the end position's, or the last tick received at or before the end moment where no end position is stored (research_tick_reads.py:55-56)."""
+    return (int(np.searchsorted(pos, t["end_position_on_tape"])) if t["end_position_on_tape"] is not None
+            else int(np.searchsorted(rec, t["end_received_ns"], "right")) - 1)
 
 
 def word(v, side):
@@ -48,12 +55,10 @@ def word(v, side):
 
 def test_the_states_at_the_marks_equal_a_plain_read_of_the_stored_values(made):
     day = "20231002"
-    pos, val, trades = plain_states(day)
+    pos, val, trades, rec = plain_states(day)
     plain = collections.Counter()
     for t in trades:
-        if t["end_position_on_tape"] is None:
-            continue                                 # the plain read keeps to trades with a stored end position (the few ended by the wait are not in the plain count)
-        a, b = int(np.searchsorted(pos, t["onset_position_on_tape"])), int(np.searchsorted(pos, t["end_position_on_tape"]))
+        a, b = int(np.searchsorted(pos, t["onset_position_on_tape"])), end_index(t, pos, rec)
         i = a + 50
         if b > i:
             dip, exh = val[int(pos[i])]
@@ -62,14 +67,13 @@ def test_the_states_at_the_marks_equal_a_plain_read_of_the_stored_values(made):
             if r["trade_day"] == day and r["group"] == "all trades" and r["mark"] == "50"}
     assert sum(plain.values()) > 100
     for s in eh.STATES:
-        assert mine[s] >= plain.get(s, 0), s                                  # mine also holds the trades ended by the wait
-    assert sum(mine.values()) >= sum(plain.values())
-    assert sum(mine.values()) - sum(plain.values()) <= sum(1 for t in trades if t["end_position_on_tape"] is None)
+        assert mine[s] == plain.get(s, 0), s                                  # equality with the plain read, the trades ended by the wait included
+    assert sum(mine.values()) == sum(plain.values())
 
 
 def test_every_open_tick_of_every_trade_is_counted_once_in_one_part_and_one_state(made):
     for day in DAYS:
-        _pos, _val, trades = plain_states(day)
+        _pos, _val, trades, _rec = plain_states(day)
         rows = [r for r in made["rd"]("research-exhaustion-states.csv") if r["trade_day"] == day and r["trade_group"] == "all trades"]
         total = sum(int(r["ticks"]) for r in rows)
         want = made["got"]["by_day"][day]
@@ -84,7 +88,7 @@ def test_every_open_tick_of_every_trade_is_counted_once_in_one_part_and_one_stat
 def test_the_exit_state_counts_every_trade_once_either_where_it_first_stood_or_never(made):
     one_tick = {}
     for day in DAYS:
-        pos, _val, trades = plain_states(day)
+        pos, _val, trades, rec = plain_states(day)
         one_tick[day] = sum(1 for t in trades if (int(np.searchsorted(pos, t["end_position_on_tape"])) if t["end_position_on_tape"] is not None else -1) == int(np.searchsorted(pos, t["onset_position_on_tape"])))
     for day in DAYS:
         rows = [r for r in made["rd"]("research-exhaustion-exit.csv") if r["trade_day"] == day and r["trade_group"] == "all trades"]
@@ -125,16 +129,14 @@ def test_the_circle_and_the_parts_are_said_where_a_reader_meets_them_and_the_quo
     for f in ("states", "exit", "quote"):
         assert all(r["parts_are_known_only_afterwards"] == "yes" for r in made["rd"](f"research-exhaustion-{f}.csv"))
     day = "20231002"
-    pos, _val, trades = plain_states(day)
+    pos, _val, trades, rec = plain_states(day)
     after = {}
     for f in sorted(glob.glob(str(ROWS / day / "afterwards" / "research-after" / f"after-ticks-{day}-part*.parquet"))):
         t = pq.read_table(f, columns=["after.position_on_tape", "after.best_bid.next_change_direction", "after.best_ask.next_change_direction"]).to_pydict()
         after.update({p: (b, a) for p, b, a in zip(t["after.position_on_tape"], t["after.best_bid.next_change_direction"], t["after.best_ask.next_change_direction"])})
     plain = collections.Counter()
     for t in trades:
-        if t["end_position_on_tape"] is None:
-            continue
-        a, b = int(np.searchsorted(pos, t["onset_position_on_tape"])), int(np.searchsorted(pos, t["end_position_on_tape"]))
+        a, b = int(np.searchsorted(pos, t["onset_position_on_tape"])), end_index(t, pos, rec)
         if b > a + 100:
             v = after[int(pos[a + 100])][0 if t["side"] == "buy" else 1]
             plain["none" if v not in ("up", "down") else "with" if (v == "up") == (t["side"] == "buy") else "against"] += 1
@@ -144,5 +146,5 @@ def test_the_circle_and_the_parts_are_said_where_a_reader_meets_them_and_the_quo
             for w in ("with", "against", "none"):
                 mine[w] += int(r[f"trades_quote_next_change_{w}"])
     for w in ("with", "against", "none"):
-        assert mine[w] >= plain[w]
-    assert sum(mine.values()) - sum(plain.values()) <= sum(1 for t in trades if t["end_position_on_tape"] is None)
+        assert mine[w] == plain[w], w
+    assert sum(mine.values()) == sum(plain.values())

@@ -52,6 +52,15 @@ def test_loading_twice_adds_nothing(loaded):
     assert again == ids and dag.record.read_bytes() == before
 
 
+# ----------------------------------------------------------------------- SEPARATED SECTION: the real trials, each with a change named
+# Above this line every check reads the four real runs as stored. Below it each check puts ONE kind of change on those real trials
+# (all of them in the scratch record of the check, never in markets-data), and names it in a `# change:` comment:
+#   _chain / test_the_verbs: change: the parent of each later run's trial is set to the first run's trial (a real trial's other fields
+#     as stored); revision 2 of each is the only thing added.
+#   test_a_reverted_and_a_crashed_trial_stay_in_the_record: change: the status of one real trial is set to "reverted" then "crash",
+#     each with a note and the writer "code:test" that this check wrote (no run was reverted or crashed).
+#   test_what_is_refused: change: three pushes whose fields this check made up (a status that does not exist, a parent that does not
+#     exist, an empty hypothesis); nothing of them is a record, each is refused and none is stored.
 def _chain(dag, ids):
     """The later runs' own trials put under the first one (the trial's own fields as stored; only its parent is set)."""
     latest = dag.latest()
@@ -64,6 +73,7 @@ def _chain(dag, ids):
 def test_the_verbs(loaded):
     _, dag, ids, _ = loaded
     first = ids[0]
+    # change: the later runs' trials are put under the first one (see the section's header)
     _chain(dag, ids)
     kids = dag.children(first)
     assert {k["id"] for k in kids} == set(ids[1:])
@@ -77,6 +87,7 @@ def test_the_verbs(loaded):
 def test_a_reverted_and_a_crashed_trial_stay_in_the_record(loaded):
     _, dag, ids, _ = loaded
     lines_before = len(dag.lines())
+    # change: one real trial's status is set to reverted, then crash (see the section's header)
     dag.set_status(ids[1], "reverted", note="check of the record only: status put back below", written_by="code:test")
     dag.set_status(ids[1], "crash", note="check of the record only", written_by="code:test")
     hist = dag.fetch(ids[1])
@@ -91,6 +102,7 @@ def test_a_reverted_and_a_crashed_trial_stay_in_the_record(loaded):
 
 def test_what_is_refused(loaded):
     _, dag, ids, _ = loaded
+    # change: three pushes of fields made up by this check, each refused (see the section's header)
     with pytest.raises(Refused):
         dag.push(hypothesis="x", status="winner", written_by="code:test")          # no such status
     with pytest.raises(Refused):

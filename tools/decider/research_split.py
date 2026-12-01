@@ -109,9 +109,10 @@ def split(table_path, from_ns, to_ns, base_columns):
         for b, reading, members in wanted:
             on = [k for k in members if lines[k]["outcome"] == rr.WENT_ON]
             ended = [k for k in members if lines[k]["outcome"] == rr.ENDED]
-            if on and ended:
+            if members:             # a group whose lines hold one result is written too, with that word (no group is left without a line)
                 name = "%s, %s" % cell + (" | %s = %s" % (b, reading) if b else " | the cell whole")
                 groups.append(dict(group=name, kind=cell[0], direction=cell[1], column=b, reading=reading,
+                                   one_result="" if on and ended else "all lines went on" if on else "all lines ended",
                                    members=members, went_on=[lines[k]["line"] for k in on],
                                    ended=[lines[k]["line"] for k in ended]))
     reading_names = [name for name, how, _w in plan if how == "a reading"]
@@ -133,6 +134,8 @@ def split(table_path, from_ns, to_ns, base_columns):
         values = np.nan_to_num(values, nan=0.0)
         real_r = _parts_by_reading(codes, distinct, labels)
         real_a = _parts_by_amount(values, usable, labels)
+        if g["one_result"]:                 # one result only: no reading parts two results (the trivial True of a single result is not a finding)
+            real_r, real_a = np.zeros_like(real_r), np.zeros_like(real_a)
         slides = []
         for s in range(1, len(m)):
             slid = np.roll(labels, s)
@@ -185,6 +188,8 @@ def split(table_path, from_ns, to_ns, base_columns):
                 row["went_on_lines"] = [number[i] for i, k in enumerate(m) if labels[i] and not np.isnan(v[k])]
                 row["ended_lines"] = [number[i] for i, k in enumerate(m) if not labels[i] and not np.isnan(v[k])]
                 row["parts_the_two_results"] = "yes" if part_a[name] else "no"
+            if g["one_result"]:
+                row["parts_the_two_results"] = "the group holds one result only (%s): there is nothing to part" % g["one_result"]
             rows.append(row)
     for g in groups:
         del g["members"]

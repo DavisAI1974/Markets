@@ -241,6 +241,11 @@ def test_the_template_loads_with_every_field():
     assert p.figures[0].pattern == r"(\d+)"
 
 
+def test_the_template_never_makes_the_workflow_files_mutable_and_protects_them():
+    p = prog.parse(template_text())
+    assert ".github/**" not in list(p.mutable) and ".github/**" in list(p.protected)
+
+
 @pytest.mark.parametrize("line,field", [
     (r"^  max_trials:.*\n", "budget.max_trials"),
     (r"^protected:.*\n(?:  .*\n)+", "protected"),

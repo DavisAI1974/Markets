@@ -94,6 +94,9 @@ THIRDS_NOTE = ("the three groups by place by length in the direction (1 = the sh
                "the middle the rest, so a third is up to rounding")
 FIRST_TWENTY_NOTE = ("the twenty second pieces listed are a bound on the laying (the first twenty of the order are counted on another trade day), "
                      "not a finding: the whole order is kept in research-combine-order-*.csv")
+TWO_TICK_COUNTS_NOTE = ("TWO WAYS OF COUNTING TICKS, both stand, neither is the other: the LENGTH in ticks (`length_ticks`, `third_by_ticks`) counts the rows the rows gate passes from the start to the end; "
+                        "a MARK (50, 100, 200, 400, 800 ticks after the start) and 'twice the mark' count ALL stored rows of the daily file after the start, gated or not (a mark row that is not a gated tick "
+                        "is counted out and said in `left_out`). A trade open at a mark by the one count may be ended by the other")
 TICKS_NOTE = ("length in ticks counts the ticks the rows gate passes (the same ticks research_sheet counts) from the start tick to the end tick, "
               "both ends in; where no end position is stored, to the last such tick at or before the end moment")
 
@@ -172,17 +175,39 @@ def value_thirds(trades: list, values: list, words: tuple) -> list:
     return out
 
 
+def read_at_or_before_the_start(at, pos, onset_ns, onset_pos) -> int:
+    """The last read of the line at or before the start tick: an earlier moment, or the same moment at a tape position up to the start tick's own (the start tick's own row is known at the
+    start tick; a read of the same nanosecond at a LATER position is not). -1 where none."""
+    i = int(np.searchsorted(at, onset_ns, "left")) - 1
+    for k in range(i + 1, int(np.searchsorted(at, onset_ns, "right"))):
+        if 0 <= pos[k] <= onset_pos:
+            i = k
+    return i
+
+
+WORDS_PLACED_NOTE = ("a word that has its number beside it (`<reading> (figure)`) is the number placed in three groups by place among the trades of the direction of the WHOLE trade day, later trades "
+                     "included (low, middle, high; `value_thirds` / `_thirds_by_value`): the word of an early trade depends on later trades, so the WORD is known only afterwards, though the number is "
+                     "read at the start read (or at the mark) and is known then")
+ORDER_WORD_COLUMN = "word_placed_among_the_days_trades_known_only_afterwards"
+
+
+def words_placed_among_the_day(pieces: dict) -> set:
+    """The readings whose word is placed among the whole trade day's trades: those that carry their number beside them."""
+    return {n for n in pieces if n + FIGURE in pieces}
+
+
 def after_the_start(rows_folder: Path, day: str, trades: list, k: int) -> dict:
     """The line's own first reads after each trade's start (NOT readings at the start tick): from the last read at or before the
     start and the K reads after it: the highest minus the lowest (reads with no value left out), the seconds they took, and the trades in the
     last 20 seconds at the start read. Returns the figures (None where there is none) and their groups."""
     line = pq.read_table(Path(rows_folder) / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{day}.parquet",
-                         columns=["moment_received_ns", "flow", "bought", "sold"])
+                         columns=["moment_received_ns", "flow", "bought", "sold", "position_on_tape"])
     at = line.column(0).to_numpy()
     flow, bought, sold = line.column(1).to_pylist(), line.column(2).to_pylist(), line.column(3).to_pylist()
+    lpos = np.array([-1 if p is None else p for p in line.column(4).to_pylist()], np.int64)
     spread, took, speed = [], [], []
     for t in trades:
-        a = max(int(np.searchsorted(at, t["onset_received_ns"], "right")) - 1, 0)
+        a = max(read_at_or_before_the_start(at, lpos, t["onset_received_ns"], t["onset_position_on_tape"]), 0)
         b = min(a + k + 1, len(at))                      # the read standing at the start, then the K reads after it
         vals = [v for v in flow[a:b] if v is not None and v == v]
         spread.append(max(vals) - min(vals) if vals else None)
@@ -440,7 +465,8 @@ def second_pieces(pieces, parts, value, third, exceptions, direction, list32=fro
     place = lambda nm: next((i + 1 for i, r in enumerate(ordered) if r["reading"] == nm), None)
     block32 = [dict(r, cells=[[b, v, s, m, l] for b, v, s, m, l in cells(r["reading"])]) for r in ordered if r["in_the_32_list"]]
     other20 = [dict(r, cells=[[b, v, s, m, l] for b, v, s, m, l in cells(r["reading"])]) for r in ordered if not r["in_the_32_list"]][:LISTED]
-    return rows, dict(not_ordered=not_ordered, block_32=block32, block_other_first_twenty=other20, ordered=ordered, first_twenty=first_twenty, dipole_place=place(DIPOLE + REL), dipole_raw_place=place(DIPOLE),
+    ordered_cells = [dict(r, cells=[[b, v, s, m, l] for b, v, s, m, l in cells(r["reading"])]) for r in ordered]       # EVERY ordered reading with its cells: all are laid on the other trade days
+    return rows, dict(ordered_cells=ordered_cells, not_ordered=not_ordered, block_32=block32, block_other_first_twenty=other20, ordered=ordered, first_twenty=first_twenty, dipole_place=place(DIPOLE + REL), dipole_raw_place=place(DIPOLE),
                       exceptions=int(is_ex.sum()), unexplained_after_the_best=int(is_ex.sum()) - (ordered[0]["moved"] if ordered else 0))
 
 
@@ -457,8 +483,12 @@ def lay_order(pieces, parts, value, thirds, folder, tag):
     out = []
     for (measure, key), d in ((m, d) for m in MEASURES for d in ("up", "down")):
         mine = [t for t in range(n) if pieces["direction"][t] == d]
-        listed = [("first twenty overall", i) for i in found["order"][d][measure]["first_twenty"]] + [
-            ("the 32 list", i) for i in found["order"][d][measure].get("block_32", [])]
+        every = found["order"][d][measure].get("ordered_cells")
+        if every is not None:               # EVERY reading is laid on the other trade day, none left out for its place
+            listed = [("32 list" if i["in_the_32_list"] else "every other reading", i) for i in every]
+        else:                               # an order file of the last session holds only the first twenty and the 32 block: make the order again to lay every reading
+            listed = [("first twenty overall (this order file holds no more: made before every reading was kept)", i) for i in found["order"][d][measure]["first_twenty"]] + [
+                ("the 32 list", i) for i in found["order"][d][measure].get("block_32", [])]
         for rank, (block, item) in enumerate(listed, 1):
             name = item["reading"]
             for b, v, s, m, l in item["cells"]:
@@ -584,6 +614,7 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
         note(p, _csv(p, ["direction", "reading", "base_value", "reading_value"] + head,
                      [list(k) + [x for m, _k in MEASURES for x in v[m]] for k, v in merged.items()], gz=True))
         p = out / f"research-combine-order-{tag}-{day}.csv"
+        placed = words_placed_among_the_day(pieces)
         rank = {}
         for m, _k in MEASURES:
             for d in ("up", "down"):
@@ -591,11 +622,11 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
                     for j, r in enumerate((x for x in order[m][d]["ordered"] if x["in_the_32_list"] == blk), 1):
                         rank[(m, d, r["reading"])] = j
         note(p, _csv(p, ["length_measure", "direction", "block", "place_in_block", "place_overall", "reading", "exceptions_moved", "exceptions",
-                         "values_of_the_reading", "listed_first_twenty_overall", "listed_without_a_place_because"],
+                         "values_of_the_reading", "listed_first_twenty_overall", "listed_without_a_place_because", ORDER_WORD_COLUMN],
                      [[m, d, "1: the 32 list" if r["in_the_32_list"] else "2: every other reading", rank[(m, d, r["reading"])], i, r["reading"],
-                       r["moved"], r["exceptions"], r["values"], "yes" if i <= LISTED else "", ""]
+                       r["moved"], r["exceptions"], r["values"], "yes" if i <= LISTED else "", "", "yes: " + WORDS_PLACED_NOTE if r["reading"] in placed else ""]
                       for m, _k in MEASURES for d in ("up", "down") for i, r in enumerate(order[m][d]["ordered"], 1)]
-                     + [[m, d, "1: the 32 list", "", "", r["reading"], "", "", "", "", r["why"]]
+                     + [[m, d, "1: the 32 list", "", "", r["reading"], "", "", "", "", r["why"], ""]
                         for m, _k in MEASURES for d in ("up", "down") for r in order[m][d]["not_ordered"]]))
         p = out / "the-32-list-readings.csv"
         lst = r32.list_rows()
@@ -603,7 +634,7 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
         p = out / f"research-combine-order-{tag}-{day}.json"
         p.write_text(json.dumps(dict(trade_day=day, base=parts, the_order_is=ORDER_ONLY, order={d: {m: dict(
             first_twenty=order[m][d]["first_twenty"], block_32=order[m][d]["block_32"], not_ordered=order[m][d]["not_ordered"],
-            block_other_first_twenty=order[m][d]["block_other_first_twenty"], dipole_place=order[m][d]["dipole_place"]) for m, _k in MEASURES}
+            block_other_first_twenty=order[m][d]["block_other_first_twenty"], ordered_cells=order[m][d]["ordered_cells"], dipole_place=order[m][d]["dipole_place"]) for m, _k in MEASURES}
             for d in ("up", "down")}), indent=1))
         note(p, LISTED * 2 * len(MEASURES))
         _write_pieces_table(out, day, note)
@@ -624,7 +655,7 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
                                  "the platform's own saying at the start tick is in the readings named 'in the platform's own table at the start tick'",
         readings=len([k for k in pieces if k not in TRADE_FIELDS and not k.endswith(FIGURE)]), base_parts=parts, base_tag=tag,
         early_reads=early_reads, early_reads_is="a count of the line's reads after the start, Greg's to change (--early-reads)",
-        why_the_tape_speed=WHY_TAPE_SPEED,
+        two_tick_counts=TWO_TICK_COUNTS_NOTE, why_the_tape_speed=WHY_TAPE_SPEED, words_placed_among_the_days_trades=WORDS_PLACED_NOTE, readings_whose_word_is_known_only_afterwards=sorted(words_placed_among_the_day(pieces)),
         lengths="the length in ticks of the daily file (its rows from the start to the end, both counted), in tape trades (both ends counted) and in seconds; every count is given by all three, ticks first",
         lean_rule="the stated rule" if single_rule else "the side with more trades on this trade day",
         exceptions=both(lambda m: {d: len(exceptions[m][d]) for d in ("up", "down")}), the_order_is=ORDER_ONLY,
@@ -861,7 +892,7 @@ def combine_take(row: dict, result_key: str, words: tuple, base_parts: list, lis
         return out
     taken, depths = [], []
     wrong = wrong_of(joint) if n else 0
-    depths.append(dict(depth=0, piece="(the base)", block="", right=n - wrong, wrong=wrong, next_four_32_list=[], next_four_other=[],
+    depths.append(dict(depth=0, piece="(the base)", block="", right=n - wrong, wrong=wrong, candidates_32_list=[], candidates_other=[],
                        cells=cells(joint, [])))
     for d in range(1, depth + 1):
         if wrong == 0 or n == 0:
@@ -884,10 +915,10 @@ def combine_take(row: dict, result_key: str, words: tuple, base_parts: list, lis
         b32 = [x for x in scored if x[2] in list32]
         other = [x for x in scored if x[2] not in list32]
         pick = next((x for x in b32 if x[0] < wrong), None) or next((x for x in other if x[0] < wrong), None)
-        four = lambda L: [dict(reading=x[2], wrong_after=x[0]) for x in L[:4]]
+        four = lambda L: [dict(reading=x[2], wrong_after=x[0]) for x in L]       # EVERY scored candidate's count is written, none cut to a first four
         if pick is None:
             depths.append(dict(depth=d, piece="(none leaves fewer rows on the wrong side)", block="", right=n - wrong, wrong=wrong,
-                               next_four_32_list=four(b32), next_four_other=four(other), cells=cells(joint, taken)))
+                               candidates_32_list=four(b32), candidates_other=four(other), cells=cells(joint, taken)))
             break
         k = pick[2]
         codes = next(c for kk, c, K in cands if kk == k)
@@ -897,7 +928,7 @@ def combine_take(row: dict, result_key: str, words: tuple, base_parts: list, lis
         joint = joint.reshape(-1).astype(np.int64)
         wrong = pick[0]
         depths.append(dict(depth=d, piece=k, block="32 list" if k in list32 else "other", right=n - wrong, wrong=wrong,
-                           next_four_32_list=four(b32), next_four_other=four(other), cells=cells(joint, taken)))
+                           candidates_32_list=four(b32), candidates_other=four(other), cells=cells(joint, taken)))
     return dict(rows=n, left_out_for_no_result=len(row[result_key]) - n, base=base_parts, pieces=taken, depths=depths, not_taken=not_taken,
                 kept_rows=keep, y=y.tolist())
 
@@ -917,8 +948,8 @@ DIPOLE_COL_REL = DIPOLE + REL
 
 
 def _lean_cells(depth_cells):
-    """cell words -> the result side that has more rows (the first result word on a tie)."""
-    return {tuple(c[:-2]): (1 if c[-1] > c[-2] else 0) for c in depth_cells}
+    """cell words -> the result side that has more rows: 1 the second result word, 0 the first, 2 a tie (the cell leans to neither: a tie is not given to the first result word)."""
+    return {tuple(c[:-2]): (2 if c[-1] == c[-2] else 1 if c[-1] > c[-2] else 0) for c in depth_cells}
 
 
 def lay_one(row, result_key, words, take_found) -> list:
@@ -941,6 +972,9 @@ def lay_one(row, result_key, words, take_found) -> list:
             if cell not in lean:
                 missing += 1
                 bad.append((i, cell, "no lean found for this joint reading"))
+            elif lean[cell] == 2:
+                missing += 1
+                bad.append((i, cell, "the joint reading's cell is a tie: it leans to neither result"))
             elif lean[cell] == int(y[pos_]):
                 right += 1
             else:
@@ -1013,9 +1047,9 @@ def run_marks(day, rows_folder, arcs_folder, after_folder, out, marks=MARKS, dep
         for t in takes:
             for dep in t["depths"]:
                 lines.append([t["base_text"], t["mark"], t["direction"], t["result"], t["rows"], t["left_out_for_no_result"], dep["depth"], dep["piece"],
-                              dep["block"], dep["right"], dep["wrong"], json.dumps(dep["next_four_32_list"]), json.dumps(dep["next_four_other"])])
+                              dep["block"], dep["right"], dep["wrong"], json.dumps(dep["candidates_32_list"]), json.dumps(dep["candidates_other"])])
         note(p, _csv(p, ["base", "mark_ticks", "direction", "result", "rows", "rows_with_no_result", "depth", "piece_taken", "block", "right", "wrong",
-                         "next_four_32_list", "next_four_other"], lines))
+                         "candidates_32_list", "candidates_other"], lines))
         p = out / f"research-combine-take-{day}.json"
         p.write_text(json.dumps(dict(trade_day=day, depth_bound=depth, marks=list(marks), takes=[
             {k: v for k, v in t.items() if k not in ("kept_rows", "y")} for t in takes]), indent=1, default=str))
@@ -1040,7 +1074,7 @@ def run_marks(day, rows_folder, arcs_folder, after_folder, out, marks=MARKS, dep
         for q in made:
             q.unlink(missing_ok=True)
         raise
-    receipt = dict(
+    receipt = dict(two_tick_counts=TWO_TICK_COUNTS_NOTE, words_placed_among_the_days_trades=WORDS_PLACED_NOTE,
         what="the readings made while a trade is open, laid against the program's result and the quote's own; counts only; PROVISIONAL AND GROSS",
         trade_day=day, marks=list(marks), marks_are="counts of ticks of the daily file after the trade's start, Greg's to change (--marks)",
         depth_bound=depth, depth_bound_is="a bound on the work, not a finding", why_two_results=WHY_TWO_RESULTS,

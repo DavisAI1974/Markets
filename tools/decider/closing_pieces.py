@@ -253,6 +253,19 @@ def _other_side_at_start(state):
     return "no reading", "the 20-second line at the trade's start was not on the other side from the trade", reading
 
 
+def _both_against_at_start(state):
+    if state.side is None:
+        return _no_trade()
+    t, why = _opened(state, "start")
+    if why:
+        return "no reading", why, {}
+    xo, do = state.flow(t, "exhaustion_20s"), state.flow(t, "dipole_60s")
+    reading = dict(exhaustion_20s_at_the_start=xo, dipole_60s_at_the_start=do)
+    if _sign(xo) == -_me(state) and _sign(do) == -_me(state):
+        return "stay", f"the line ({xo}) and the dipole ({do}) were both against the trade at its start: the record's trades of this kind went with the most ticks", reading
+    return "no reading", "the line and the dipole were not both against the trade at its start", reading
+
+
 def _dipole_against_at_start(state):
     if state.side is None:
         return _no_trade()
@@ -367,6 +380,12 @@ _put("line_on_the_other_side_at_the_start", "piece 19 (hold)", ("hold",), (_LINE
      _other_side_at_start, (DECISIONS, 10895, 10895, "in the longest tenth more often on the OTHER", "the main session"),
      "a trade begun with the line on the other side stays open longer than one begun with it on its own side",
      "such trades are no longer than the others on another trade day or by ticks and seconds alike")
+_put("line_and_dipole_both_against_at_the_start", "piece 22 (hold)", ("hold",), _LINES + ("run.opening_tick",),
+     "length in ticks with the line and the dipole: both against the trade at its start, shortest | middle | longest 91|95|120, 91|105|125, 79|70|103 (ups); the dipole's side holds in ticks, the line adds little once the tape's speed is taken out",
+     "stay where the line and the dipole at the trade's opening tick were both against the trade, no reading otherwise; both in the reading",
+     _both_against_at_start, (DECISIONS, 11004, 11004, "what stays is THE DIPOLE'S SIDE: against the trade goes with more ticks before the end", "the main session"),
+     "a trade begun with the dipole against it is held more ticks than one begun with the dipole on its side",
+     "the dipole's side at the start tells nothing of the ticks held on another trade day")
 _put("dipole_against_at_the_start", "piece 22 (hold)", ("hold",), _LINES + ("run.opening_tick",),
      "length in ticks with the line and the dipole (both against the trade at its start: shortest | middle | longest 91|95|120, 91|105|125, 79|70|103, ups): the dipole's side holds in ticks and the line adds little once the tape's speed is taken out. "
      "This is the reading of O3c (the dipole against the trade, read NOW at an open trade, entry and hold) told by length and read AT THE TRADE'S OPENING TICK: the same dipole, read at the start; the line's side at the start is carried in the reading",
@@ -578,7 +597,7 @@ TABLE = [
     _line("20", "early movement of the line over the first ten reads (calm, middle, moving), with line and dipole both against",
           why_not=NOT_COLUMN + "the line's first ten reads after the trade's start carried to the tick, and a cut between calm, middle and moving, which is a place among all trades (no figure is on record and none is invented)"),
     _line("21", "a trade ends inside the hump it began in", ["line_has_crossed_zero_since_the_start"]),
-    _line("22", "length in ticks with the line and the dipole (the dipole's side holds, the line adds little: the entry follows the dipole, the line is in its reading)", ["dipole_against_at_the_start"]),
+    _line("22", "length in ticks with the line and the dipole: two entries, offered side by side, neither over the other (both against the trade at its start; the dipole against at its start, the line in its reading)", ["line_and_dipole_both_against_at_the_start", "dipole_against_at_the_start"]),
     _line("23", "pre-birth lead: the dipole against at the tick before the start (the entry reads this lead); a SECOND LEAD, trades begun with the dipole on their side where the rule could be worked and said `not` end sooner (ups longest | middle | shortest 24|29|45, 19|26|52, 19|34|45), is not read: it needs the rule's `not` or `cannot` word at the start, which no stored column holds at its tick and whose code reading is not checked", ["dipole_against_at_the_tick_before_the_start"]),
     _line("24", "the whole 32 list by kind (entry, hold, exit)", _RULE_NAMES),
     _line("25", "CX03 and CX04 (re-entry after a pullback; entry pieces)", ["rule_CX03_opening", "rule_CX04_opening", "rule_CX03_close", "rule_CX04_close"]),
@@ -669,6 +688,12 @@ def claims(platform=PLATFORM, code_commit="", artifact_sha256="", rule_commit=""
 
 # ----------------------------------------------------------------------------------------------- the kept command (W1)
 CODE_FILES = ("tools/decider/closing_pieces.py", "tools/decider/closing_options.py")
+RULES_DIR = "paper_platform/rules"       # the platform's rule files, which `_rule_quote` reads from the working tree
+
+
+def claims_file_name(run) -> str:
+    """The claims file's name follows the run it is registered under: run:0489 -> claims-ticket50-run489.json (reviewer 913, N7)."""
+    return f"claims-ticket50-run{str(run).split(':')[-1].lstrip('0') or '0'}.json"
 
 
 def _git(repo, *args) -> str:
@@ -680,7 +705,8 @@ def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say
     """Build `claims()` at the code commit of `checkout` (default: the checkout this module is run from) and register each with the graph's own
     registration (`tools.kgraph.defend.register`). Refuses (ValueError, nothing written) a checkout with uncommitted changes to closing_pieces.py or
     closing_options.py, and a `run` that is not an AgentRun of the graph (this command never writes a run node: on the real graph run 489 comes from
-    `python3 -m tools.kgraph.ingest_agent_runs`). Writes into `out` the claims file `claims-ticket50-run489.json`, the claim files and one line a claim
+    `python3 -m tools.kgraph.ingest_agent_runs`). Also refuses a platform checkout with uncommitted changes under paper_platform/rules (the rule files are quoted from the working tree and stamped
+    with the platform's HEAD). Writes into `out` the claims file `claims-ticket50-run<N>.json` (N from `run`), the claim files and one line a claim
     of the tool's output (`register-output.jsonl`). Returns the counts: registered, revised, unchanged, refused."""
     import hashlib
     import json
@@ -692,6 +718,9 @@ def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say
     dirty = _git(here, "status", "--porcelain", "--", *CODE_FILES).strip()
     if dirty:
         raise ValueError(f"the checkout {here} has uncommitted changes to {', '.join(CODE_FILES)}: commit them first\n{dirty}")
+    dirty_platform = _git(platform, "status", "--porcelain", "--", RULES_DIR).strip()
+    if dirty_platform:       # the rule files are quoted from the working tree and stamped with the platform's HEAD: both must be the same
+        raise ValueError(f"the platform checkout {platform} has uncommitted changes under {RULES_DIR}: commit them first\n{dirty_platform}")
     commit = _git(here, "rev-parse", "HEAD").strip()
     sha = hashlib.sha256(__import__("subprocess").run(["git", "-C", str(here), "show", f"{commit}:{CODE_FILES[0]}"], check=True, capture_output=True).stdout).hexdigest()
     store = GraphStore(data, graph_dir=graph_dir)
@@ -703,7 +732,7 @@ def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say
     made = claims(platform, code_commit=commit, artifact_sha256=sha, rule_commit=platform_commit)
     out = Path(out)
     (out / "claim-files").mkdir(parents=True, exist_ok=True)
-    (out / "claims-ticket50-run489.json").write_text(json.dumps(made, indent=1))
+    (out / claims_file_name(run)).write_text(json.dumps(made, indent=1))
     dirs = repo_dirs(Path(data), str(here), str(platform))
     counts = dict(registered=0, revised=0, unchanged=0, refused=0)
     with open(out / "register-output.jsonl", "w") as log:
