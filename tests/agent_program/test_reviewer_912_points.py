@@ -21,3 +21,21 @@ def test_M4_the_floor_is_one_note_in_one_place_and_says_what_the_code_does():
     for name in ("research_prebirth", "research_tick_reads", "research_exhaustion_hold", "research_pieces_joined", "research_uncovered_fires"):
         text = (SRC / f"{name}.py").read_text()
         assert not re.search(r"fewer than (the floor of )?five (trades|fires) for each of", text), name
+
+
+def _stored_lines(day="20231002"):
+    from tools.decider import research_layers_laid as lay
+    return lay.typed_lines(ROWS / day / "afterwards" / "prebirth" / f"research-prebirth-trades-{day}.csv")
+
+
+@needs_files
+def test_M1_the_laid_and_lean_files_of_the_start_hold_no_reading_placed_among_the_whole_days_trades_and_that_reading_has_a_file_named_known_only_afterwards():
+    lines = _stored_lines()
+    before = pb.laying({"20231002": lines})
+    assert before and not any(pb.AM_DAY in r["reading"] for r in before)
+    after = pb.laying({"20231002": lines}, afterwards=True)
+    assert after and all(r["reading"].endswith(pb.AM_DAY) for r in after)
+    # nothing dropped: the two layings together are every reading of the lines
+    both = {r["reading"] for r in before} | {r["reading"] for r in after}
+    assert both == set(pb.readings(lines[0], before_only=False))
+    assert pb.AFTERWARDS_FILE_NOTE and "known only afterwards" in pb.AFTERWARDS_FILE_NOTE

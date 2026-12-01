@@ -295,11 +295,16 @@ def readings(l, before_only=False):
     return out
 
 
-def laying(lines_by_day):
-    """The first laying: each reading against the direction, the third by ticks and the kind of ending, in each split; each trade day its own."""
+AFTERWARDS_FILE_NOTE = ("the readings of these files are the amounts placed among the whole trade day's trades, later trades included: known only afterwards, never a reading of what stood before the start; "
+                        "they are laid in their own files and are in no file that says `before the start`")
+
+
+def laying(lines_by_day, afterwards=False):
+    """The first laying: each reading against the direction, the third by ticks and the kind of ending, in each split; each trade day its own. `afterwards=False` lays the readings
+    known before the start; `afterwards=True` lays only the amounts placed among the whole trade day's trades (known only afterwards), in their own files."""
     rows = []
     for day, lines in lines_by_day.items():
-        word = [readings(l) for l in lines]
+        word = [readings(l, before_only=not afterwards) if not afterwards else {k: v for k, v in readings(l).items() if k.endswith(" | " + AM_DAY)} for l in lines]
         splits = {"all trades": lambda l: True, SPLITS[1]: lambda l: l["trade_before_side_is"] == "the same side", SPLITS[2]: lambda l: l["trade_before_side_is"] == "the other side",
                   SPLITS[3]: lambda l: l["trade_before"] == "", **{w_: (lambda l, w=w: l["tick_before_the_start_is"] == w[len("the tick before the start is "):]) for w_, w in zip(WHERE_SPLITS, WHERE_SPLITS)}}
         for sname, ok in splits.items():
@@ -358,6 +363,10 @@ def run(rows_root, out, days=DAYS):
     rows = laying(by_day)
     made["research-prebirth-laid.csv"] = _write(out / "research-prebirth-laid.csv", rows)
     made["research-prebirth-lean.csv"] = _write(out / "research-prebirth-lean.csv", lean(rows, days))
+    late = laying(by_day, afterwards=True)
+    made["research-prebirth-laid-known-only-afterwards.csv"] = _write(out / "research-prebirth-laid-known-only-afterwards.csv", late)
+    made["research-prebirth-lean-known-only-afterwards.csv"] = _write(out / "research-prebirth-lean-known-only-afterwards.csv", lean(late, days))
+    (out / "research-prebirth-READ-FIRST-known-only-afterwards.txt").write_text("READ FIRST\n" + AFTERWARDS_FILE_NOTE + "\n")
     return made
 
 
