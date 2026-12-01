@@ -100,14 +100,29 @@ def typed_lines(path):
     return lines
 
 
+def cell_table(cells_csv):
+    """EVERY cell of the stored file (5,515) with its counts on each trade day, whether it is laid and, where not, why. LAID_MIN_TRADES (15) is the main session's choice of the last session."""
+    c = pd.read_csv(cells_csv, dtype=str, keep_default_na=False)
+    why = [[] for _ in range(len(c))]
+    under = pd.Series(False, index=c.index)
+    for d in DAYS:
+        n = c[f"cell_and_base_alone_counts_{d}"].map(lambda s: sum(ast.literal_eval(s.split(" base ")[0])) if s.startswith("[") else 0)
+        c[f"cell_trades_{d}"] = n
+        for i in np.nonzero(n.to_numpy() < LAID_MIN_TRADES)[0]:
+            why[i].append(f"fewer than {LAID_MIN_TRADES} trades on {d} ({n.iloc[i]})")
+        under |= n < LAID_MIN_TRADES
+    words = c[[f"moves_{d}" for d in DAYS]].apply(lambda r: set(r) == set(MOVES), axis=1)
+    for i in np.nonzero(~words.to_numpy())[0]:
+        why[i].append("words on the three trade days are " + " | ".join(c.loc[i, f"moves_{d}"] for d in DAYS) + ", not exactly {toward the shortest, toward the longest}")
+    c["laid"] = np.where(~under & words, "yes", "no")
+    c["why_not"] = ["; ".join(w) for w in why]
+    return c
+
+
 def select_cells(cells_csv):
     """The cells of the stored file that hold at least LAID_MIN_TRADES trades on each trade day and are toward the shortest on some and toward the longest on the others."""
-    c = pd.read_csv(cells_csv, dtype=str, keep_default_na=False)
-    ok = pd.Series(True, index=c.index)
-    for d in DAYS:
-        ok &= c[f"cell_and_base_alone_counts_{d}"].map(lambda s: sum(ast.literal_eval(s.split(" base ")[0])) if s.startswith("[") else 0) >= LAID_MIN_TRADES
-    words = c[[f"moves_{d}" for d in DAYS]].apply(lambda r: set(r) == set(MOVES), axis=1)
-    c = c[ok & words].reset_index(drop=True)
+    c = cell_table(cells_csv)
+    c = c[c.laid == "yes"].drop(columns=[f"cell_trades_{d}" for d in DAYS] + ["laid", "why_not"]).reset_index(drop=True)
     c.insert(0, "cell_number", np.arange(len(c)))
     return c
 
@@ -396,7 +411,7 @@ class Sink:
         rows = []
         for j, n in enumerate(self.R.word):
             tot = sum(cW[d][j] for d in DAYS)
-            for v in (np.nonzero(tot)[0] if tot.any() else [0]):       # a reading no trade of the cell has a line for is still written (value `none`, counts 0): no reading falls away
+            for v in range(len(self.R.labels[n])):       # every label of the reading has its row, count 0 where no trade of the cell holds it: every cell has the same rows
                 row = {"cell_number": cell.cell_number, "reading_number": len(self.R.amount) + j, "value": self.R.labels[n][v]}
                 for d in DAYS:
                     row[f"n_{d}"] = int(cW[d][j][v])
@@ -431,7 +446,7 @@ class Sink:
         self._w("research-layers-exceptions-amounts.parquet", pa.table(t))
         for j, n in enumerate(self.R.word):
             tot = sum(cw[d][g][j] for d in DAYS for g in cw[d])
-            for v in (np.nonzero(tot)[0] if tot.any() else [0]):       # written even where no trade of the cell has a line
+            for v in range(len(self.R.labels[n])):       # every label has its row
                 row = {"cell_number": cell.cell_number, "reading_number": len(self.R.amount) + j, "value": self.R.labels[n][v]}
                 for d in DAYS:
                     for g in cw[d]:
@@ -484,7 +499,9 @@ READ_FIRST = """READ FIRST (research-layers-laid)
 8. counts only; PROVISIONAL AND GROSS; nothing here is a rule, an option or a strategy; no reading is ranked or picked
 9. THE TWO COUNTS OF READINGS, neither taken for the other: the 1,091 cells hold 148 reading NAMES, and 501 when a reading is counted once for each length measure and direction it stands in
    (338 by name and measure, 245 by name and direction; counted by the main session from the stored cells file)
-10. the floor says what the code does: `too few to say` where a value holds fewer than FLOOR (five) trades in a comparison of two trade days; the cell-level floor of the older programs is five times the number of values in all
+10. the 1,091 cells are the cells with at least 15 trades on each trade day (`LAID_MIN_TRADES`, the main session's choice of the last session, in one place) whose words are toward the shortest on some
+   trade days and toward the longest on the others; EVERY ONE of the 5,515 cells of the stored file is listed in research-layers-cells-all.csv with whether it is laid and, where not, why (its counts on each trade day beside it)
+11. the floor says what the code does: `too few to say` where a value holds fewer than FLOOR (five) trades in a comparison of two trade days; the cell-level floor of the older programs is five times the number of values in all
 """
 
 
@@ -537,6 +554,8 @@ def run(rows_root, layers, out, only_cells=None):
                           **{f"trades_without_a_line_{d}": r[4][d] for d in DAYS}})
     sink.close()
     pd.DataFrame(cell_rows).to_csv(out / "research-layers-cells.csv", index=False)
+    full = cell_table(rows_root / DAYS[0] / "afterwards" / "prebirth-combine" / "research-prebirth-combine-cells-by-trade-day.csv")
+    full.to_csv(out / "research-layers-cells-all.csv", index=False)
     n_read = readings_listing(R, days, out)
     (out / "research-layers-laid-READ-FIRST.txt").write_text(READ_FIRST + "\ncodes: " + json.dumps(CODES) + "\n")
     (out / "research-layers-laid-receipt.json").write_text(json.dumps(dict(cells=len(cells), amount_readings=len(R.amount), word_readings=len(R.word), readings_listed=n_read,
