@@ -49,6 +49,15 @@ unchanged.
   next change (about two to one, on all six pairs of trade days); the dipole's side does NOT say direction (at a start it is with the trade about as often as against).
   HOLD: the dipole's side at the start (against the trade, longer, by ticks), the tape's speed, and the 20-second line with the dipole tick by tick. EXIT: the line back
   against the trade once the dipole is with it: strong against the program's own ending (which acts on that same line), a modest lean against the quote.
+- **ALL RESEARCH IS KEPT IN ONE PLACE (Greg, 2026-12-01, thirty-eighth session: "we need to make sure all of our research is kept in one spot so things don't get
+  overlooked. Like the stuff we found with the 7 of 10 trades, the things since then and what we will be doing in the future along with our original findings.
+  Everything should be in one place to draw from for strategies and new research topics or directions").** THE PLACE: markets-data
+  `tasks/family-research-20261022/research-union-current/ALL_RESEARCH_IN_ONE_PLACE.md`, arranged by the four jobs, then what tells one trade day from another, the
+  32 rules, the data and its cautions, and what is next. IT IS READ BEFORE ANY RESEARCH IS PLANNED AND BEFORE ANY STRATEGY IS DRAWN. EVERY FINDING IS ENTERED THERE
+  WHEN IT IS RECORDED (the same commit as its entry in the decisions file): a finding that is not there is not yet kept. Every open question and every planned piece
+  of research is entered there under the job it serves, and when it is answered its line says which finding answers it. Nothing is deleted from it (a corrected or
+  withdrawn entry stays, with what corrected it); nothing in it is ranked; each trade day its own; the fourth figure of the counts of 2026-11-23 (trade day
+  2023-10-18, the test) is not copied into it. The data itself stays in THE DAILY FILES; that file says where.
 - **TWO NAMES, NEVER ONE FOR THE OTHER.** THE DAILY FILES are the stored files of a trade day on its `root-rows-<trade day>` branch of markets-data (one row a
   tick, every MBO message, the full book, every calculation's columns beside the rows). THE DAILY EXCEL SHEETS are real Excel files. Never write "the sheet" for
   the daily files. The daily files are the one record; research is added to them; Excel only at a slow time and only for a reason.
