@@ -128,10 +128,10 @@ def select_cells(cells_csv):
 
 
 # ------------------------------------------------------------------------------------------------------------------ the readings of L1 as codes
-def _thirds_codes(X, direction, trades_order):
+def _thirds_codes(X, direction, trades_order, groups=("up", "down")):
     """Amount codes 0 low, 1 middle, 2 high, 3 none for a matrix X (trades x readings, NaN = none): three equal groups by place among the trades of each direction (ties by trade order)."""
     out = np.full(X.shape, 3, np.uint8)
-    for d in ("up", "down"):
+    for d in groups:
         rows = np.nonzero(direction == d)[0]
         rows = rows[np.argsort(trades_order[rows], kind="stable")]
         sub = X[rows]
@@ -241,7 +241,7 @@ class Readings:
         self.amount = [n for n in names if kind[n] == "amount"]
         self.word = [n for n in names if kind[n] == "word"]
         self.names = self.amount + self.word
-        self.A, self.W, self.labels, self.constant = {}, {}, {}, {n: [] for n in self.names}
+        self.A, self.Aall, self.W, self.labels, self.constant = {}, {}, {}, {}, {n: [] for n in self.names}
         for r, n in enumerate(self.word):
             self.labels[n] = ["none"] + sorted({str(x) for d in DAYS if n in raws[d][0] for x in raws[d][0][n][1][days[d].has] if x not in (None, "none")})
         for d in DAYS:
@@ -251,6 +251,7 @@ class Readings:
                 if n in raws[d][0]:
                     X[:, j] = raws[d][0][n][1] if raws[d][0][n][0] == "amount" else np.nan
             self.A[d] = _thirds_codes(X, D.direction, D.trade)
+            self.Aall[d] = _thirds_codes(X, np.full(D.N, "all"), D.trade, groups=("all",))     # placed among ALL the day's trades, both directions together (S1)
             W = np.zeros((D.N, len(self.word)), np.uint16)
             for j, n in enumerate(self.word):
                 if n in raws[d][0]:
@@ -315,6 +316,52 @@ def counts_amount(Acodes, idx):
 def counts_word(Wcodes, idx, labels):
     sub = Wcodes[idx]
     return [np.bincount(sub[:, j], minlength=len(labels[j])).astype(np.int32) for j in range(sub.shape[1])]
+
+
+DIRECTION_NOTE = ("what a reading tells about the DIRECTION a trade starts in: the trades that go UP against those that go DOWN, each trade day its own, counts as they are, the middle group kept. An amount is "
+                  "placed among ALL the trade day's trades of both directions together (low, middle, high by place, ties by trade number) so that the directions can be told apart by it; known only afterwards as "
+                  "a placing, the reading itself known at the tick. Code per trade day: 1 = more of the up trades have the value than of the down trades (cross-multiplied counts), -1 = more of the down trades, 0 = the same, "
+                  "9 = too few to say (either count under the floor), 7 = no trade of one direction. The six pairs: 1 = the two trade days sort the directions the same way, -1 = the other way, 9 = too few on one or both, 0 = the same count on one, 7 = a direction missing. "
+                  "Said for what it tells, not only for the question it was built for: a reading that sorts the direction is an entry piece")
+
+
+def agree(c1, c2):
+    """Two trade days' codes of one value: 1 the same way, -1 the other way, 9 too few on one or both, 0 an equal count on one, 7 a direction missing."""
+    out = np.where(c1 == c2, 1, -1).astype(np.int8)
+    out = np.where((c1 == 0) | (c2 == 0), 0, out)
+    out = np.where((c1 == 9) | (c2 == 9), 9, out)
+    return np.where((c1 == 7) | (c2 == 7), 7, out).astype(np.int8)
+
+
+def two_group_table(R, days, groups, a_name, b_name, amounts):
+    """Every reading and every value one row: the trades of group a against those of group b on each trade day (groups[d] = (indexes a, indexes b), trades with a line), the code of each day and the six pairs.
+    `amounts` is the code matrix of each day (R.Aall for the direction, R.A for a direction's own thirds)."""
+    names = {a_name: [], b_name: []}
+    cols = collections.defaultdict(list)
+    Na = {d: len(groups[d][0]) for d in DAYS}
+    Nb = {d: len(groups[d][1]) for d in DAYS}
+    rows = []
+    ca = {d: counts_amount(amounts[d], groups[d][0]) for d in DAYS}
+    cb = {d: counts_amount(amounts[d], groups[d][1]) for d in DAYS}
+    lab = [R.labels[n] for n in R.word]
+    wa = {d: counts_word(R.W[d], groups[d][0], lab) for d in DAYS}
+    wb = {d: counts_word(R.W[d], groups[d][1], lab) for d in DAYS}
+    def block(reading_number, reading, kind, value, na, nb):
+        code = {d: compare(na[d], nb[d], Na[d], Nb[d]) for d in DAYS}
+        t = {"reading_number": np.full(len(value), reading_number, np.int32), "reading": np.array([reading] * len(value), object), "kind": np.array([kind] * len(value), object), "value": np.array(value, object)}
+        for d in DAYS:
+            t[f"n_{a_name}_{d}"], t[f"n_{b_name}_{d}"] = na[d].astype(np.int32), nb[d].astype(np.int32)
+            t[f"trades_{a_name}_{d}"], t[f"trades_{b_name}_{d}"] = np.full(len(value), Na[d], np.int32), np.full(len(value), Nb[d], np.int32)
+            t[f"code_{d}"] = code[d]
+        for x, y in PAIRS:
+            t[f"found_{x}_here_{y}"] = agree(code[x], code[y])
+        return t
+    parts = []
+    for j, n in enumerate(R.amount):
+        parts.append(block(j, n, "amount", list(AMOUNT_LABELS), {d: ca[d][:, j] for d in DAYS}, {d: cb[d][:, j] for d in DAYS}))
+    for j, n in enumerate(R.word):
+        parts.append(block(len(R.amount) + j, n, "word", R.labels[n], {d: wa[d][j] for d in DAYS}, {d: wb[d][j] for d in DAYS}))
+    return pa.table({k: np.concatenate([p[k] for p in parts]) for k in parts[0]})
 
 
 def compare(na, nb, Na, Nb):
@@ -501,7 +548,8 @@ READ_FIRST = """READ FIRST (research-layers-laid)
    (338 by name and measure, 245 by name and direction; counted by the main session from the stored cells file)
 10. the 1,091 cells are the cells with at least 15 trades on each trade day (`LAID_MIN_TRADES`, the main session's choice of the last session, in one place) whose words are toward the shortest on some
    trade days and toward the longest on the others; EVERY ONE of the 5,515 cells of the stored file is listed in research-layers-cells-all.csv with whether it is laid and, where not, why (its counts on each trade day beside it)
-11. the floor says what the code does: `too few to say` where a value holds fewer than FLOOR (five) trades in a comparison of two trade days; the cell-level floor of the older programs is five times the number of values in all
+11. research-layers-direction.parquet says what EVERY reading tells about the DIRECTION a trade starts in (DIRECTION_NOTE); a reading is said for everything it tells, entry, hold, exit, length, state
+12. the floor says what the code does: `too few to say` where a value holds fewer than FLOOR (five) trades in a comparison of two trade days; the cell-level floor of the older programs is five times the number of values in all
 """
 
 
@@ -553,6 +601,8 @@ def run(rows_root, layers, out, only_cells=None):
                           **{f"moves_{d}": r[0][d] for d in DAYS}, **{f"cell_trades_{d}": len(eng.idx_all[c.cell_number][d]) for d in DAYS},
                           **{f"trades_without_a_line_{d}": r[4][d] for d in DAYS}})
     sink.close()
+    dirs = {d: (np.nonzero(days[d].has & (days[d].direction == "up"))[0], np.nonzero(days[d].has & (days[d].direction == "down"))[0]) for d in DAYS}
+    pq.write_table(two_group_table(R, days, dirs, "up", "down", R.Aall), out / "research-layers-direction.parquet", compression="zstd")
     pd.DataFrame(cell_rows).to_csv(out / "research-layers-cells.csv", index=False)
     full = cell_table(rows_root / DAYS[0] / "afterwards" / "prebirth-combine" / "research-prebirth-combine-cells-by-trade-day.csv")
     full.to_csv(out / "research-layers-cells-all.csv", index=False)

@@ -231,3 +231,38 @@ def test_Q7_a_label_no_trade_of_a_cell_holds_has_its_row_with_count_0_so_every_c
     e = pq.read_table(out / "research-layers-exceptions-words.parquet").to_pandas()
     assert e.groupby("cell_number").size().nunique() == 1
     assert (w[[f"n_{d}" for d in DAYS]].sum(axis=1) == 0).any()
+
+
+# ---------------------------------------------------------------------------------------------------------------- S1: what every reading tells about the DIRECTION a trade starts in
+def test_S1_every_reading_and_value_has_a_row_up_against_down_each_trade_day_with_the_six_pairs(laid):
+    folder, out, made = laid
+    t = pq.read_table(out / "research-layers-direction.parquet").to_pandas()
+    listing = pd.read_csv(out / "research-layers-readings.csv")
+    receipt = __import__("json").loads((out / "research-layers-laid-receipt.json").read_text())
+    Ra, Rw = receipt["amount_readings"], receipt["word_readings"]
+    assert (t.kind == "amount").sum() == 4 * Ra and t[t.kind == "word"].reading_number.nunique() == Rw
+    for d in DAYS:
+        for r in t.itertuples():
+            pass
+        sums = t[t.kind == "amount"].groupby("reading_number")[[f"n_up_{d}", f"n_down_{d}"]].sum()
+        assert (sums[f"n_up_{d}"] == t[f"trades_up_{d}"].iloc[0]).all() and (sums[f"n_down_{d}"] == t[f"trades_down_{d}"].iloc[0]).all()
+    assert {c for c in t.filter(like="found_").stack().unique()} <= {1, -1, 0, 9, 7}
+    assert "the middle" in lay.DIRECTION_NOTE and "placed among ALL the trade day's trades" in lay.DIRECTION_NOTE
+
+
+def test_S1_the_amount_groups_are_placed_among_all_the_days_trades_of_both_directions_and_equal_a_plain_rank(laid):
+    folder, out, made = laid
+    t = pq.read_table(out / "research-layers-direction.parquet").to_pandas()
+    listing = pd.read_csv(out / "research-layers-readings.csv")
+    j = int(listing[listing.reading == "book | B | level 0 | size"].reading_number.iloc[0])
+    for d in DAYS:
+        D = lay.Day(ROWS, folder, d)
+        b = D.book[(D.book.side == "B") & (D.book.level == 0)].set_index("trade")["size"]
+        v = b.sort_index()
+        v = v.iloc[np.argsort(v.to_numpy(), kind="stable")]
+        n, k = len(v), len(v) // 3
+        word = {int(tr): ("low" if p <= k else "high" if p > n - k else "middle") for p, tr in enumerate(v.index, 1)}
+        up = [word[int(tr)] for tr in D.wide["trade"] if D.direction[D.pos[int(tr)]] == "up"]
+        row = t[(t.reading_number == j)].set_index("value")
+        for lab in ("low", "middle", "high"):
+            assert int(row.loc[lab, f"n_up_{d}"]) == up.count(lab)
