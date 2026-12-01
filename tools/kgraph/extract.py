@@ -131,7 +131,7 @@ One entry in "pieces" for each piece below, in order, even when it has no claim.
 ONE PIECE, ONE MESSAGE. When you are given several pieces (each in its own brief file) take them one at a time: read one piece, then
 write its answer as ONE message that holds the whole JSON for that piece and nothing else. Then make a tool call (Read the brief file
 of the next piece) BEFORE you write the next answer, so that a tool call always stands between two answers and two answers never share
-a message. Never put the JSON of two pieces in one message, and never write an answer again after it is written. After the last piece's
+a message: never put the JSON of two pieces in one message, and never write an answer again after it is written. After the last piece's
 answer, hand back.
 """
 
