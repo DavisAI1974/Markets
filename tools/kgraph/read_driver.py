@@ -117,7 +117,17 @@ def _located_lines(store: GraphStore, source_id: str, commit: str, text_lines: l
     """The lines of the document AS IT STANDS cited by its claims: a claim read at this commit cites its own lines; a claim read at an
     EARLIER commit cites the lines where its quote is found in today's text, by the first of two named tests that finds it: "exact"
     (the quote is a substring of the text) and "white space" (the same after every run of white space, line breaks included, is one
-    space). A quote found by neither cites nothing (its lines stay to be read). Never a looser match. Returns (the lines, counts)."""
+    space). A quote found by neither cites nothing (its lines stay to be read). A quote found in MORE THAN ONE place cites none of them (no
+    one place is the claim's: its lines stay to be read) and is listed with every place (`_located_detail`). Never a looser match.
+    Returns (the lines, counts)."""
+    cited, n, _ = _located_detail(store, source_id, commit, text_lines)
+    return cited, n
+
+
+def _located_detail(store: GraphStore, source_id: str, commit: str, text_lines: list[str]) -> tuple[set, dict, list]:
+    """`_located_lines` and, third, one record for each claim whose quote is in more than one place of today's text: the claim, its quote, the
+    test, and every place as (first line, last line)."""
+    import bisect
     text = "\n".join(text_lines)
     starts = [0]
     for ln in text_lines:
@@ -132,8 +142,15 @@ def _located_lines(store: GraphStore, source_id: str, commit: str, text_lines: l
         idx.append(i)
         prev_space = sp
     flat = "".join(flat)
-    import bisect
-    cited, n = set(), {"this commit": 0, "exact": 0, "white space": 0, "not found": 0}
+
+    def every(hay: str, needle: str) -> list[int]:
+        out, k = [], hay.find(needle)
+        while k >= 0:
+            out.append(k)
+            k = hay.find(needle, k + 1)
+        return out
+
+    cited, n, several = set(), {"this commit": 0, "exact": 0, "white space": 0, "not found": 0, "in more than one place": 0}, []
     for c in store.nodes("Claim"):
         a = c["attrs"]
         if a.get("source") != source_id:
@@ -143,17 +160,28 @@ def _located_lines(store: GraphStore, source_id: str, commit: str, text_lines: l
             n["this commit"] += 1
             continue
         q = a.get("quote") or ""
-        lo = hi = None
-        if q and (k := text.find(q)) >= 0:
-            lo, hi, how = k, k + len(q) - 1, "exact"
-        elif q and (k := flat.find(" ".join(q.split()))) >= 0 and q.strip():
-            lo, hi, how = idx[k], idx[min(k + len(" ".join(q.split())) - 1, len(idx) - 1)], "white space"
-        if lo is None:
+        spans, how = [], None
+        if q and (ks := every(text, q)):
+            spans, how = [(k, k + len(q) - 1) for k in ks], "exact"
+        elif q.strip() and (ks := every(flat, " ".join(q.split()))):
+            ln = len(" ".join(q.split()))
+            spans, how = [(idx[k], idx[min(k + ln - 1, len(idx) - 1)]) for k in ks], "white space"
+        if not spans:
             n["not found"] += 1
             continue
+        places = [(bisect.bisect_right(starts, lo), bisect.bisect_right(starts, hi)) for lo, hi in spans]
+        if len(places) > 1:
+            n["in more than one place"] += 1
+            several.append({"claim": c["id"], "quote": q, "test": how, "places": places})
+            continue
         n[how] += 1
-        cited.update(range(bisect.bisect_right(starts, lo), bisect.bisect_right(starts, hi) + 1))
-    return cited, n
+        cited.update(range(places[0][0], places[0][1] + 1))
+    return cited, n, several
+
+
+def _several_line(doc: str, q: dict) -> str:
+    return (f"QUOTE IN SEVERAL PLACES {doc} claim {q['claim']} found by the test \"{q['test']}\" at " + ", ".join(f"L{a}-L{b}" for a, b in q["places"])
+            + f" (none is cited: the lines of every place stay to be read): \"{q['quote']}\"")
 
 
 def _to_ranges(lines: set) -> list[tuple[int, int]]:
@@ -181,21 +209,21 @@ def unread_documents(store: GraphStore, dirs: dict) -> dict:
         now = src["attrs"]["commit"]
         text_lines = (Path(dirs[d["repo"]]) / d["path"]).read_text(encoding="utf-8").splitlines()
         if not cl:
-            state, ranges, left, n = "not read", [(1, len(text_lines))] if text_lines else [], [], {}
+            state, ranges, left, n, several = "not read", [(1, len(text_lines))] if text_lines else [], [], {}, []
         elif any(str(c["attrs"].get("source_commit", "")) == now for c in cl):
             # read at its current commit: the lines no claim cites are still checked (as --only-unread does), each range offered or listed
             # with its reason; a document with none is read
-            cited, n = _located_lines(store, src["id"], now, text_lines)
+            cited, n, several = _located_detail(store, src["id"], now, text_lines)
             ranges, left = _unread_ranges(1, len(text_lines), _to_ranges(cited), text_lines)
             if not ranges and not left:
                 continue
             state = "read, lines no claim cites"
         else:
-            cited, n = _located_lines(store, src["id"], now, text_lines)
+            cited, n, several = _located_detail(store, src["id"], now, text_lines)
             ranges, left = _unread_ranges(1, len(text_lines), _to_ranges(cited), text_lines)
             state = "changed since read"
         lines = sum(b - a + 1 for a, b in ranges)
-        docs.append({"repo": d["repo"], "path": d["path"], "state": state, "lines": lines, "of": len(text_lines), "left_out": left, "located": n})
+        docs.append({"repo": d["repo"], "path": d["path"], "state": state, "lines": lines, "of": len(text_lines), "left_out": left, "located": n, "several_places": several})
         specs += [f"{d['repo']}:{d['path']}#L{a}-L{b}" for a, b in ranges]
     return {"specs": specs, "documents": docs, "not_committed": bad}
 
@@ -519,6 +547,8 @@ def main(argv=None) -> int:
                 for x in un["documents"]:
                     for l in x["left_out"]:
                         print(f"LEFT OUT {x['repo']}:{x['path']} L{l['first']}-L{l['last']}: {l['reason']}")
+                    for q in x["several_places"]:
+                        print(_several_line(f"{x['repo']}:{x['path']}", q))
                 print(f"{len(un['documents'])} documents ({sum(x['state'] == 'not read' for x in un['documents'])} not read, "
                       f"{sum(x['state'] == 'changed since read' for x in un['documents'])} changed since read, "
                       f"{sum(x['state'].startswith('read, ') for x in un['documents'])} read at the current commit with lines no claim cites), {sum(x['lines'] for x in un['documents'])} lines to read; "
@@ -541,8 +571,11 @@ def main(argv=None) -> int:
             if sum(bool(x) for x in (a.doc, a.docs_file, a.all_unread)) != 1:
                 raise schema.Refused("exactly one of --doc, --docs-file and --all-unread is given")
             n_short = n_blank = 0
+            severals = []
             if a.all_unread:
-                lefts = [(f"{x['repo']}:{x['path']}", x["left_out"]) for x in unread_documents(store, dirs)["documents"]]
+                found = unread_documents(store, dirs)["documents"]
+                lefts = [(f"{x['repo']}:{x['path']}", x["left_out"]) for x in found]
+                severals = [(f"{x['repo']}:{x['path']}", q) for x in found for q in x["several_places"]]
             else:
                 specs = [a.doc] if a.doc else [x.strip() for x in Path(a.docs_file).read_text(encoding="utf-8").splitlines() if x.strip()]
                 lefts = []
@@ -559,6 +592,9 @@ def main(argv=None) -> int:
                     else:
                         n_blank += 1
                         print(f"LEFT OUT {doc} L{l['first']}-L{l['last']}: {l['reason']}")
+            for doc, q in severals:
+                print(_several_line(doc, q))
+            print(f"{len(severals)} quote(s) found in more than one place, listed with every place")
             print(f"{n_short} line(s) kept on record for holding fewer than six words in an uncited stretch; {n_blank} stretch(es) of blank or rule lines left out")
         elif a.verb == "take-all":
             res = take_all(Path(a.dir), a.transcripts, Path(a.out))

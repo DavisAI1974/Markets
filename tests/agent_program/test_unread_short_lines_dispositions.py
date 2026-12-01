@@ -135,3 +135,20 @@ def test_g3_a_stretch_of_six_words_or_more_is_offered_and_a_short_line_beside_a_
     ranges3, left3 = read_driver._unread_ranges(lo, hi, held3, text)
     comb3 = sum(len(x.split()) for x in text[l["first"] - 1:l["last"]]) + (len(text[after_line - 1].split()) if after_line in cited else 0)
     assert any(x.get("kind") == "short" and x["first"] <= l["first"] <= x["last"] for x in left3) == (comb3 < extract.MIN_QUOTE_WORDS)
+
+
+# ---- H5 (reviewer 911): a quote found in more than one place of today's text is listed with every place, not given its first ----
+def test_h5_a_quote_in_several_places_cites_none_of_them_and_is_listed_with_every_place(world):
+    store, dirs, text, cited, base = world
+    un = read_driver.unread_documents(store, dirs)
+    doc = next(d for d in un["documents"] if d["path"] == DOC)
+    several = doc["several_places"]
+    assert several and doc["located"]["in more than one place"] == len(several)             # the real record holds quotes in two places or more
+    whole = "\n".join(text)
+    for q in several[:200]:
+        every = [i for i in range(len(whole)) if whole.startswith(q["quote"], i)] if q["test"] == "exact" and len(q["quote"]) < 400 else None
+        assert len(q["places"]) >= 2 and all(a <= b for a, b in q["places"])
+        if every is not None:
+            assert len(q["places"]) == len(every)                                         # every place the quote stands, none left off the list
+    line = read_driver._several_line("markets-data:" + DOC, several[0])
+    assert several[0]["claim"] in line and all(f"L{a}-L{b}" in line for a, b in several[0]["places"])
