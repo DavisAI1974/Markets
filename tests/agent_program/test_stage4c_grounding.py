@@ -11,7 +11,7 @@ from tools.kgraph import extract, grounding, ingest_agent_runs, platform_scope, 
 from tools.kgraph.sources import link
 from tools.kgraph.store import GraphStore
 
-from .realrecords import WORK, data_root, graph_at_commit
+from .realrecords import PAPER, WORK, data_root, graph_at_commit, scratch_markets_data
 
 READ_X = ("run:0018", "graph/reads/run-0018-NEXT_SESSION_HANDOFF_20261124X.json")
 READ_W = ("run:0021", "graph/reads/run-0021-NEXT_SESSION_HANDOFF_20261124W.json")
@@ -25,9 +25,20 @@ def _load(store, dirs, read):
     return extract.load_result(store, dirs, json.loads((store.data_root / rel).read_text(encoding="utf-8")), run)
 
 
+# markets-data at the commit before the handoffs and the decisions file were added to (1151a50b, 2026-11-30): the files the reads of these checks
+# quote (handoff X read at ac4e136c, the decisions file at its reading commit) stand there as they were read. The checks read the record AT THIS
+# COMMIT, in a scratch copy, never the live checkout, whose files have been added to since (that was the cause of the five failures on bdb2c55).
+PIN = "1151a50b^"
+
+
+@pytest.fixture(scope="module")
+def pinned(tmp_path_factory):
+    return scratch_markets_data(tmp_path_factory.mktemp("pin4c"), PIN, (WORK, f"{PAPER}/agent-runs.jsonl", "graph"))
+
+
 @pytest.fixture()
-def graph(tmp_path):
-    root = data_root()
+def graph(tmp_path, pinned):
+    root = pinned
     store = GraphStore(root, graph_dir=tmp_path / "graph")
     ingest_agent_runs.agent_runs(store)
     dirs = extract.repo_dirs(root, None, None)
@@ -168,7 +179,9 @@ def test_a_sentence_is_looked_up_by_its_own_numbers_and_names(graph):
 def test_a_rule_version_with_no_finding_under_it_is_reported_and_the_check_is_kept(graph):
     store, dirs = graph
     # a real rule version of the own platform (the graph of markets-data at 1151a50b, read into a scratch folder)
-    saved = GraphStore(store.data_root, graph_dir=graph_at_commit(store.data_root, store.dir.parent / "saved", "1151a50b"))
+    saved_dir = store.dir.parent / "saved"
+    saved_dir.mkdir()                                   # graph_at_commit extracts into a folder that exists (it did not: the FileNotFoundError on g.tar)
+    saved = GraphStore(store.data_root, graph_dir=graph_at_commit(store.data_root, saved_dir, "1151a50b"))
     rv = next(n for n in saved.nodes("Entity") if n["attrs"].get("entity_kind") == "rule version"
               and n["attrs"].get("platform") == "own paper platform")
     store.write([rv], [], written_by="code:test")

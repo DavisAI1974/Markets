@@ -234,7 +234,7 @@ def _print_lists(rep: Report) -> None:
     print("(5) A PLAN FILE AND NO LINE IN THE RECORD (this alone does not fail: a run still in flight has no line yet)")
     for n in rep.planned_no_line:
         p = json.loads(read(rep.root, f"{PAPER}/run-plans/run-{n:04d}.json", rep.at))
-        task = " ".join(str(p.get("task", "")).split()[:12])
+        task = " ".join(str(p.get("task", "")).split())
         print(f"run {n} | {p.get('agent')} | {task} | " + " ".join(f"{k}={p[k]}" for k in LIMIT_KEYS if k in p))
     print(f"COUNTS runs={len(rep.lines)} not_audited={len(rep.not_audited)} "
           f"record_only={len(rep.record_only)} with_own_row={len(rep.with_row)} "

@@ -340,7 +340,7 @@ class GraphStore:
                     missing = [l for l in lines if l not in have]
                     out.append(f"{pend.name}: left over from a write by {body.get('written_by')} that did not "
                                f"finish; {rel}: {len(missing)} of its {len(lines)} lines are missing from the file"
-                               + ("".join(f" ({json.loads(l)['id']} rev {json.loads(l)['rev']})" for l in missing[:5])))
+                               + ("".join(f" ({json.loads(l)['id']} rev {json.loads(l)['rev']})" for l in missing)))
         mf = self.dir / "MANIFEST.json"
         if mf.exists():
             m = json.loads(mf.read_text(encoding="utf-8"))

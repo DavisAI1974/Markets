@@ -103,7 +103,7 @@ def check_node(node: dict) -> None:
     """Refuse a node line that breaks the layout or one of the four write rules of the plan."""
     for k in ("id", "type", "attrs"):
         if k not in node:
-            raise Refused(f"node without {k}: {str(node)[:120]}")
+            raise Refused(f"node without {k}: {str(node)}")
     t, a, where = node["type"], node["attrs"], f"{node['type']} {node['id']}"
     if t not in NODE_TYPES:
         raise Refused(f"{where}: unknown node type")
@@ -144,7 +144,7 @@ def check_node(node: dict) -> None:
 def check_edge(edge: dict) -> None:
     for k in ("id", "type", "src", "dst", "attrs"):
         if k not in edge:
-            raise Refused(f"edge without {k}: {str(edge)[:120]}")
+            raise Refused(f"edge without {k}: {str(edge)}")
     if edge["type"] not in EDGE_TYPES:
         raise Refused(f"edge {edge['id']}: unknown edge type {edge['type']!r}")
     if edge["src"] == edge["dst"]:

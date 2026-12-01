@@ -113,7 +113,6 @@ HEADINGS["state_layers"] = ("THE REST OF THE STATE, LAYER BY LAYER (each layer: 
 STATE_SHARE = 0.5
 ROW_CHARS = 400          # a state row longer than this is split into its parts; a scalar longer is cut and says so
 LEG_NAMES = ("leg_number", "direction", "first_trade_position", "start_price", "furthest_price", "steps")
-LEFT_OUT_NAMES_SHOWN = 20
 
 
 # ---- the journal, from one of two places ------------------------------------------------------------------
@@ -1246,8 +1245,7 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
                            + ("." if q_meta["book_given"] else "; the platform gave no book at this tick."))
                 names = [str(n) for n in q_meta["left_out"]]
                 out.append(f"- named by the platform as left out of the state ({len(names)}): "
-                           + ", ".join(names[:LEFT_OUT_NAMES_SHOWN])
-                           + (f" and {len(names) - LEFT_OUT_NAMES_SHOWN} more" if len(names) > LEFT_OUT_NAMES_SHOWN else "")
+                           + ", ".join(names)
                            + ".")
             parts = []
             for s in sections:

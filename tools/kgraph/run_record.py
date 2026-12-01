@@ -378,6 +378,17 @@ def _append_later_start(a, base: Path, raw: bytes, f: dict, later: list, agent_t
                  "model_replies": f["model_replies"], "tool_calls": f["tool_calls"], "wall_clock_ms": f["wall_clock_ms"],
                  "started_at": f["first"], "ended_at": f["last"], "hand_backs": f["hand_backs"], "agent_type": agent_type,
                  "outcome": a.outcome})
+    # a later start that went on keeps its earlier bytes as `.part<n>` files beside it: each is named in the line (file, bytes, lines, sha256)
+    stem = _later_stem(a.run, a.agent_id)
+    parts = []
+    for x in sorted((base / "transcripts").glob(f"{stem}.part*.jsonl.gz"),
+                    key=lambda q: int(re.fullmatch(rf"{re.escape(stem)}\.part(\d+)\.jsonl\.gz", q.name).group(1)) if re.fullmatch(rf"{re.escape(stem)}\.part(\d+)\.jsonl\.gz", q.name) else 0):
+        if re.fullmatch(rf"{re.escape(stem)}\.part\d+\.jsonl\.gz", x.name):
+            kept = gzip.decompress(x.read_bytes())
+            parts.append({"file": f"transcripts/{x.name}", "bytes": len(kept), "lines": len(kept.splitlines()),
+                          "sha256": hashlib.sha256(kept).hexdigest(), "is_a_byte_prefix_of_the_whole": raw.startswith(kept)})
+    if parts:
+        line["earlier_parts"] = parts
     if tie_note:
         line["tie_note"] = tie_note
     if a.tickets:

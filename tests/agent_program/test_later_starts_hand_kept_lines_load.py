@@ -47,3 +47,25 @@ def test_g7_a_later_start_kept_by_hand_is_known_to_the_recorders_own_commands(pa
     assert main(["append", "--data", str(root), "--run", str(run), "--transcript", str(raw), "--agent-id", later_id, "--later-start", ",".join(earlier), *ARGS]) == 2
     assert "already holds this start's line" in capsys.readouterr().err
     assert {p.name: p.read_bytes() for p in d.rglob("*") if p.is_file()} == before          # nothing written
+
+
+@pytest.mark.parametrize("run, n_parts", [(470, 2), (475, 1)])
+def test_h9_a_later_start_that_went_on_names_its_part_files_in_its_later_starts_line(paper, run, n_parts, tmp_path, capsys):
+    import shutil
+    root, d = paper
+    copy = tmp_path / "data"
+    shutil.copytree(root, copy, symlinks=True)
+    cd = copy / PAPER
+    lines = [json.loads(x) for x in (cd / "later-starts.jsonl").read_text().splitlines() if x.strip()]
+    later_id = next(x["agent_id"] for x in lines if x["run"] == run)
+    # change: the hand-kept lines of this run taken out of later-starts.jsonl, so the recorder's own `append --later-start` writes the line
+    (cd / "later-starts.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines if x["run"] != run), encoding="utf-8")
+    earlier = sorted({json.loads(x)["agent_id"] for x in (cd / "agent-runs.jsonl").read_text().splitlines() if x.strip() and json.loads(x)["run"] == run and json.loads(x).get("agent_id")})
+    raw = tmp_path / "later.jsonl"
+    raw.write_bytes(gzip.decompress((cd / "transcripts" / f"run-{run:04d}.later-start-{later_id}.jsonl.gz").read_bytes()))
+    assert main(["append", "--data", str(copy), "--run", str(run), "--transcript", str(raw), "--agent-id", later_id, "--later-start", ",".join(earlier), *ARGS]) == 0, capsys.readouterr().err
+    new = json.loads((cd / "later-starts.jsonl").read_text().splitlines()[-1])
+    parts = sorted((cd / "transcripts").glob(f"run-{run:04d}.later-start-{later_id}.part*.jsonl.gz"))
+    assert len(parts) == n_parts and [p["file"] for p in new["earlier_parts"]] == [f"transcripts/{p.name}" for p in parts]
+    import hashlib
+    assert all(e["sha256"] == hashlib.sha256(gzip.decompress(p.read_bytes())).hexdigest() for e, p in zip(new["earlier_parts"], parts))

@@ -576,11 +576,20 @@ def scratch(tmp_path_factory):
     return GraphStore(d["markets-data"], graph_dir=work / "graph"), d, work / "graph"
 
 
+@pytest.fixture(scope="module")
+def cx_commit():
+    """The markets-data commit the Codex rule versions' page was read at. A commit that is not in the checkout is a SKIP THAT SAYS SO, never a
+    failure and never a pass (the checkout holds no such commit: `git cat-file -e` fails)."""
+    if subprocess.run(["git", "-C", str(SCRATCH_ROOT), "cat-file", "-e", CX_COMMIT + "^{commit}"], capture_output=True).returncode != 0:
+        pytest.skip(f"SKIPPED, NOT PASSED: markets-data commit {CX_COMMIT} (the Codex strategy page, VERSIONS.md) is not in {SCRATCH_ROOT}")
+    return CX_COMMIT
+
+
 def _whole_word(rule, text):
     return _re.search(rf"(?<![A-Za-z0-9_]){rule}(?![A-Za-z0-9_])", text) is not None
 
 
-def test_page_beside_each_cx_version_is_tied_to_the_claims_of_its_own_sections_of_versions_md(scratch):
+def test_page_beside_each_cx_version_is_tied_to_the_claims_of_its_own_sections_of_versions_md(cx_commit, scratch):
     store, d, _ = scratch
     lines = rule_ties.document_lines(d, "markets-data", CX_COMMIT, VERSIONS_CX)
     cx = [e for e in _platform_versions(store) if e["attrs"]["rule"].startswith("CX")]
@@ -606,7 +615,7 @@ def test_page_beside_a_version_whose_document_names_the_rule_is_tied_as_before_a
             assert rule_ties.plan_version(store, d, rv["id"])["through"] is None
 
 
-def test_page_beside_the_tie_says_in_its_own_fields_the_document_and_the_page_it_was_tied_through(scratch, tmp_path):
+def test_page_beside_the_tie_says_in_its_own_fields_the_document_and_the_page_it_was_tied_through(cx_commit, scratch, tmp_path):
     store, d, graph = scratch
     dst = tmp_path / "graph"
     shutil.copytree(graph, dst)
@@ -627,7 +636,7 @@ def test_page_beside_the_tie_says_in_its_own_fields_the_document_and_the_page_it
     assert n > 0
 
 
-def test_page_beside_no_page_in_the_folder_at_the_commit_is_no_page_and_no_heading_in_it_is_no_tie(scratch):
+def test_page_beside_no_page_in_the_folder_at_the_commit_is_no_page_and_no_heading_in_it_is_no_tie(cx_commit, scratch):
     store, d, _ = scratch
     # change: the document asked about is a folder that holds no VERSIONS.md at the commit; nothing else is changed
     assert rule_ties.page_beside(d, {"repo": "markets-data", "commit": CX_COMMIT, "path": "nothing-here/EVIDENCE.md"}) is None
@@ -704,7 +713,7 @@ def test_real_before_7a076b93_the_rule_makes_503_ties_new_from_none_and_the_thir
     assert {r: n for r, n in got.items() if r.startswith("CX")} == dict.fromkeys(CX_TIES_ON_SCRATCH, 0)
 
 
-def test_real_7a076b93_a_tie_run_on_the_graph_finds_all_thirty_with_591_ties_each_unchanged_and_a_second_run_writes_nothing(scratch, tmp_path):
+def test_real_7a076b93_a_tie_run_on_the_graph_finds_all_thirty_with_591_ties_each_unchanged_and_a_second_run_writes_nothing(cx_commit, scratch, tmp_path):
     _, d, graph = scratch
     dst = tmp_path / "graph"
     shutil.copytree(graph, dst)

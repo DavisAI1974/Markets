@@ -211,14 +211,14 @@ def _check(store: GraphStore, claim_id: str, check_file, run: str, dirs: dict | 
         defend._unknown(e, ENTRY_KEYS, f"checks[{i}]")
         t = defend._text(e, "falsifier", f"checks[{i}]")
         if t in by_text:
-            raise schema.Refused(f"checks[{i}]: the falsifier is entered twice: {t[:80]}")
+            raise schema.Refused(f"checks[{i}]: the falsifier is entered twice: {t}")
         by_text[t] = e
     want = [f["observation"] for f in falsifiers]
     if set(by_text) - set(want):
         raise schema.Refused(f"{w}: an entry names a falsifier that is not one of revision {rev}: "
-                             f"{sorted(set(by_text) - set(want))[0][:80]}")
+                             f"{sorted(set(by_text) - set(want))[0]}")
     if set(want) - set(by_text):
-        raise schema.Refused(f"{w}: no entry for the falsifier {sorted(set(want) - set(by_text))[0][:80]!r}; one entry for "
+        raise schema.Refused(f"{w}: no entry for the falsifier {sorted(set(want) - set(by_text))[0]!r}; one entry for "
                              "EACH falsifier of the revision")
     parsed = []
     for i, f in enumerate(falsifiers):
@@ -333,8 +333,9 @@ CONFLICT_SHARE = 0.08           # of the session text's budget (tickets 06 and 2
 CONFLICTS_CMD = "python3 -m tools.kgraph.defend conflicts"
 
 
-def _short(t, n=100) -> str:
-    return " ".join(str(t).split())[:n]
+def _short(t, n=None) -> str:
+    """The text on one line, whole (white space made one space). `n` is accepted and ignored: no text is cut to a length."""
+    return " ".join(str(t).split())
 
 
 def conflicts_lines(store: GraphStore) -> list[str]:
@@ -447,7 +448,7 @@ def _disposition(store, claim_id, source, lines, confidence, run, dirs) -> dict:
     open_ = [f["observation"] for f in c["attrs"]["falsifiers"] if f["observation"] not in done]
     if open_:
         raise schema.Refused(f"claim: {len(open_)} falsifier(s) of {claim_id} revision {rev} have no check yet (first: "
-                             f"{open_[0][:80]!r}); `defend unchecked` lists them")
+                             f"{open_[0]!r}); `defend unchecked` lists them")
     repo, path, ref = outcome._parse(source or "")
     dirs = dirs or repo_dirs(store.data_root, None, None)
     if repo not in dirs:
