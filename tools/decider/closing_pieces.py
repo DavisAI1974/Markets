@@ -273,7 +273,7 @@ def _dipole_against_at_start(state):
     if why:
         return "no reading", why, {}
     xo, do = state.flow(t, "exhaustion_20s"), state.flow(t, "dipole_60s")
-    reading = dict(dipole_60s_at_the_start=do, exhaustion_20s_at_the_start=xo)       # the line's side is carried: it adds little (11004)
+    reading = dict(dipole_60s_at_the_start=do, exhaustion_20s_at_the_start=xo)       # the line's side is carried: it adds little (10950)
     if _sign(do) == -_me(state):
         return "stay", f"the 60-second dipole at the trade's start ({do}) was against the trade: the record's trades of this kind went with more ticks before the end (the line at the start, {xo}, is in the reading)", reading
     return "no reading", "the dipole at the trade's start was not against the trade", reading
@@ -320,35 +320,35 @@ _put("size_larger_at_the_best_quotes", "piece 12", ("entry",), _SZ,
      "the larger size at the best bid against the best ask leans the best bid's next change: bid larger, next change up 261,164 ticks and down 131,849 on trade day "
      "2023-10-02; ask larger, up 146,996 and down 235,354 (the same larger side on the other trade days in 17 of 18 first-depth groups; all six day pairs hold at depths one and two)",
      "up where the size at the best bid is larger than at the best ask, down where the ask's is larger, no reading where equal or empty; the sizes are carried in the reading",
-     _size_larger, (DECISIONS, 10847, 10847, "with the ask's size larger, up at 146,996 and down at 235,354", "the main session"),
+     _size_larger, (DECISIONS, 10793, 10793, "with the ask's size larger, up at 146,996 and down at 235,354", "the main session"),
      "a price move up follows the best bid being the larger size, a move down the best ask being the larger",
      "the quote's next change after a tick with the bid larger is down as often as up, or the larger side differs from one trade day to the next")
 _put("quote_run_goes_on_with_the_larger_size", "piece 13", ("entry",), _SZ + _RUNS,
      "a quote run in progress goes on rather than ends when the size at its own quote is the larger: best bid run up, bid larger went on at 66,538 and ended at 34,675, ask larger 81,173 and 162,570; "
      "best ask run down, ask larger 72,059 and 32,738, bid larger 86,342 and 169,977 (trade day 2023-10-02). The runs that open the spread mostly mark the step's own tick and are not read here",
      "up where the best bid's run is going up with the bid's size larger, down where the best ask's run is going down with the ask's size larger, no reading otherwise; both sizes and both run directions in the reading",
-     _run_goes_on, (DECISIONS, 10850, 10850, "WHETHER A RUN IN PROGRESS GOES ON: best bid, run up: bid's size larger, went on at", "the main session"),
+     _run_goes_on, (DECISIONS, 10796, 10796, "WHETHER A RUN IN PROGRESS GOES ON: best bid, run up: bid's size larger, went on at", "the main session"),
      "a run going the way of its own larger size goes on to another step more often than it ends",
      "such runs end as often as they go on, or they end more often on another trade day")
-_BASE = ("THE RECORD (decisions 11307): the two quote-run direction words STAND FOR THE UPS UNDER THE EXHAUSTION-LINE BASE ONLY; for the downs by ticks they move nothing. "
+_BASE = ("THE RECORD (decisions 11253): the two quote-run direction words STAND FOR THE UPS UNDER THE EXHAUSTION-LINE BASE ONLY; for the downs by ticks they move nothing. "
          "This entry reads no exhaustion-line base and says so: it says the word at every tick, up or down, and is offered as an option to be tested (Greg, 2026-11-30)")
 _put("bid_run_direction_word", "piece 14 (bid)", ("entry",), (_RUNS[0],),
      "the direction of the run of the best bid is a second piece under the exhaustion-line base: for the ups it moves 174 of 277, 49 of 133 and 51 of 114 on the three research trade days. " + _BASE,
      "up where the run of the best bid is going up, down where it is going down (the down is a widening beyond the record, kept as an option to test), no reading with no direction; no exhaustion-line base is read",
-     _bid_word, (DECISIONS, 11307, 11307, "THE TWO QUOTE-RUN DIRECTION WORDS STAND FOR THE UPS UNDER THE EXHAUSTION-LINE BASE ONLY", "the main session"),
+     _bid_word, (DECISIONS, 11253, 11253, "THE TWO QUOTE-RUN DIRECTION WORDS STAND FOR THE UPS UNDER THE EXHAUSTION-LINE BASE ONLY", "the main session"),
      "a price move up follows a best bid run going up where the 20-second line agrees (the record's ups under that base); the down is tested beside it, with no record that it moves anything",
      "the run's word moves no more of the trades than the base alone on another trade day, or it moves them the other way; or the down moves nothing, as the record says by ticks")
 _put("ask_run_direction_word", "piece 14 (ask)", ("entry",), (_RUNS[1],),
      "the direction of the run of the best ask is the other quote-run direction word: for the ups it moves 170 of 277, 50 of 133 and 47 of 114 under the exhaustion-line base. " + _BASE,
      "up where the run of the best ask is going up, down where it is going down (the down is a widening beyond the record, kept as an option to test), no reading with no direction; no exhaustion-line base is read",
-     _ask_word, (DECISIONS, 11307, 11307, "THE TWO QUOTE-RUN DIRECTION WORDS STAND FOR THE UPS UNDER THE EXHAUSTION-LINE BASE ONLY", "the main session"),
+     _ask_word, (DECISIONS, 11253, 11253, "THE TWO QUOTE-RUN DIRECTION WORDS STAND FOR THE UPS UNDER THE EXHAUSTION-LINE BASE ONLY", "the main session"),
      "a price move up follows a best ask run going up where the 20-second line agrees (the record's ups under that base); the down is tested beside it, with no record that it moves anything",
      "the run's word moves no more of the trades than the base alone on another trade day, or it moves them the other way; or the down moves nothing, as the record says by ticks")
 _put("step_with_the_20s_line_on_its_side", "piece 15 (basis of the lead O6a)", ("entry", "exit"), (f"{FACTS}.move", f"{FACTS}.fact", f"{FACTS}.direction") + (_LINES[0],),
      "at a step of a quote's run the 20-second line on the step's side goes with the move going on: the same way in all twelve cell-days; the 60-second dipole in eleven of twelve, less strongly. "
      "No stored column parts the two results at the step's own tick",
      "entry form: up or down where steps of a quote's run first known at this tick agree on one side and the 20-second line is on that side; exit form (a trade open): close where a quote's run steps against the trade with the line on the step's side, stay otherwise",
-     _step_entry, (DECISIONS, 10604, 10604, "with the line on the step's side the move went on at more of the lines", "the main session"),
+     _step_entry, (DECISIONS, 10550, 10550, "with the line on the step's side the move went on at more of the lines", "the main session"),
      "the move goes on from a step more often where the line is on the step's side than where it is not",
      "the move goes on as often with the line off the step's side as with it on, on another trade day or in a cell",
      says_as={"entry": _step_entry, "exit": _step_exit})
@@ -356,55 +356,55 @@ _put("line_with_the_trade_while_the_dipole_is_against", "piece 16 (hold)", ("hol
      "hold while the 20-second line is on the trade's side and the dipole has not yet come round: at 50 ticks, ended / still open 6/88, 11/108, 7/78 (ups; the downs alike); the stored program ends its trades on turns of the same line, "
      "so the quote's next change is the test that is not circular",
      "stay where the 20-second line is with the trade and the 60-second dipole is against it, no reading otherwise; both lines in the reading",
-     _line_with_dipole_against, (DECISIONS, 11016, 11016, "AT EVERY TICK OF AN OPEN TRADE, HOLD WHILE THE 20-SECOND LINE IS ON THE TRADE'S SIDE AND THE DIPOLE HAS NOT YET COME ROUND", "the main session"),
+     _line_with_dipole_against, (DECISIONS, 10962, 10962, "AT EVERY TICK OF AN OPEN TRADE, HOLD WHILE THE 20-SECOND LINE IS ON THE TRADE'S SIDE AND THE DIPOLE HAS NOT YET COME ROUND", "the main session"),
      "a trade in this state is still open at a later tick more often than the others, and the quote goes on its way",
      "trades in this state end as soon as the others at 50 and 100 ticks, or the quote's next change goes against the trade as often as with it")
 _put("line_against_the_trade_once_the_dipole_is_with", "piece 16 (exit)", ("exit",), _LINES,
      "the line back against the trade once the dipole is with it is the sign it is over: at 200 ticks, ended / still open 19/9, 26/12, 18/8 (ups; the downs alike); at 400 ticks 12/2, 10/0, 16/1. "
      "The stored program ends its trades on turns of the same line, so the reading is also laid against what the quote did next",
      "close where the 20-second line is against the trade and the 60-second dipole is with it, stay where it is not, no reading with an empty line; both lines in the reading",
-     _line_against_dipole_with, (DECISIONS, 11013, 11013, "THE LINE AGAINST THE TRADE WHILE THE DIPOLE IS WITH IT is where trades end", "the main session"),
+     _line_against_dipole_with, (DECISIONS, 10959, 10959, "THE LINE AGAINST THE TRADE WHILE THE DIPOLE IS WITH IT is where trades end", "the main session"),
      "a trade in this state ends soon after, and the quote's next change goes against the trade",
      "trades in this state go on as long as the others, or the quote goes on the trade's way after it")
 _put("ticks_held_since_the_start", "piece 17 (a measure)", ("hold",), ("run.ticks_held_since_the_opening_tick",),
      "there is no number of ticks after which a trade is safe: half the trades end by 211 to 231 ticks; of those open at 50 ticks about five in six reach 100; at 800 about one in four reach 1,600. "
      "So no count is made a rule and the entry is a MEASURE handed to the deciders, not a saying",
      "no reading, always: the ticks held since the opening tick are carried in the reading (a measure, not a saying); no count of ticks is a rule",
-     _ticks_held, (DECISIONS, 11009, 11009, "SAFE: half the trades end by 211 to 231 ticks; of those open at 50 ticks about five in six reach 100", "the main session"),
+     _ticks_held, (DECISIONS, 10955, 10955, "SAFE: half the trades end by 211 to 231 ticks; of those open at 50 ticks about five in six reach 100", "the main session"),
      "the count of ticks held, read with the other pieces, tells a decider something of how long the trade goes on; it says nothing alone",
      "the ticks held add nothing to the other pieces in telling how many more ticks the trade is held, on another trade day")
 _put("line_on_the_other_side_at_the_start", "piece 19 (hold)", ("hold",), (_LINES[0], "run.opening_tick"),
      "where the 20-second line stood at a trade's start goes with how long it lasts: in the longest tenth of the trades the line was more often on the OTHER side (other/own: ups 49/36, 59/32, 52/30; downs 56/33, 65/29, 68/15), "
      "in the shortest tenth on the trade's own; the middle tenths are mixed",
      "stay where the line at the trade's opening tick was on the other side from the trade, no reading otherwise; the line at the start in the reading",
-     _other_side_at_start, (DECISIONS, 10895, 10895, "in the longest tenth more often on the OTHER", "the main session"),
+     _other_side_at_start, (DECISIONS, 10841, 10841, "in the longest tenth more often on the OTHER", "the main session"),
      "a trade begun with the line on the other side stays open longer than one begun with it on its own side",
      "such trades are no longer than the others on another trade day or by ticks and seconds alike")
 _put("line_and_dipole_both_against_at_the_start", "piece 22 (hold)", ("hold",), _LINES + ("run.opening_tick",),
      "length in ticks with the line and the dipole: both against the trade at its start, shortest | middle | longest 91|95|120, 91|105|125, 79|70|103 (ups); the dipole's side holds in ticks, the line adds little once the tape's speed is taken out",
      "stay where the line and the dipole at the trade's opening tick were both against the trade, no reading otherwise; both in the reading",
-     _both_against_at_start, (DECISIONS, 11004, 11004, "what stays is THE DIPOLE'S SIDE: against the trade goes with more ticks before the end", "the main session"),
+     _both_against_at_start, (DECISIONS, 10950, 10950, "what stays is THE DIPOLE'S SIDE: against the trade goes with more ticks before the end", "the main session"),
      "a trade begun with the dipole against it is held more ticks than one begun with the dipole on its side",
      "the dipole's side at the start tells nothing of the ticks held on another trade day")
 _put("dipole_against_at_the_start", "piece 22 (hold)", ("hold",), _LINES + ("run.opening_tick",),
      "length in ticks with the line and the dipole (both against the trade at its start: shortest | middle | longest 91|95|120, 91|105|125, 79|70|103, ups): the dipole's side holds in ticks and the line adds little once the tape's speed is taken out. "
      "This is the reading of O3c (the dipole against the trade, read NOW at an open trade, entry and hold) told by length and read AT THE TRADE'S OPENING TICK: the same dipole, read at the start; the line's side at the start is carried in the reading",
      "stay where the 60-second dipole at the trade's opening tick was against the trade, no reading otherwise; the line's value at the start is in the reading, not in the saying",
-     _dipole_against_at_start, (DECISIONS, 11004, 11004, "what stays is THE DIPOLE'S SIDE: against the trade goes with more ticks before the end", "the main session"),
+     _dipole_against_at_start, (DECISIONS, 10950, 10950, "what stays is THE DIPOLE'S SIDE: against the trade goes with more ticks before the end", "the main session"),
      "a trade begun with the dipole against it is held more ticks than one begun with the dipole on its side",
      "the dipole's side at the start tells nothing of the ticks held on another trade day")
 _put("dipole_against_at_the_tick_before_the_start", "piece 23 (hold, a lead)", ("hold",), (_LINES[1], "run.tick_before_the_opening_tick"),
      "the 60-second dipole against the trade at the tick before its start leans to the longest third by ticks (longest | middle | shortest 324|285|247, 344|286|259, 311|269|230). The code reading of the pre-birth moments 2 to 4 is not "
      "checked (reviewer 471); the dipole's side at the tick before the start is not touched by that. A SECOND LEAD of the same record is not read by this entry: trades begun with the dipole on their side where the rule could be worked and said `not` end sooner (ups longest | middle | shortest 24|29|45, 19|26|52, 19|34|45)",
      "stay where the 60-second dipole at the tick before the opening tick was against the trade, no reading otherwise",
-     _dipole_before_start, (DECISIONS, 11390, 11390, "the dipole against the trade at the tick before the start leans to the longest third", "the main session"),
+     _dipole_before_start, (DECISIONS, 11335, 11335, "the dipole against the trade at the tick before the start leans to the longest third", "the main session"),
      "a trade begun with the dipole against it at the tick before is held more ticks",
      "no lean to the longest third on another trade day, or the lean is the same for trades begun with the dipole on their side")
 _put("line_has_crossed_zero_since_the_start", "piece 21 (hold)", ("hold",), (_LINES[0], "run.opening_tick", "run.line_signs_since_the_opening_tick"),
      "the long trades are the ones still open when the line crosses zero; the short ones end before it does: shortest third inside the same hump / later 204/80, 201/101, 189/78 (ups), longest 12/272, 25/277, 19/248. "
      "A hump seldom runs past 20 seconds, so a trade longer than that nearly has to outlast its hump",
      "stay where the 20-second line has had the other sign at any tick since the trade's opening tick (read from the signs it has had since, not from its sign now against its sign then), no reading otherwise; the line at the start and now in the reading",
-     _crossed_zero, (DECISIONS, 10990, 10990, "THE LONG TRADES ARE THE ONES STILL OPEN WHEN THE LINE CROSSES ZERO", "the main session"),
+     _crossed_zero, (DECISIONS, 10936, 10936, "THE LONG TRADES ARE THE ONES STILL OPEN WHEN THE LINE CROSSES ZERO", "the main session"),
      "a trade still open after the line has crossed zero is held longer than one that ended before it",
      "no difference in how long trades last after the line has crossed zero, on another trade day")
 
@@ -467,29 +467,29 @@ def _close_says(rule, has_close):
     return says
 
 
-RULE_ALL = ("THE 32 RULES FIRE 44,220 TIMES on trade day 2023-10-02, 35,615 of them while a historic trade is open (decisions 11264-11272)",
-            (DECISIONS, 11264, 11264, "THE 32 RULES FIRE 44,220 TIMES in the trade day", "the main session"))
+RULE_ALL = ("THE 32 RULES FIRE 44,220 TIMES on trade day 2023-10-02, 35,615 of them while a historic trade is open (decisions 11210-11218)",
+            (DECISIONS, 11210, 11210, "THE 32 RULES FIRE 44,220 TIMES in the trade day", "the main session"))
 # the research counted these rules on the three research trade days: kept as RECORD beside the entry, not as a gate
 RULE_RECORD = {
     "CX03": ("CX03 DOES NOT STAND AS TOLD: told from the first order as moving 176 of 292 exceptions on 2023-10-02 (the downs), from the corrected outputs it moves 20 of 136, none on "
              "2023-10-03 (no lean in the base) and 15 of 139; it holds at 33, 20 and 35 trade starts of a trade day, a small piece that leans the same way on the other trade days; the "
-             "platform's own table has it firing at no historic start (decisions 11309-11310, 11357)",
-             [(DECISIONS, 11309, 11309, "CX03 DOES NOT STAND AS TOLD. Told from the first order", "the main session"),
-              (DECISIONS, 11310, 11310, "each is a SMALL piece that leans the same way on the other trade days", "the main session")]),
+             "platform's own table has it firing at no historic start (decisions 11255-11256, 11303)",
+             [(DECISIONS, 11255, 11255, "CX03 DOES NOT STAND AS TOLD. Told from the first order", "the main session"),
+              (DECISIONS, 11256, 11256, "each is a SMALL piece that leans the same way on the other trade days", "the main session")]),
     "CX04": ("CX04 holds at 16, 26 and 16 trade starts of a trade day (it moves 11, 4 and 7 for the ups), a small piece that leans the same way on the other trade days; the platform's own "
-             "table has it firing at no historic start (decisions 11310, 11357)",
-             [(DECISIONS, 11310, 11310, "each is a SMALL piece that leans the same way on the other trade days", "the main session")]),
-    "CX11": ("CX11 is one of the only two hold pieces of the 32; a hold piece of the 32 is on the trade's side in 156, 163 and 168 trades of the three research trade days (decisions 11386-11389)",
-             [(DECISIONS, 11386, 11386, "The 32 hold only two hold pieces (CX11, CX12)", "the main session")]),
-    "CX12": ("CX12 is one of the only two hold pieces of the 32; a hold piece of the 32 is on the trade's side in 156, 163 and 168 trades of the three research trade days (decisions 11386-11389)",
-             [(DECISIONS, 11386, 11386, "The 32 hold only two hold pieces (CX11, CX12)", "the main session")]),
+             "table has it firing at no historic start (decisions 11256, 11303)",
+             [(DECISIONS, 11256, 11256, "each is a SMALL piece that leans the same way on the other trade days", "the main session")]),
+    "CX11": ("CX11 is one of the only two hold pieces of the 32; a hold piece of the 32 is on the trade's side in 156, 163 and 168 trades of the three research trade days (decisions 11331-11334)",
+             [(DECISIONS, 11331, 11331, "The 32 hold only two hold pieces (CX11, CX12)", "the main session")]),
+    "CX12": ("CX12 is one of the only two hold pieces of the 32; a hold piece of the 32 is on the trade's side in 156, 163 and 168 trades of the three research trade days (decisions 11331-11334)",
+             [(DECISIONS, 11331, 11331, "The 32 hold only two hold pieces (CX11, CX12)", "the main session")]),
 }
 for _r in ("CX13", "CX14"):
     RULE_RECORD[_r] = (f"{_r}: its reading has only the words `not` and `cannot`, and what the first order credited to it as a second piece was THE DIPOLE'S SIDE COUNTED A SECOND TIME (the "
-                       "`cannot` reading withdrawn, decisions 11311-11313); the statement that CX13 and CX14 are not pieces was itself later withdrawn (11357-11358); the platform's own "
+                       "`cannot` reading withdrawn, decisions 11257-11259); the statement that CX13 and CX14 are not pieces was itself later withdrawn (11303-11304); the platform's own "
                        "table fires CX14 at 42 and CX13 at 41 historic starts",
-                       [(DECISIONS, 11313, 11313, "THE DIPOLE'S SIDE COUNTED A SECOND TIME", "the main session"),
-                        (DECISIONS, 11358, 11358, "WHAT IS WITHDRAWN: that CX13 and CX14 are not pieces", "the main session")])
+                       [(DECISIONS, 11259, 11259, "THE DIPOLE'S SIDE COUNTED A SECOND TIME", "the main session"),
+                        (DECISIONS, 11304, 11304, "WHAT IS WITHDRAWN: that CX13 and CX14 are not pieces", "the main session")])
 
 
 def register_rules(platform=PLATFORM, into=None):

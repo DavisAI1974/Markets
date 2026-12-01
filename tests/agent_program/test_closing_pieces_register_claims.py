@@ -19,12 +19,30 @@ MARKETS = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("MARKETS_DATA", "/home/user/markets-data"))
 PLATFORM = Path("/home/user/paper-trading-platform")
 GRAPH_AT = "c4495d2a"
+# The decisions file the claims cite is read from git at THIS markets-data commit (markets-data's HEAD on 2026-12-01), into the check's own
+# scratch folder: the lines the claims cite are those of the file at this commit, and do not move when the file grows after it.
+DECISIONS_AT = "c342bed5"
+DECISIONS_PATH = "tasks/family-research-20261022/research-union-current/root-redesign-20261116/ROOT_GAMEPLAN_DECISIONS.md"
 SCRATCH = Path("/home/user/tmp-pytest/b489w1")
 RUN = "run:0489"
 
 
+def _decisions_data():
+    """A scratch markets-data folder holding only the decisions file as it stands at DECISIONS_AT."""
+    r = subprocess.run(["git", "-C", str(DATA), "show", f"{DECISIONS_AT}:{DECISIONS_PATH}"], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"markets-data at {DATA} has no commit {DECISIONS_AT}")
+    d = SCRATCH / "data-at-the-commit"
+    if not (d / ".git").exists():       # the registration pins a cited file to a commit of its folder: the scratch folder commits the file, as it stands
+        (d / DECISIONS_PATH).parent.mkdir(parents=True, exist_ok=True)
+        (d / DECISIONS_PATH).write_bytes(r.stdout)
+        for a in (("init", "-q"), ("add", "."), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", f"{DECISIONS_PATH} as markets-data {DECISIONS_AT} holds it")):
+            subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True)
+    return d
+
+
 def _command(graph, out, run=RUN):
-    return [sys.executable, "-m", "tools.decider.closing_pieces", "register-claims", "--data", str(DATA), "--graph-dir", str(graph),
+    return [sys.executable, "-m", "tools.decider.closing_pieces", "register-claims", "--data", str(_decisions_data()), "--graph-dir", str(graph),
             "--run", run, "--platform", str(PLATFORM), "--out", str(out)]
 
 
