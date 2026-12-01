@@ -101,9 +101,77 @@ def prebirth_for(pr, ctx, k, tick):
                 L[f"prebirth | 20s flow {w} | at the tick before | value"] = a
                 L[f"prebirth | 20s flow {w} | at the tick before | change since the read before"] = pb._change(a, b, t["side"], False)
         L[f"prebirth | {name} | at the tick before | read moment ns"] = int(r.m[i]) if i >= 0 else None
+    L.update(shape_for(pr, ctx, k, tick))
     d = pr.legs[0][tick]
     L["prebirth | the trade leg under way at the tick before | direction"] = None if d is None else ("own" if (d == "up") == (t["side"] == "buy") else "other")
     L["prebirth | the trade leg under way at the tick before | steps so far"] = int(pr.legs[1][tick]) if pr.legs[1][tick] >= 0 else None
+    return L
+
+
+SHAPE_NOTE = ("T5, THE EXHAUSTION LINE'S SHAPE BEFORE A MOVE'S FIRST STEP (Greg, 2026-12-01: \"we looked at the exhaustion graph to see the direction and beginning of trades also\"): readings of their own, each known at the tick before the first step: "
+              "the hump under way (the line's side at the read before and the last hump that began on that side; how long it has run in ticks, tape trades and seconds; the furthest read so far; rising or falling over its last reads; how it began, on a trade "
+              "or as old trades left), the hump before it (side, length, furthest read, how it ended: it has ended by then) and the line's crossings of zero in each span. They are laid for the job START beside everything else; what they tell of the DIRECTION "
+              "a move goes in is kept under the job DIRECTION (`research-layers-start-direction.parquet`). No picture, no average line; the humps are the stored ones (research-threads/research-humps). Whether a hump is still going is decided from the line's "
+              "own side at the read before; the stored end of the hump is used by the check only")
+
+
+def load_humps(folder, day):
+    t = pq.read_table(Path(folder) / "research-threads" / f"research-humps-{day}.parquet", columns=["hump", "side", "began_received_ns", "ended_received_ns", "how_it_began", "how_it_ended", "length_seconds", "furthest_flow", "began_on"]).to_pylist()
+    return t
+
+
+def shape_for(pr, ctx, k, tick):
+    """T5: the hump under way, the hump before and the crossings of zero, each known at the tick before the first step."""
+    t = ctx.trades[k]
+    r = pr.reads["line-20s"]
+    i = r.before(t["onset_received_ns"], t["onset_position_on_tape"])
+    cur = r.v["flow"][i] if i >= 0 else None
+    L = {}
+    rel = lambda side: "none" if side is None else ("own" if (side == "buy") == (t["side"] == "buy") else "other")
+    key = "shape | hump under way at the tick before | "
+    h = None
+    if cur not in (None, 0):
+        want = "buy" if cur > 0 else "sell"
+        j = int(np.searchsorted(pr.hump_began, int(r.m[i]), "right")) - 1
+        while j >= 0 and pr.humps[j]["side"] != want:
+            j -= 1
+        h = j if j >= 0 else None
+    L[key + "yes or no"] = "yes" if h is not None else "no"
+    names = ("side", "ticks so far", "tape trades so far", "seconds so far", "furthest read so far", "rising or falling over its last reads", "how it began", "began on")
+    if h is None:
+        for n in names:
+            L[key + n] = None
+        jb = int(np.searchsorted(pr.hump_ended, int(r.m[i]), "right")) - 1 if i >= 0 else -1
+    else:
+        hh = pr.humps[h]
+        b = int(hh["began_received_ns"])
+        first = int(np.searchsorted(ctx.recv, b, "left"))
+        a = int(np.searchsorted(r.m, b, "left"))
+        reads = [x for x in r.v["flow"][a:i + 1] if x not in (None, 0) and (x > 0) == (cur > 0)]
+        prev = lambda back: (abs(r.v["flow"][i - back]) if i - back >= 0 and r.v["flow"][i - back] is not None else None)
+        L[key + "side"] = rel(hh["side"])
+        L[key + "ticks so far"] = tick - first + 1
+        L[key + "tape trades so far"] = int(np.searchsorted(ctx.tapes, ctx.pos[tick], "right") - np.searchsorted(ctx.tapes, ctx.pos[min(first, tick)], "left"))
+        L[key + "seconds so far"] = (int(ctx.recv[tick]) - b) / rl.NS
+        L[key + "furthest read so far"] = max(reads, key=abs) if reads else None
+        L[key + "rising or falling over its last reads"] = " | ".join(f"{('none' if prev(n) is None else 'rising' if abs(cur) > prev(n) else 'falling' if abs(cur) < prev(n) else 'the same')} against {n} reads back" for n in (1, 5))
+        L[key + "how it began"] = hh["how_it_began"]
+        L[key + "began on"] = hh["began_on"]
+        jb = h - 1
+    key = "shape | hump before | "
+    if jb is not None and jb >= 0:
+        hb = pr.humps[jb]
+        L.update({key + "side": rel(hb["side"]), key + "length seconds": hb["length_seconds"], key + "furthest flow": hb["furthest_flow"], key + "how it ended": hb["how_it_ended"], key + "how it began": hb["how_it_began"]})
+    else:
+        L.update({key + n: None for n in ("side", "length seconds", "furthest flow", "how it ended", "how it began")})
+    prev_end = pr.ticks[k][1]
+    for name, (lo, hi, _cut) in rl.span_bounds(ctx, tick, prev_end).items():
+        if hi < lo or i < 0:
+            L[f"shape | crossings of zero | {name}"] = 0
+            continue
+        a = int(np.searchsorted(r.m, int(ctx.recv[lo]), "left"))
+        signs = [1 if x > 0 else -1 for x in r.v["flow"][a:i + 1] if x not in (None, 0)]
+        L[f"shape | crossings of zero | {name}"] = sum(1 for x, y in zip(signs, signs[1:]) if x != y)
     return L
 
 
@@ -125,6 +193,9 @@ def prepare_moves(rows_root, day, moves, first_trades=None):
     pr = rl.prepare(rows_root, day, moves, load_tapes(folder, day), first_trades)
     pr.reads = {f: pb.Reads(folder / "crypto-ng-tick" / f"crypto-ng-tick-{f}-{day}.parquet") for _n, f in LINES}
     pr.legs = load_legs(folder, day, len(pr.R["position_on_tape"]))
+    pr.humps = load_humps(folder, day)
+    pr.hump_began = np.array([h["began_received_ns"] for h in pr.humps], np.int64)
+    pr.hump_ended = np.array([h["ended_received_ns"] if h["ended_received_ns"] is not None else 2 ** 62 for h in pr.humps], np.int64)
     return pr
 
 
@@ -275,7 +346,34 @@ def state_own_facts(kind, R, days):
     return out
 
 
-def lay_start(layers, out, kinds=KINDS):
+def lay_direction(layers, out, kinds=KINDS):
+    """T5's own table, kept under the job DIRECTION: the moves that went UP against those that went DOWN, every reading and value a row (amounts placed among ALL the kind's moves of the trade day), each trade day, six
+    pairs, inside each state of what is already found (the larger size at the best quote; the 20-second line's side at the tick before). `what it tells of direction` (SHAPE_NOTE)."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    tables = []
+    for kind in kinds:
+        days = {d: MoveDay(layers, d, kind) for d in DAYS}
+        R = lay.Readings(days)
+        for state in [("all", "all")] + [(STATES[0], v) for v in ("bid larger", "ask larger", "equal")] + [(STATES[1], v) for v in ("own", "other", "none")]:
+            g = {}
+            for d in DAYS:
+                D = days[d]
+                inside = np.array([state[0] == "all" or (D.size_state[i] if state[0] == STATES[0] else D.line_state[i]) == state[1] for i in range(D.N)], bool)
+                g[d] = (np.nonzero(inside & (D.direction == "up"))[0], np.nonzero(inside & (D.direction == "down"))[0])
+            t = lay.two_group_table(R, days, g, "up", "down", R.Aall)
+            for k, v in (("move_kind", kind), ("state_kind", state[0]), ("state_value", state[1])):
+                t = t.append_column(k, lay.pa.array([v] * t.num_rows))
+            tables.append(t)
+        del days, R
+        gc.collect()
+    table = lay.pa.concat_tables(tables)
+    pq.write_table(table, out / "research-layers-start-direction.parquet", compression="zstd")
+    (out / "research-layers-start-direction-READ-FIRST.txt").write_text("READ FIRST (JOB DIRECTION, from the START readings)\n" + SHAPE_NOTE + "\n" + lay.DIRECTION_NOTE + "\n")
+    return dict(lines=table.num_rows)
+
+
+def _lay_start(layers, out, kinds=KINDS):
     """For each kind of move, direction and comparison: the moves that took a step against those over before it, every reading and value a row, each trade day, six pairs; the same inside each state of what is
     already found (the larger size at the best quote; the 20-second line's side at the first step). Moves whose step lay in the same exchange event as the step before are a group of their own (`n_same_event_*`)."""
     out = Path(out)
@@ -309,7 +407,21 @@ def lay_start(layers, out, kinds=KINDS):
         w.writeheader()
         w.writerows(own)
     (out / "research-layers-start-READ-FIRST.txt").write_text(START_READ_FIRST + "\n" + lay.DIRECTION_NOTE + "\nCODES: " + json.dumps(lay.CODES) + "\n")
-    return dict(lines=table.num_rows, groups=len(log))
+    dire = lay_direction(layers, out, kinds)
+    return {"research-layers-start-laid.parquet": table.num_rows, "research-layers-start-direction.parquet": dire["lines"], "research-layers-start-own-facts.csv": len(own),
+            "groups laid (kind x direction x comparison x state)": len(log)}
+
+
+def lay_start(layers, out, kinds=KINDS, trade_days=None):
+    """The laying (T2, with T5's direction table) for the trade days given (default the three): the module's trade days are set for the call and put back; the six pairs need two trade days or more."""
+    global DAYS
+    trade_days = tuple(trade_days) if trade_days else DAYS
+    saved = (DAYS, lay.DAYS, lay.PAIRS)
+    DAYS, lay.DAYS, lay.PAIRS = trade_days, trade_days, [(a, b) for a in trade_days for b in trade_days if a != b]
+    try:
+        return _lay_start(layers, out, kinds)
+    finally:
+        DAYS, lay.DAYS, lay.PAIRS = saved
 
 
 START_READ_FIRST = """READ FIRST (JOB START; research-layers-start-laid.parquet)
@@ -343,6 +455,8 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
         moves = first_of_each_kind(moves, first_of_each_kind_n)
     pr = prepare_moves(rows_root, day, moves, first_trades=len(moves) if first_of_each_kind_n else None)
     counts = dict(wide=0, book=0, mbo=0, aside=0)
+    began = time.time()
+    unseen = mismatched = 0
     part = 0
     for lo in range(0, len(moves), CHUNK):
         wide, book, mbo, aside = [], [], [], []
@@ -353,6 +467,8 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
                 wide.append(w)
                 book += bl
                 mbo += ml
+                unseen += w["carry_unseen_orders"]
+                mismatched += 0 if w["book_matches_the_row_totals"] else 1
         counts["wide"] += _flush(None, f"research-layers-moves-{day}", wide, out, part)
         counts["book"] += _flush(None, f"research-layers-moves-{day}-book", book, out, part)
         counts["mbo"] += _flush(None, f"research-layers-moves-{day}-mbo", mbo, out, part)
@@ -361,22 +477,40 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
     steps = step_table(folder, day, moves=moves)
     pq.write_table(pa.table({c: pa.array([r.get(c) for r in steps]) for c in steps[0]}), out / f"research-moves-steps-{day}.parquet", compression="zstd")
     counts["steps"] = len(steps)
-    counts["peak_memory_mb"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    counts["peak_memory_mb"] = peak
+    clean = counts["aside"] == 0 and unseen == 0 and mismatched == 0 and counts["wide"] == len(moves)
+    rec = dict(trade_day=day, job=JOB, moves=len(moves), lines=dict(wide=counts["wide"], book=counts["book"], mbo=counts["mbo"], steps=counts["steps"]), moves_without_a_line=counts["aside"],
+               carry_unseen_orders=unseen, book_differs_from_the_rows_totals=mismatched, seconds=round(time.time() - began, 1), peak_memory_mb=round(peak, 1),
+               verdict="clean: every move has its line, no order unseen, the carried book equals the rows' totals at every tick" if clean else "NOT clean: see the counts above",
+               part_run_first_of_each_kind=first_of_each_kind_n)
+    (out / f"research-layers-moves-{day}-receipt.json").write_text(json.dumps(rec, indent=1))
     del pr
     gc.collect()
-    return counts
+    return rec
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--rows-root", default="/home/user/out/rows")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--days", nargs="*", default=list(DAYS))
+    ap.add_argument("--days", nargs="*", default=None, help="the trade days of this command (one a command for T1; the laying compares the trade days given: a pair needs two)")
+    ap.add_argument("--lay-start", action="store_true", help="the laying (T2 and T5) instead of T1")
+    ap.add_argument("--t1", default=None, help="the folder the T1 run wrote")
+    ap.add_argument("--kinds", nargs="*", default=None, help="only these kinds of move (a part laying)")
     ap.add_argument("--first-of-each-kind", type=int, default=None)
     a = ap.parse_args(argv)
-    for d in a.days:
-        t = time.time()
-        print(d, run_day(a.rows_root, a.out, d, first_of_each_kind_n=a.first_of_each_kind), round(time.time() - t, 1), "s")
+    if a.lay_start:
+        if not a.t1:
+            ap.error("--lay-start needs --t1 <the folder the T1 run wrote>")
+        began = time.time()
+        for name, n in lay_start(a.t1, a.out, tuple(a.kinds) if a.kinds else KINDS, a.days).items():
+            print(name, n, "lines")
+        print("wall clock", round(time.time() - began, 1), "s; peak memory", round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1), "MB")
+        return
+    for d in a.days or DAYS:
+        rec = run_day(a.rows_root, a.out, d, first_of_each_kind_n=a.first_of_each_kind)
+        print(d, "lines:", rec["lines"], "| moves without a line:", rec["moves_without_a_line"], "| wall clock", rec["seconds"], "s | peak memory", rec["peak_memory_mb"], "MB | verdict:", rec["verdict"])
 
 
 if __name__ == "__main__":

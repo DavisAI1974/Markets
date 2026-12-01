@@ -43,7 +43,9 @@ unchanged.
   research documents older than the rebuilt data are not used); (4) count it against THE QUOTE'S OWN RESULT beside the stored program's; (5) then the why, in the full book and
   the MBO messages. A READING IS SAID FOR EVERYTHING IT TELLS (Greg: "Even if it's not what we expected to find it's valuable info"): a piece found while looking at one job is
   kept under the job it serves. WHERE EACH JOB STANDS on 2026-12-01 (the counts: `ROOT_GAMEPLAN_DECISIONS.md`, "## Thirty-eighth session"): START: nothing found yet
-  ("Nothing yet warns BEFORE a move's first step"); a start today is only the stored program's own rule. DIRECTION: the larger size at the best quote against the quote's
+  ("Nothing yet warns BEFORE a move's first step"); a start today is only the stored program's own rule. THE EXHAUSTION LINE'S SHAPE IS READ FOR START AND DIRECTION TOO, not only for length
+  (Greg, 2026-12-01: "i think we looked at the exhaustion graph to see the direction and beginning of trades also so let's not forget to look at that also"): the shape of
+  the 20-second line before a start (the hump before, the hump the move begins in, how far and how long it has run) is a pre-birth reading of its own. DIRECTION: the larger size at the best quote against the quote's
   next change (about two to one, on all six pairs of trade days); the dipole's side does NOT say direction (at a start it is with the trade about as often as against).
   HOLD: the dipole's side at the start (against the trade, longer, by ticks), the tape's speed, and the 20-second line with the dipole tick by tick. EXIT: the line back
   against the trade once the dipole is with it: strong against the program's own ending (which acts on that same line), a modest lean against the quote.
