@@ -462,7 +462,8 @@ def second_pieces(pieces, parts, value, third, exceptions, direction, list32=fro
     place = lambda nm: next((i + 1 for i, r in enumerate(ordered) if r["reading"] == nm), None)
     block32 = [dict(r, cells=[[b, v, s, m, l] for b, v, s, m, l in cells(r["reading"])]) for r in ordered if r["in_the_32_list"]]
     other20 = [dict(r, cells=[[b, v, s, m, l] for b, v, s, m, l in cells(r["reading"])]) for r in ordered if not r["in_the_32_list"]][:LISTED]
-    return rows, dict(not_ordered=not_ordered, block_32=block32, block_other_first_twenty=other20, ordered=ordered, first_twenty=first_twenty, dipole_place=place(DIPOLE + REL), dipole_raw_place=place(DIPOLE),
+    ordered_cells = [dict(r, cells=[[b, v, s, m, l] for b, v, s, m, l in cells(r["reading"])]) for r in ordered]       # EVERY ordered reading with its cells: all are laid on the other trade days
+    return rows, dict(ordered_cells=ordered_cells, not_ordered=not_ordered, block_32=block32, block_other_first_twenty=other20, ordered=ordered, first_twenty=first_twenty, dipole_place=place(DIPOLE + REL), dipole_raw_place=place(DIPOLE),
                       exceptions=int(is_ex.sum()), unexplained_after_the_best=int(is_ex.sum()) - (ordered[0]["moved"] if ordered else 0))
 
 
@@ -479,8 +480,12 @@ def lay_order(pieces, parts, value, thirds, folder, tag):
     out = []
     for (measure, key), d in ((m, d) for m in MEASURES for d in ("up", "down")):
         mine = [t for t in range(n) if pieces["direction"][t] == d]
-        listed = [("first twenty overall", i) for i in found["order"][d][measure]["first_twenty"]] + [
-            ("the 32 list", i) for i in found["order"][d][measure].get("block_32", [])]
+        every = found["order"][d][measure].get("ordered_cells")
+        if every is not None:               # EVERY reading is laid on the other trade day, none left out for its place
+            listed = [("32 list" if i["in_the_32_list"] else "every other reading", i) for i in every]
+        else:                               # an order file of the last session holds only the first twenty and the 32 block: make the order again to lay every reading
+            listed = [("first twenty overall (this order file holds no more: made before every reading was kept)", i) for i in found["order"][d][measure]["first_twenty"]] + [
+                ("the 32 list", i) for i in found["order"][d][measure].get("block_32", [])]
         for rank, (block, item) in enumerate(listed, 1):
             name = item["reading"]
             for b, v, s, m, l in item["cells"]:
@@ -626,7 +631,7 @@ def run(day, rows_folder, arcs_folder, out, base=None, lay_order_folders=(), lay
         p = out / f"research-combine-order-{tag}-{day}.json"
         p.write_text(json.dumps(dict(trade_day=day, base=parts, the_order_is=ORDER_ONLY, order={d: {m: dict(
             first_twenty=order[m][d]["first_twenty"], block_32=order[m][d]["block_32"], not_ordered=order[m][d]["not_ordered"],
-            block_other_first_twenty=order[m][d]["block_other_first_twenty"], dipole_place=order[m][d]["dipole_place"]) for m, _k in MEASURES}
+            block_other_first_twenty=order[m][d]["block_other_first_twenty"], ordered_cells=order[m][d]["ordered_cells"], dipole_place=order[m][d]["dipole_place"]) for m, _k in MEASURES}
             for d in ("up", "down")}), indent=1))
         note(p, LISTED * 2 * len(MEASURES))
         _write_pieces_table(out, day, note)
@@ -884,7 +889,7 @@ def combine_take(row: dict, result_key: str, words: tuple, base_parts: list, lis
         return out
     taken, depths = [], []
     wrong = wrong_of(joint) if n else 0
-    depths.append(dict(depth=0, piece="(the base)", block="", right=n - wrong, wrong=wrong, next_four_32_list=[], next_four_other=[],
+    depths.append(dict(depth=0, piece="(the base)", block="", right=n - wrong, wrong=wrong, candidates_32_list=[], candidates_other=[],
                        cells=cells(joint, [])))
     for d in range(1, depth + 1):
         if wrong == 0 or n == 0:
@@ -907,10 +912,10 @@ def combine_take(row: dict, result_key: str, words: tuple, base_parts: list, lis
         b32 = [x for x in scored if x[2] in list32]
         other = [x for x in scored if x[2] not in list32]
         pick = next((x for x in b32 if x[0] < wrong), None) or next((x for x in other if x[0] < wrong), None)
-        four = lambda L: [dict(reading=x[2], wrong_after=x[0]) for x in L[:4]]
+        four = lambda L: [dict(reading=x[2], wrong_after=x[0]) for x in L]       # EVERY scored candidate's count is written, none cut to a first four
         if pick is None:
             depths.append(dict(depth=d, piece="(none leaves fewer rows on the wrong side)", block="", right=n - wrong, wrong=wrong,
-                               next_four_32_list=four(b32), next_four_other=four(other), cells=cells(joint, taken)))
+                               candidates_32_list=four(b32), candidates_other=four(other), cells=cells(joint, taken)))
             break
         k = pick[2]
         codes = next(c for kk, c, K in cands if kk == k)
@@ -920,7 +925,7 @@ def combine_take(row: dict, result_key: str, words: tuple, base_parts: list, lis
         joint = joint.reshape(-1).astype(np.int64)
         wrong = pick[0]
         depths.append(dict(depth=d, piece=k, block="32 list" if k in list32 else "other", right=n - wrong, wrong=wrong,
-                           next_four_32_list=four(b32), next_four_other=four(other), cells=cells(joint, taken)))
+                           candidates_32_list=four(b32), candidates_other=four(other), cells=cells(joint, taken)))
     return dict(rows=n, left_out_for_no_result=len(row[result_key]) - n, base=base_parts, pieces=taken, depths=depths, not_taken=not_taken,
                 kept_rows=keep, y=y.tolist())
 
@@ -940,8 +945,8 @@ DIPOLE_COL_REL = DIPOLE + REL
 
 
 def _lean_cells(depth_cells):
-    """cell words -> the result side that has more rows (the first result word on a tie)."""
-    return {tuple(c[:-2]): (1 if c[-1] > c[-2] else 0) for c in depth_cells}
+    """cell words -> the result side that has more rows: 1 the second result word, 0 the first, 2 a tie (the cell leans to neither: a tie is not given to the first result word)."""
+    return {tuple(c[:-2]): (2 if c[-1] == c[-2] else 1 if c[-1] > c[-2] else 0) for c in depth_cells}
 
 
 def lay_one(row, result_key, words, take_found) -> list:
@@ -964,6 +969,9 @@ def lay_one(row, result_key, words, take_found) -> list:
             if cell not in lean:
                 missing += 1
                 bad.append((i, cell, "no lean found for this joint reading"))
+            elif lean[cell] == 2:
+                missing += 1
+                bad.append((i, cell, "the joint reading's cell is a tie: it leans to neither result"))
             elif lean[cell] == int(y[pos_]):
                 right += 1
             else:
@@ -1036,9 +1044,9 @@ def run_marks(day, rows_folder, arcs_folder, after_folder, out, marks=MARKS, dep
         for t in takes:
             for dep in t["depths"]:
                 lines.append([t["base_text"], t["mark"], t["direction"], t["result"], t["rows"], t["left_out_for_no_result"], dep["depth"], dep["piece"],
-                              dep["block"], dep["right"], dep["wrong"], json.dumps(dep["next_four_32_list"]), json.dumps(dep["next_four_other"])])
+                              dep["block"], dep["right"], dep["wrong"], json.dumps(dep["candidates_32_list"]), json.dumps(dep["candidates_other"])])
         note(p, _csv(p, ["base", "mark_ticks", "direction", "result", "rows", "rows_with_no_result", "depth", "piece_taken", "block", "right", "wrong",
-                         "next_four_32_list", "next_four_other"], lines))
+                         "candidates_32_list", "candidates_other"], lines))
         p = out / f"research-combine-take-{day}.json"
         p.write_text(json.dumps(dict(trade_day=day, depth_bound=depth, marks=list(marks), takes=[
             {k: v for k, v in t.items() if k not in ("kept_rows", "y")} for t in takes]), indent=1, default=str))

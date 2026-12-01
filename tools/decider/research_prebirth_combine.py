@@ -153,7 +153,7 @@ def write_order_json(folder, day, tag, parts, a):
     o = a["order"]
     (folder / f"research-combine-order-{tag}-{day}.json").write_text(json.dumps(dict(trade_day=day, base=parts, the_order_is=rc.ORDER_ONLY, order={d: {m: dict(
         first_twenty=o[m][d]["first_twenty"], block_32=o[m][d]["block_32"], not_ordered=o[m][d]["not_ordered"],
-        block_other_first_twenty=o[m][d]["block_other_first_twenty"], dipole_place=o[m][d]["dipole_place"]) for m, _k in rc.MEASURES} for d in ("up", "down")}), indent=1))
+        block_other_first_twenty=o[m][d]["block_other_first_twenty"], ordered_cells=o[m][d]["ordered_cells"], dipole_place=o[m][d]["dipole_place"]) for m, _k in rc.MEASURES} for d in ("up", "down")}), indent=1))
 
 
 def movement(cell, base):

@@ -140,3 +140,26 @@ def test_M9b_a_third_piece_is_made_for_every_second_piece_with_the_count_of_pair
     qual = {(r["length_measure"], r["direction"], r["reading"]): r["leans_the_same_way_on_all_six_pairs"] == "yes" for r in sp}
     assert any(not q for q in qual.values()) and any(qual.values())
     assert research_prebirth_combine.second_pieces_for_third(qual) == sorted({k[2] for k in qual})
+
+
+@needs_files
+def test_M9_every_reading_is_laid_on_every_other_trade_day_every_candidate_is_written_and_a_tie_leans_to_neither_result(tmp_path):
+    from tools.decider import research_combine as rc
+    from tools.decider import research_layers_laid as lay
+    import numpy as np
+    P, an = {}, {}
+    for d in ("20231002", "20231003"):
+        P[d] = research_prebirth_combine.build_pieces(lay.typed_lines(ROWS / d / "afterwards" / "prebirth" / f"research-prebirth-trades-{d}.csv"))
+        an[d] = research_prebirth_combine.analyse(P[d], [research_prebirth_combine.BASE])
+    o = an["20231002"]["order"]["ticks"]["up"]
+    assert len(o["ordered"]) > rc.LISTED and len(o["ordered_cells"]) == len(o["ordered"])
+    research_prebirth_combine.write_order_json(tmp_path, "20231002", "t", [research_prebirth_combine.BASE], an["20231002"])
+    value = [" & ".join(P["20231003"][x][t] for x in [research_prebirth_combine.BASE]) for t in range(len(P["20231003"]["trade"]))]
+    laid = rc.lay_order(P["20231003"], [research_prebirth_combine.BASE], value, None, tmp_path, "t")
+    sel = [r for r in laid if r["length_measure"] == "ticks" and r["direction"] == "up"]
+    with_cells = [(i, r["reading"]) for i, r in enumerate(o["ordered_cells"], 1) if r["cells"]]
+    assert {r["reading"] for r in sel} == {n for _i, n in with_cells} and {r["rank_found"] for r in sel} == {i for i, _n in with_cells}
+    # a tie leans to neither result
+    assert rc._lean_cells([["a", 5, 5]]) == {("a",): 2}
+    src = (SRC / "research_combine.py").read_text()
+    assert "next_four" not in src and "candidates_32_list" in src

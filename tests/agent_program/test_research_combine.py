@@ -382,7 +382,7 @@ def test_the_marks_lay_order_on_its_own_trade_day_gives_back_its_own_counts_and_
     for t in got["takes"]:
         assert t["depths"][0]["right"] + t["depths"][0]["wrong"] == t["rows"]
         assert all(d["right"] >= t["depths"][0]["right"] for d in t["depths"])
-        assert len(t["depths"]) <= 4 and all(len(d["next_four_32_list"]) <= 4 and len(d["next_four_other"]) <= 4 for d in t["depths"])
+        assert all("candidates_32_list" in d and "candidates_other" in d for d in t["depths"])      # every scored candidate is written: no first four
 
 
 # ---------------------------------------------------------------- P15: the one pass on the reviewer's read
