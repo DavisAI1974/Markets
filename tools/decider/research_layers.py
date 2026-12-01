@@ -67,6 +67,13 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 DAYS = ("20231002", "20231003", "20231017")
+UNSEEN = "20231018"
+
+
+def refuse_unseen(days):
+    """Trade day 2023-10-18 is the TEST: its daily files are not read by any research program until Greg says; named here in the code, with the reason, and refused by name."""
+    if UNSEEN in [str(d).replace("-", "") for d in days]:
+        raise ValueError("trade day 2023-10-18 is refused by name: it is the test and stays unseen until Greg says (CLAUDE.md: the research rules)")
 SPAN_NAMES = ("since_trade_before_ended", "last_20s", "last_60s", "last_50_ticks", "last_100_ticks", "last_200_ticks", "last_400_ticks", "last_800_ticks")
 SECOND_SPANS = {"last_20s": 20, "last_60s": 60}
 TICK_SPANS = {"last_50_ticks": 50, "last_100_ticks": 100, "last_200_ticks": 200, "last_400_ticks": 400, "last_800_ticks": 800}
@@ -559,6 +566,7 @@ class Prep:
 
 
 def prepare(rows_root, day, trades, tapes, first_trades=None, with_outside=True):
+    refuse_unseen([day])
     folder = Path(rows_root) / day
     if first_trades is not None:
         trades = trades[:first_trades]
@@ -678,6 +686,7 @@ def _write_parquet(path, rows):
 
 
 def run(rows_root, out, days=DAYS, first_trades=None):
+    refuse_unseen(days)
     rows_root, out = Path(rows_root).resolve(), Path(out).resolve()
     if rows_root in out.parents or out == rows_root:
         raise ValueError(f"--out {out} is inside --rows-root {rows_root}: nothing is written")

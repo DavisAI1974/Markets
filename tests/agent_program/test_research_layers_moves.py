@@ -106,7 +106,7 @@ def start_laid(tmp_path_factory):
 def test_T2_every_group_has_every_reading_and_value_a_row_and_the_went_on_over_and_same_event_groups_add_up(start_laid):
     import pandas as pd
     layers, out, got = start_laid
-    t = pq.read_table(out / "research-layers-start-laid.parquet").to_pandas()
+    t = pq.read_table(out / "afterwards" / "research-layers-start-laid.parquet").to_pandas()
     assert set(t.comparison) == {"took a second step against over at its first step", "took a third step against stopped at two"}
     assert set(t.state_kind) == {"all", *lm.STATES}
     for (kind, dr, comp, sk, sv), g in t.groupby(["move_kind", "move_direction", "comparison", "state_kind", "state_value"]):
@@ -126,27 +126,33 @@ def test_T2_every_group_has_every_reading_and_value_a_row_and_the_went_on_over_a
 def test_T2_a_state_inside_counts_only_the_moves_of_that_state_and_the_states_cover_the_whole(start_laid):
     import pandas as pd
     layers, out, got = start_laid
-    t = pq.read_table(out / "research-layers-start-laid.parquet").to_pandas()
+    t = pq.read_table(out / "afterwards" / "research-layers-start-laid.parquet").to_pandas()
     base = t[(t.move_kind == "trade leg") & (t.move_direction == "down") & t.comparison.str.startswith("took a second") & (t.reading_number == 0) & (t.kind == "amount")]
     for d in DAYS:
         whole = int(base[base.state_kind == "all"][f"n_went_on_{d}"].sum()) + int(base[base.state_kind == "all"][f"n_over_{d}"].sum())
         for sk in lm.STATES:
             inside = int(base[base.state_kind == sk][f"n_went_on_{d}"].sum()) + int(base[base.state_kind == sk][f"n_over_{d}"].sum())
             assert inside == whole, (d, sk)                    # the three states of a kind cover every move of the whole
-    assert (out / "research-layers-start-own-facts.csv").exists()
+    assert (out / "afterwards" / "research-layers-start-own-facts.csv").exists()
 
 
 # ---------------------------------------------------------------------------------------------------------------- T5 the exhaustion line's SHAPE before a first step (job START; what it tells of direction: job DIRECTION)
 def _plain_shape(m, rows, humps):
-    """A plain read for one move: the last read of the 20-second line before the first step, the hump under way (the last hump that began at or before that read on the side of its sign), the hump before it."""
+    """A plain read for one move: the last read of the 20-second line before the first step; the hump under way is the last hump that began at or before that read, kept where the line's side is its side and every
+    read of the line from its beginning to the read is on that side (the stored end of a hump is not read)."""
     before = [r for r in rows if r["moment_received_ns"] < m["onset_received_ns"] or (r["moment_received_ns"] == m["onset_received_ns"] and r["position_on_tape"] is not None and r["position_on_tape"] < m["onset_position_on_tape"])]
     cur = before[-1] if before else None
     v = None if cur is None or cur["nothing_traded"] else cur["flow"]
     if v in (None, 0):
-        return None, None
+        return None, cur
     side = "buy" if v > 0 else "sell"
-    under = [h for h in humps if h["began_received_ns"] <= cur["moment_received_ns"] and h["side"] == side][-1:]
-    return (under[0] if under else None), cur
+    last = [h for h in humps if h["began_received_ns"] <= cur["moment_received_ns"]][-1:]
+    if not last or last[0]["side"] != side:
+        return None, cur
+    reads = [r for r in before if r["moment_received_ns"] >= last[0]["began_received_ns"]]
+    if any(r["nothing_traded"] or r["flow"] in (None, 0) or (r["flow"] > 0) != (v > 0) for r in reads):
+        return None, cur
+    return last[0], cur
 
 
 def test_T5_the_hump_under_way_and_the_hump_before_equal_a_plain_read_of_the_stored_humps(sample):
@@ -157,18 +163,21 @@ def test_T5_the_hump_under_way_and_the_hump_before_equal_a_plain_read_of_the_sto
     for m, w in zip(pick, wide):
         h, cur = _plain_shape(m, rows, humps)
         key = "shape | hump under way at the tick before | "
+        if w[key + "yes or no"] == lm.NOT_DECIDED:
+            continue                       # said in its own word and counted: the order inside one nanosecond cannot be decided
         assert w[key + "yes or no"] == ("yes" if h else "no")
         if h:
             seen += 1
-            assert h["ended_received_ns"] is None or h["ended_received_ns"] > cur["moment_received_ns"]            # the hump found is really still going: the stored end lies after the read
+            assert h["ended_received_ns"] is None or h["ended_received_ns"] > cur["moment_received_ns"]            # the check only: the stored end lies after the read
             assert w[key + "side"] == ("own" if (h["side"] == "buy") == (m["side"] == "buy") else "other")
             assert w[key + "how it began"] == h["how_it_began"] and w[key + "began on"] == h["began_on"]
             assert abs(w[key + "seconds so far"] - (cur["moment_received_ns"] - h["began_received_ns"]) / 1e9) < 1e9 and w[key + "ticks so far"] >= 1
             before = [x for x in humps if x["hump"] == h["hump"] - 1]
         else:
-            before = [x for x in humps if x["ended_received_ns"] is not None and x["ended_received_ns"] <= (cur["moment_received_ns"] if cur else 0)][-1:]
+            before = []
         if before:
             assert w["shape | hump before | how it ended"] == before[0]["how_it_ended"] and w["shape | hump before | length seconds"] == before[0]["length_seconds"]
+            assert w["shape | hump under way at the tick before | ticks so far"] >= 1
     assert seen > 30
     for span in rl.SPAN_NAMES:
         assert all(f"shape | crossings of zero | {span}" in w for w in wide)
@@ -193,9 +202,9 @@ def test_T5_the_crossings_of_zero_in_a_span_equal_a_plain_count_of_sign_changes_
 
 def test_T5_the_start_laying_carries_the_shape_readings_and_a_table_of_its_own_lays_up_against_down(start_laid):
     layers, out, got = start_laid
-    t = pq.read_table(out / "research-layers-start-laid.parquet", columns=["reading"]).to_pandas()
+    t = pq.read_table(out / "afterwards" / "research-layers-start-laid.parquet", columns=["reading"]).to_pandas()
     assert t.reading.str.startswith("shape | hump under way at the tick before").any() and t.reading.str.startswith("shape | crossings of zero").any()
-    d = pq.read_table(out / "research-layers-start-direction.parquet").to_pandas()
+    d = pq.read_table(out / "afterwards" / "research-layers-start-direction.parquet").to_pandas()
     assert set(d.move_kind) == {"trade leg"} and set(d.state_kind) == {"all", *lm.STATES}
     assert d.reading.str.startswith("shape | hump under way").any()
     for dd in DAYS:
@@ -221,5 +230,144 @@ def test_the_laying_has_its_own_command_line_flag_one_trade_day_a_command_and_pr
     lm.main(["--lay-start", "--t1", str(layers), "--out", str(tmp_path), "--days", DAY, "--kinds", "trade leg"])
     said = capsys.readouterr().out
     assert "research-layers-start-laid.parquet" in said and "research-layers-start-direction.parquet" in said and "peak memory" in said
-    t = pq.read_table(tmp_path / "research-layers-start-laid.parquet", columns=["reading"]).num_rows
+    t = pq.read_table(tmp_path / "afterwards" / "research-layers-start-laid.parquet", columns=["reading"]).num_rows
     assert t > 0 and lm.lay.DAYS == DAYS            # the module's three trade days are put back after a one-day laying
+
+
+# ---------------------------------------------------------------------------------------------------------------- reviewer 912's points Q1 to Q15 and S-A, S-B on the START programs
+def test_Q1_the_states_name_says_at_the_tick_before_as_its_value_and_the_read_first_do():
+    assert all("at the tick before the first step" in s for s in lm.STATES) and not any(s.endswith("at the first step") for s in lm.STATES)
+
+
+def test_Q2_Q3_no_stored_end_and_no_walk_back_in_the_readings_and_the_humps_are_proved_in_order_at_load():
+    import inspect
+    src = inspect.getsource(lm.shape_for)
+    assert "ended_received_ns" not in src and "hump_ended" not in src and "j -= 1" not in src
+    humps = lm.load_humps(ROWS / DAY, DAY)                     # the load proved them (it refuses to run if not)
+    assert lm.prove_humps_in_order(humps, DAY) == len(humps) == 4459
+    bad = [dict(h) for h in humps]
+    bad[5]["began_received_ns"] = bad[4]["ended_received_ns"] - 1                       # change: hump 5 begins one nanosecond before hump 4 ends
+    with pytest.raises(ValueError, match="begins before"):
+        lm.prove_humps_in_order(bad, DAY)
+    bad = [dict(h) for h in humps]
+    bad[7]["side"] = "up"                                                               # change: a side word that is not buy or sell
+    with pytest.raises(ValueError, match="not buy or sell"):
+        lm.prove_humps_in_order(bad, DAY)
+
+
+def test_Q4_ticks_so_far_is_never_below_one_where_a_hump_is_under_way(sample):
+    pick, (wide, book, mbo, aside, ctx) = sample
+    n = 0
+    for w in wide:
+        if w["shape | hump under way at the tick before | yes or no"] == "yes":
+            n += 1
+            assert w["shape | hump under way at the tick before | ticks so far"] >= 1 and w["shape | hump under way at the tick before | seconds so far"] >= 0
+        else:
+            assert w["shape | hump under way at the tick before | ticks so far"] is None
+    assert n > 30
+
+
+def test_Q5_Q6_a_steps_row_is_proved_found_the_count_rule_is_two_or_more_one_key_and_the_moment_is_set_beside_the_stored_one():
+    steps = lm.step_table(ROWS / DAY, DAY, only_first=6000)
+    got = lm.step_agreement(steps)
+    assert set(got) == set(lm.KINDS)
+    for kind, c in got.items():
+        assert c["differ"] == 0 and c["agree"] > 100 and c["second_step_rows_not_found"] == 0 and c["third_step_rows_not_found"] == 0, (kind, c)
+    for r in steps:
+        if r["third_step_position"] is not None:
+            assert r["second_step_position"] is not None and r["third_step_position"] >= r["second_step_position"]
+            if r["third_step_position"] == r["second_step_position"]:
+                assert r["third_step_same_exchange_event"] is True        # both in one row: the same exchange event
+    import inspect
+    src = inspect.getsource(lm.step_table)
+    assert "n >= step" in src and "d.get(m[" not in src and "STEP_KEY" in src
+
+
+def test_Q7_to_Q10_Q11_nothing_falls_away_without_a_file_and_what_is_known_afterwards_is_in_its_own_folder(tmp_path):
+    import json
+    lm.run_day(ROWS, tmp_path, DAY, first_of_each_kind_n=5)
+    assert (tmp_path / f"research-layers-moves-{DAY}-set-aside.csv").exists()
+    assert (tmp_path / "afterwards" / f"research-moves-open-at-the-end-{DAY}.csv").exists()
+    t4 = json.loads((tmp_path / f"research-layers-moves-{DAY}-no-move-ticks.json").read_text())
+    assert t4["tape_trades"] == 38127 and t4["tape_trades_where_no_move_first_step_falls"] == 32008
+    assert (tmp_path / "afterwards" / f"research-moves-steps-{DAY}.parquet").exists() and not (tmp_path / f"research-moves-steps-{DAY}.parquet").exists()
+    assert not [f for f in tmp_path.iterdir() if f.is_file() and f.name.startswith(("research-moves-steps", "research-layers-start"))]
+    rows = (tmp_path / "afterwards" / f"research-moves-open-at-the-end-{DAY}.csv").read_text().splitlines()
+    assert len(rows) == 1 + 3 * 2
+    rec = json.loads((tmp_path / f"research-layers-moves-{DAY}-receipt.json").read_text())
+    assert set(rec["second_step_moment_against_the_stored_one"]) == set(lm.KINDS) and "no_move_ticks" in rec
+
+
+def test_Q12_a_side_with_no_best_quote_is_its_own_word_of_the_size_state(start_laid):
+    layers, out, got = start_laid
+    md = lm.MoveDay(layers, DAY, "trade leg")
+    assert set(md.size_state) <= set(lm.STATE_VALUES[lm.STATES[0]])
+    b0 = md.book[md.book.level == 0].set_index(["trade", "side"])["size"]
+    for t, w in zip(md.trade, md.size_state):
+        bid, ask = b0.get((t, "B")), b0.get((t, "A"))
+        if bid is not None and ask is not None:
+            assert w == ("equal" if bid == ask else "bid larger" if bid > ask else "ask larger")
+
+
+def test_Q15_the_unseen_trade_day_is_refused_by_name_in_every_program(tmp_path):
+    from tools.decider import research_layers_guards as g
+    from tools.decider import research_layers_laid as lay
+    for call in (lambda: rl.run(ROWS, tmp_path / "a", ("20231018",)), lambda: lm.run_day(ROWS, tmp_path / "b", "20231018"), lambda: lm.lay_start(tmp_path, tmp_path / "c", trade_days=("20231018",)),
+                 lambda: lm.main(["--rows-root", str(ROWS), "--out", str(tmp_path / "d"), "--days", "20231018"]), lambda: lm.MoveDay(tmp_path, "20231018", "trade leg"),
+                 lambda: lm.lay_group_day(tmp_path, tmp_path / "e", "20231018", "trade leg"), lambda: lm.lay_merge(tmp_path, tmp_path / "f", trade_days=("20231018",)),
+                 lambda: lay.Day(ROWS, tmp_path, "20231018")):
+        with pytest.raises(ValueError, match="2023-10-18 is refused by name"):
+            call()
+
+
+def test_S_A_every_own_or_other_reading_is_also_written_in_the_tapes_own_words(sample):
+    pick, (wide, book, mbo, aside, ctx) = sample
+    for m, w in zip(pick, wide):
+        for name in ("dipole 60s", "exhaustion 20s"):
+            key = f"prebirth | {name} | at the tick before | side"
+            assert w[key + " in the tape's words"] in ("buy", "sell", "none")
+            assert (w[key] == "none") == (w[key + " in the tape's words"] == "none")
+            if w[key] != "none":
+                assert (w[key] == "own") == (w[key + " in the tape's words"] == m["side"])
+        if w["prebirth | the trade leg under way at the tick before | direction"] is not None:
+            assert w["prebirth | the trade leg under way at the tick before | direction in the tape's words"] in ("up", "down")
+        yk = "shape | hump under way at the tick before | "
+        if w[yk + "yes or no"] == "yes":
+            assert (w[yk + "side"] == "own") == (w[yk + "side in the tape's words"] == m["side"])
+    assert "THE KEY" in lm.START_READ_FIRST and "known at the FIRST STEP" in lm.START_READ_FIRST
+
+
+def test_S_B_one_table_of_every_column_by_when_its_value_is_known(tmp_path):
+    import csv
+    lm.run_day(ROWS, tmp_path, DAY, first_of_each_kind_n=5)
+    rows = list(csv.DictReader(open(tmp_path / "columns-by-when-known.csv")))
+    names = {r["column"]: r["when its value is known"] for r in rows if r["file"].startswith("research-layers-moves")}
+    names_steps = {r["column"]: r["when its value is known"] for r in rows if r["file"].startswith("afterwards")}
+    wide_cols = pq.read_schema(next(iter(sorted(tmp_path.glob(f"research-layers-moves-{DAY}-part*.parquet"))))).names
+    steps_cols = pq.read_schema(tmp_path / "afterwards" / f"research-moves-steps-{DAY}.parquet").names
+    assert set(wide_cols) <= set(names) and set(steps_cols) == set(names_steps)
+    assert set(names_steps.values()) == {"known only afterwards"}
+    assert names["move_direction"].startswith("needs the move's direction") and names["trade_side"].startswith("needs the move's direction")
+    assert names["shape | hump under way at the tick before | ticks so far"] == "known at the tick before the first step"
+    assert names["prebirth | exhaustion 20s | at the tick before | side"].startswith("needs the move's direction")
+    assert names["calendar_seconds_to_the_settlement_window_start"] == "known at the tick before the first step"       # the calendar's own clock time (root/calendar.py), not a later row's
+
+
+def test_the_two_step_laying_equals_the_one_call_laying_value_for_value_and_measures_its_peak_memory(start_laid, tmp_path):
+    import pandas as pd
+    layers, out, got = start_laid
+    peaks = {}
+    for d in DAYS:
+        r = lm.lay_group_day(layers, tmp_path, d, "trade leg")
+        peaks[d] = r["peak_memory_mb"]
+        assert r["groups"] == len(lm.group_specs("trade leg"))
+    merged = lm.lay_merge(tmp_path, tmp_path / "merged", ("trade leg",))
+    for name in ("research-layers-start-laid.parquet", "research-layers-start-direction.parquet"):
+        one = pq.read_table(out / "afterwards" / name)
+        two = pq.read_table(tmp_path / "merged" / "afterwards" / name)
+        assert one.schema.names == two.schema.names and one.num_rows == two.num_rows == merged[name]
+        for c in one.schema.names:
+            assert one.column(c).to_pylist() == two.column(c).to_pylist(), (name, c)
+    for name in ("research-layers-start-groups.csv", "research-layers-start-own-facts.csv"):
+        assert (out / "afterwards" / name).read_text() == (tmp_path / "merged" / "afterwards" / name).read_text(), name
+    assert all(v > 0 for v in peaks.values())

@@ -48,10 +48,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from tools.decider import research_combine as rc
+from tools.decider import research_layers as rl
 from tools.decider import research_prebirth as pb
 from tools.decider import research_prebirth_combine as rpc
 
 DAYS = pb.DAYS
+BLOCK = 512                     # readings made into groups a block at a time (memory only: the groups are the same)
 FLOOR = 5                       # fewer than this many trades with a value says "too few to say" (the main session's floor: one place)
 LAID_MIN_TRADES = 15
 MEASURE_KEY = {"ticks": "third_by_ticks", "trades": "third_by_tape_trades", "seconds": "third"}
@@ -155,6 +157,7 @@ class Day:
     """One trade day: the pre-birth pieces, the trades' thirds and the readings of its L1 lines as codes."""
 
     def __init__(self, rows_root, layers, day):
+        rl.refuse_unseen([day])
         self.day = day
         base = Path(rows_root) / day / "afterwards"
         self.P = rpc.build_pieces(typed_lines(base / "prebirth" / f"research-prebirth-trades-{day}.csv"))
@@ -246,26 +249,30 @@ class Readings:
             self.labels[n] = ["none"] + sorted({str(x) for d in DAYS if n in raws[d][0] for x in raws[d][0][n][1][days[d].has] if x not in (None, "none")})
         for d in DAYS:
             D = days[d]
-            X = np.full((D.N, len(self.amount)), np.nan)
-            for j, n in enumerate(self.amount):
-                if n in raws[d][0]:
-                    X[:, j] = raws[d][0][n][1] if raws[d][0][n][0] == "amount" else np.nan
-            self.A[d] = _thirds_codes(X, D.direction, D.trade)
-            self.Aall[d] = _thirds_codes(X, np.full(D.N, "all"), D.trade, groups=("all",))     # placed among ALL the day's trades, both directions together (S1)
+            self.A[d] = np.zeros((D.N, len(self.amount)), np.uint8)
+            self.Aall[d] = np.zeros((D.N, len(self.amount)), np.uint8)
+            for lo in range(0, len(self.amount), BLOCK):          # a block of readings at a time: the float matrix of a whole trade day is never held
+                names_b = self.amount[lo:lo + BLOCK]
+                X = np.full((D.N, len(names_b)), np.nan)
+                for j, n in enumerate(names_b):
+                    if n in raws[d][0]:
+                        X[:, j] = raws[d][0][n][1] if raws[d][0][n][0] == "amount" else np.nan
+                self.A[d][:, lo:lo + len(names_b)] = _thirds_codes(X, D.direction, D.trade)
+                self.Aall[d][:, lo:lo + len(names_b)] = _thirds_codes(X, np.full(D.N, "all"), D.trade, groups=("all",))     # placed among ALL the day's trades, both directions together (S1)
+                for j, n in enumerate(names_b):
+                    v = X[D.has, j]
+                    if len(v) and (np.isnan(v).all() or np.nanmin(v) == np.nanmax(v) and not np.isnan(v).any()):
+                        self.constant[n].append(d)
+                del X
             W = np.zeros((D.N, len(self.word)), np.uint16)
             for j, n in enumerate(self.word):
                 if n in raws[d][0]:
                     lab = {s: i for i, s in enumerate(self.labels[n])}
                     W[:, j] = [lab.get(x, 0) if x is not None else 0 for x in raws[d][0][n][1]]
             self.W[d] = W
-            for j, n in enumerate(self.amount):
-                v = X[D.has, j]
-                if len(v) and (np.isnan(v).all() or np.nanmin(v) == np.nanmax(v) and not np.isnan(v).any()):
-                    self.constant[n].append(d)
             for j, n in enumerate(self.word):
                 if len(set(W[D.has, j])) <= 1:
                     self.constant[n].append(d)
-            del X
         self.same_fact_as = self._same_facts()
 
     def _same_facts(self):
@@ -362,6 +369,81 @@ def two_group_table(R, days, groups, a_name, b_name, amounts):
     for j, n in enumerate(R.word):
         parts.append(block(len(R.amount) + j, n, "word", R.labels[n], {d: wa[d][j] for d in DAYS}, {d: wb[d][j] for d in DAYS}))
     return pa.table({k: np.concatenate([p[k] for p in parts]) for k in parts[0]})
+
+
+def counts_rows(R, day, ga, gb, amounts):
+    """One trade day's counts of the two groups, every reading and value a row in the order of `two_group_table` (the first step of the two-step laying: one trade day in memory at a time)."""
+    ca, cb = counts_amount(amounts[day], ga), counts_amount(amounts[day], gb)
+    lab = [R.labels[n] for n in R.word]
+    wa, wb = counts_word(R.W[day], ga, lab), counts_word(R.W[day], gb, lab)
+    reading, kind, value, na, nb = [], [], [], [], []
+    for j, n in enumerate(R.amount):
+        reading += [n] * 4
+        kind += ["amount"] * 4
+        value += list(AMOUNT_LABELS)
+        na += ca[:, j].tolist()
+        nb += cb[:, j].tolist()
+    for j, n in enumerate(R.word):
+        reading += [n] * len(R.labels[n])
+        kind += ["word"] * len(R.labels[n])
+        value += list(R.labels[n])
+        na += wa[j].tolist()
+        nb += wb[j].tolist()
+    return dict(reading=np.array(reading, object), kind=np.array(kind, object), value=np.array(value, object), n_a=np.array(na, np.int32), n_b=np.array(nb, np.int32))
+
+
+def skeleton_of(day_rows, days):
+    """The readings and values of the union of the trade days in the order `two_group_table` gives them (amounts first, each name sorted, then words; a word's labels `none` and then the others sorted),
+    and for each trade day the row of each skeleton line in its own counts (-1 where the trade day has no such reading or value)."""
+    kinds, labels = {}, {}
+    for d in days:
+        t = day_rows[d]
+        for r, k, v in zip(t["reading"], t["kind"], t["value"]):
+            if k == "amount":
+                kinds[r] = "amount"
+            else:
+                kinds.setdefault(r, "word")
+                labels.setdefault(r, set()).add(v)
+    names_a = sorted(n for n, k in kinds.items() if k == "amount")
+    names_w = sorted(n for n, k in kinds.items() if k == "word")
+    sk = []
+    for n in names_a:
+        sk += [(n, "amount", v) for v in AMOUNT_LABELS]
+    for n in names_w:
+        sk += [(n, "word", v) for v in ["none"] + sorted(labels[n] - {"none"})]
+    number = {n: i for i, n in enumerate(names_a + names_w)}
+    idx = {}
+    for d in days:
+        t = day_rows[d]
+        where = {}
+        for i, (r, v) in enumerate(zip(t["reading"], t["value"])):
+            where[(r, v)] = i
+        idx[d] = np.array([where.get((r, v), -1) for r, _k, v in sk], np.int64)
+    return dict(lines=sk, number=np.array([number[r] for r, _k, _v in sk], np.int32), idx=idx)
+
+
+def merge_counts(skel, day_counts, sizes, days, a_name, b_name):
+    """The second step of the two-step laying: the counts of each trade day (`day_counts[d]` = (n_a, n_b) of the day's counts rows of ONE group, `sizes[d]` = (trades a, trades b)) with the codes and the six
+    pairs, the same table `two_group_table` makes in one call."""
+    sk = skel["lines"]
+    t = {"reading_number": skel["number"], "reading": np.array([r for r, _k, _v in sk], object), "kind": np.array([k for _r, k, _v in sk], object), "value": np.array([v for _r, _k, v in sk], object)}
+    is_none = np.array([v == "none" for _r, _k, v in sk], bool)
+    code = {}
+    for d in days:
+        idx = skel["idx"][d]
+        na_d, nb_d = day_counts[d]
+        Na, Nb = sizes[d]
+        na = np.where(idx >= 0, na_d[np.maximum(idx, 0)], np.where(is_none, Na, 0)).astype(np.int32)
+        nb = np.where(idx >= 0, nb_d[np.maximum(idx, 0)], np.where(is_none, Nb, 0)).astype(np.int32)
+        t[f"n_{a_name}_{d}"], t[f"n_{b_name}_{d}"] = na, nb
+        t[f"trades_{a_name}_{d}"], t[f"trades_{b_name}_{d}"] = np.full(len(sk), Na, np.int32), np.full(len(sk), Nb, np.int32)
+        code[d] = compare(na, nb, Na, Nb)
+        t[f"code_{d}"] = code[d]
+    for x in days:
+        for y in days:
+            if x != y:
+                t[f"found_{x}_here_{y}"] = agree(code[x], code[y])
+    return pa.table(t)
 
 
 def compare(na, nb, Na, Nb):
@@ -577,6 +659,7 @@ def readings_listing(R, days, out):
 
 
 def run(rows_root, layers, out, only_cells=None):
+    rl.refuse_unseen(DAYS)
     rows_root, out = Path(rows_root).resolve(), Path(out).resolve()
     if rows_root in out.parents or out == rows_root:
         raise ValueError(f"--out {out} is inside --rows-root {rows_root}: nothing is written")
