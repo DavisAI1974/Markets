@@ -58,6 +58,13 @@ unchanged.
   of research is entered there under the job it serves, and when it is answered its line says which finding answers it. Nothing is deleted from it (a corrected or
   withdrawn entry stays, with what corrected it); nothing in it is ranked; each trade day its own; the fourth figure of the counts of 2026-11-23 (trade day
   2023-10-18, the test) is not copied into it. The data itself stays in THE DAILY FILES; that file says where.
+  **IT IS THE ONLY FILE USED FOR RESEARCH RESULTS (Greg, the same day: "whatever file they go into should be the only file that we use for the research results so we
+  don't waste time and effort relitigating things").** A result is written ONCE, there: the decisions file keeps his words and what was decided and names the entry by
+  its id, it does not carry the result a second time; the documents the results used to lie in (the research paper, the strategy evidence and its counts, the open
+  questions, the further-research list) say at their head that they are no longer drawn from; an agent's brief for research names that file and no other for results;
+  a run's report is the record of the run, and what it found is entered there by the main session before it is used. **NOT RELITIGATED:** an entry is not counted
+  again and not argued again; it is opened again only for NEW DATA (another trade day, a new layer), A NAMED FAULT in how it was counted, or HIS WORD, written into the
+  entry itself. Laying a new piece on an entry to explain its exceptions is not relitigating it: the entry stands and the piece is joined to it.
 - **TWO NAMES, NEVER ONE FOR THE OTHER.** THE DAILY FILES are the stored files of a trade day on its `root-rows-<trade day>` branch of markets-data (one row a
   tick, every MBO message, the full book, every calculation's columns beside the rows). THE DAILY EXCEL SHEETS are real Excel files. Never write "the sheet" for
   the daily files. The daily files are the one record; research is added to them; Excel only at a slow time and only for a reason.
