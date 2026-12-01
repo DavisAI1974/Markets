@@ -17,6 +17,7 @@ ROWS = Path(os.environ.get("RESEARCH_OUT", "/home/user/out")) / "rows"
 DAYS = ("20231002", "20231003", "20231017")
 DAY = "20231002"
 KINDS = ("run of the best bid", "run of the best ask", "trade leg")
+Y1, Y2 = "at the tick before the first step", "just before the first step"
 SRC = Path(__file__).resolve().parents[2] / "tools" / "decider"
 pytestmark = pytest.mark.skipif(not all((ROWS / d / "research-threads").exists() and (ROWS / d / "crypto-ng-tick").exists() for d in DAYS), reason="the stored files of the three trade days are not on this machine")
 
@@ -157,45 +158,58 @@ def _plain_shape(m, rows, humps):
     return last[0], cur
 
 
-def moment_coincides(m, rows, humps, reads=None):
-    """True where the moment-based plain read could differ from the line's own order: the read before the first step shares its nanosecond with a stored hump's beginning or end, OR the last hump begun by
-    moment began at a nanosecond that an EARLIER read in the line's order shares (a zero or opposite read of that nanosecond comes before the hump's beginning read, and the plain read counts it)."""
-    before = [r for r in rows if r["moment_received_ns"] < m["onset_received_ns"] or (r["moment_received_ns"] == m["onset_received_ns"] and r["position_on_tape"] is not None and r["position_on_tape"] < m["onset_position_on_tape"])]
-    if not before:
-        return False
-    ns = before[-1]["moment_received_ns"]
-    if any(h["began_received_ns"] == ns or h["ended_received_ns"] == ns for h in humps):
-        return True
-    last = [h for h in humps if h["began_received_ns"] <= ns][-1:]
-    return bool(last and reads is not None and int(np.searchsorted(reads.m, last[0]["began_received_ns"], "left")) < last[0]["began_read"])
+
+def _plain_runs(rows):
+    """Plain, in the line's own order of reads: the runs of one side of the stored line (an empty or zero flow is no side): (first read, one past the last read)."""
+    side = lambda r: 0 if r["nothing_traded"] or r["flow"] in (None, 0) else (1 if r["flow"] > 0 else -1)
+    runs, i, n = [], 0, len(rows)
+    while i < n:
+        s_ = side(rows[i])
+        if s_ == 0:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and side(rows[j + 1]) == s_:
+            j += 1
+        runs.append((i, j + 1))
+        i = j + 1
+    return runs
 
 
-def test_T5_the_hump_under_way_and_the_hump_before_equal_a_plain_read_of_the_stored_humps(sample):
+def _plain_read_before(rows, m):
+    ok = [j for j, r in enumerate(rows) if r["moment_received_ns"] < m["onset_received_ns"] or (r["moment_received_ns"] == m["onset_received_ns"] and r["position_on_tape"] is not None and r["position_on_tape"] < m["onset_position_on_tape"])]
+    return ok[-1] if ok else -1
+
+
+def _plain_read_at_tick(rows, tick_recv, tick_pos):
+    ok = [j for j, r in enumerate(rows) if r["moment_received_ns"] < tick_recv or (r["moment_received_ns"] == tick_recv and r["position_on_tape"] is not None and 0 <= r["position_on_tape"] <= tick_pos)]
+    return ok[-1] if ok else -1
+
+
+def test_T5_the_hump_under_way_and_the_hump_before_equal_a_plain_read_in_the_lines_own_order_for_both_reads_with_no_way_out(sample):
     pick, (wide, book, mbo, aside, ctx) = sample
     rows = pq.read_table(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet", columns=["moment_received_ns", "position_on_tape", "flow", "nothing_traded"]).to_pylist()
-    humps = lm.load_humps(ROWS / DAY, DAY)
-    reads_obj = pb.Reads(ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet")
-    lm.match_humps_to_the_line(humps, reads_obj, DAY)
+    humps = pq.read_table(ROWS / DAY / "research-threads" / f"research-humps-{DAY}.parquet", columns=["hump", "how_it_began", "how_it_ended", "length_seconds", "began_on"]).to_pylist()
+    runs = _plain_runs(rows)
+    assert len(runs) == len(humps) == 4459                     # each stored hump is one run of the line, in order (the plain read matches them by order)
     seen = 0
     for m, w in zip(pick, wide):
-        h, cur = _plain_shape(m, rows, humps)
-        key = "shape | hump under way just before the first step | "
-        assert w[key + "yes or no"] == ("yes" if h else "no") or w["shape | the last hump began at the read's own nanosecond just before the first step"] or moment_coincides(m, rows, humps, reads_obj), m["trade"]
-        if h:
-            seen += 1
-            assert h["ended_received_ns"] is None or h["ended_received_ns"] > cur["moment_received_ns"]            # the check only: the stored end lies after the read
-            assert w[key + "side"] == ("own" if (h["side"] == "buy") == (m["side"] == "buy") else "other")
-            assert w[key + "how it began"] == h["how_it_began"] and w[key + "began on"] == h["began_on"]
-            assert abs(w[key + "seconds so far"] - (cur["moment_received_ns"] - h["began_received_ns"]) / 1e9) < 1e9 and w[key + "ticks so far"] >= 1
-            before = [x for x in humps if x["hump"] == h["hump"] - 1]
-        else:
-            before = []
-        if before:
-            assert w["shape | hump before just before the first step | how it ended"] == before[0]["how_it_ended"] and w["shape | hump before just before the first step | length seconds"] == before[0]["length_seconds"]
-            assert w["shape | hump under way just before the first step | ticks so far"] >= 1
-    assert seen > 30
-    for span in rl.SPAN_NAMES:
-        assert all(f"shape | crossings of zero just before the first step | {span}" in w for w in wide)
+        for label, i in ((Y2, _plain_read_before(rows, m)), (Y1, _plain_read_at_tick(rows, w["tick_received_ns"], w["tick_position_on_tape"]))):
+            under = [k for k, (a, b) in enumerate(runs) if a <= i < b]
+            assert w[f"shape | hump under way {label} | yes or no"] == ("yes" if under else "no"), (m["trade"], label)
+            if under:
+                seen += 1
+                assert w[f"shape | hump under way {label} | how it began"] == humps[under[0]]["how_it_began"] and w[f"shape | hump under way {label} | began on"] == humps[under[0]]["began_on"]
+                before = under[0] - 1                           # the hump before the one under way is the run before it
+            else:
+                ended = [k for k, (a, b) in enumerate(runs) if b <= i]
+                before = ended[-1] if ended else -1             # the last run that ended at or before the read
+            if before >= 0:
+                assert w[f"shape | hump before {label} | how it ended"] == humps[before]["how_it_ended"] and w[f"shape | hump before {label} | length seconds"] == humps[before]["length_seconds"], (m["trade"], label)
+            else:
+                assert w[f"shape | hump before {label} | how it ended"] is None
+    assert seen > 100
+
 
 
 def test_T5_the_crossings_of_zero_in_a_span_equal_a_plain_count_of_sign_changes_of_the_stored_reads(sample):
@@ -504,9 +518,6 @@ def test_W4_the_lines_hump_under_way_and_hump_before_are_the_same_as_the_moment_
             old = [x for x in humps if x["ended_received_ns"] is not None and x["ended_received_ns"] < cur["moment_received_ns"]][-1:]       # the moment-based hump before (a strict end before the read)
             if old and (old[0]["how_it_ended"], old[0]["length_seconds"]) != (w["shape | hump before just before the first step | how it ended"], w["shape | hump before just before the first step | length seconds"]):
                 differ.append((m["trade"], "hump before"))
-    for trade, what in differ:
-        mv = next(m for m in pick if m["trade"] == trade)
-        assert moment_coincides(mv, rows, humps, reads_obj), (trade, what)                        # each is a move whose read shares its nanosecond with a stored hump's beginning or end
     # the moves the new order decides differently, named (found on the 150-move sample of 2023-10-02)
     assert sorted(t for t, what in differ if what == "hump under way") == [128, 130, 132, 133, 135, 136, 137, 138, 141, 143, 144, 146, 149, 151, 187, 193, 195]
     assert sorted(t for t, what in differ if what == "hump before") == [111, 119, 120, 121, 202, 230]
@@ -745,8 +756,48 @@ def test_Y6_what_is_known_later_is_written_and_labelled_the_whole_life_of_the_hu
         assert all(r[c] == v for c, v in mv[r["move_number"]].items())                             # every stored column of the move, as stored
     rows = list(csv.DictReader(open(tmp_path / "columns-by-when-known.csv")))
     cls = {(r["file"], r["column"]): r["when its value is known"] for r in rows}
-    assert {v for (f, c), v in cls.items() if f == "afterwards/research-moves-hump-whole-life-<day>.parquet"} == {"known only afterwards"}
+    hw = {c: v for (f, c), v in cls.items() if f == "afterwards/research-moves-hump-whole-life-<day>.parquet"}
+    assert hw["tick__length_seconds"] == "known only afterwards" and hw["just__seconds_still_to_run_after_the_read"] == "known only afterwards"
+    assert hw["move_number"].startswith("known at the first step") and hw["tick__side"].startswith("known at the hump's beginning")
     whole = {c: v for (f, c), v in cls.items() if f == "afterwards/research-moves-whole-life-<day>.parquet"}
     assert whole["dipole_60s_at_end"] == "known only afterwards" and whole["given_back"] == "known only afterwards" and whole["end_position"] == "known only afterwards"
     assert whole["best_bid_size_at_first_step"].startswith("known at the first step") and whole["first_step_position"].startswith("known at the first step")
     assert set(whole) == set(["move_number"] + pq.read_schema(ROWS / DAY / "research-threads" / f"research-moves-{DAY}.parquet").names)
+
+
+def test_Z1_the_two_columns_that_carry_a_later_fact_are_classed_so_and_a_column_no_rule_names_is_refused(tmp_path):
+    import csv
+    lm.run_day(ROWS, tmp_path, DAY, first_of_each_kind_n=5)
+    rows = list(csv.DictReader(open(tmp_path / "columns-by-when-known.csv")))
+    flag = f"shape | the last hump began at the read's own nanosecond {Y1}"
+    cls = {r["column"]: r["when its value is known"] for r in rows if r["file"] == lm.WIDE_F}
+    assert cls[flag] == cls[flag + " | how the line's order decides it"] == "reads later than the tick on the moves marked"
+    assert cls[flag.replace(Y1, Y2)].startswith("known before the first step; later than")
+    assert all(c in cls for c in pq.read_schema(sorted(tmp_path.glob(f"research-layers-moves-{DAY}-part*.parquet"))[0]).names)
+    for f, col in ((lm.WIDE_F, "a wide column that no rule names"), (lm.BOOK_F, "a book column that no rule names"), (lm.MBO_F, "an MBO column that no rule names"), (lm.HUMPS_WHOLE_F, "tick_unnamed"),
+                   ("afterwards/research-moves-whole-life-<day>.parquet" + "x", "anything")):
+        with pytest.raises(ValueError, match="no rule names column"):
+            lm.columns_by_when_known({f: [col]})
+
+
+def test_Z2_the_four_columns_and_the_hump_whole_life_files_own_note(tmp_path):
+    import csv
+    lm.run_day(ROWS, tmp_path, DAY, first_of_each_kind_n=5)
+    rows = list(csv.DictReader(open(tmp_path / "columns-by-when-known.csv")))
+    hw = {r["column"]: r for r in rows if r["file"] == lm.HUMPS_WHOLE_F}
+    assert hw["move_number"]["when its value is known"].startswith("known at the first step")
+    for c in ("tick__side", "tick__began_received_ns", "tick__how_it_began"):
+        assert hw[c]["when its value is known"].startswith("known at the hump's beginning"), c
+    assert hw["tick__length_seconds"]["when its value is known"] == "known only afterwards" and hw["just__ended_received_ns"]["when its value is known"] == "known only afterwards"
+    assert "the whole life of the hump under way at each of the two reads" in hw["tick__length_seconds"]["note"]
+    assert "the steps of a move are its result" not in hw["tick__length_seconds"]["note"]
+
+
+def test_the_columns_table_alone_rewrites_the_labels_from_a_finished_runs_files(tmp_path):
+    lm.run_day(ROWS, tmp_path, DAY, first_of_each_kind_n=5)
+    first = (tmp_path / "columns-by-when-known.csv").read_text()
+    (tmp_path / "columns-by-when-known.csv").write_text("column,file,when its value is known,note\n")                 # change: the table is made wrong
+    lm.main(["--out", str(tmp_path), "--days", DAY, "--columns-table-only"])
+    assert (tmp_path / "columns-by-when-known.csv").read_text() == first
+    with pytest.raises(ValueError, match="2023-10-18 is refused by name"):
+        lm.main(["--out", str(tmp_path), "--days", "20231018", "--columns-table-only"])

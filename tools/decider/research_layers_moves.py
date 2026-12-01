@@ -28,6 +28,7 @@ import csv
 import gc
 import glob
 import json
+import re
 import resource
 import time
 from pathlib import Path
@@ -909,31 +910,106 @@ def prove_tape_words(cols):
     return len(own_other_columns(cols))
 
 
-def columns_by_when_known(files, run_files=(), column_classes=None):
-    """S-B and U3: EVERY column of EVERY file the run writes (`files` = {file name: columns}), each with its file and its class: known at the tick before the first step | needs the move's direction (known at the
-    first step) | known only afterwards. The own/other columns say their tape-words column only because the run has proved it (`prove_tape_words`)."""
+WIDE_F = "research-layers-moves-<day>-part*.parquet"
+BOOK_F = "research-layers-moves-<day>-book-part*.parquet"
+MBO_F = "research-layers-moves-<day>-mbo-part*.parquet"
+RUN_FILES = ("research-layers-moves-<day>-set-aside.csv", "research-layers-moves-<day>-receipt.json", "columns-by-when-known.csv")
+RESULT_FILES = ("afterwards/research-moves-steps-<day>.parquet", "afterwards/research-moves-open-at-the-end-<day>.csv", "afterwards/research-layers-moves-<day>-receipt-afterwards.json",
+                "afterwards/research-layers-moves-<day>-no-move-ticks.json")
+HUMPS_TAPE_F = "afterwards/research-humps-on-the-tape-<day>.parquet"
+MOVES_WHOLE_F = "afterwards/research-moves-whole-life-<day>.parquet"
+HUMPS_WHOLE_F = "afterwards/research-moves-hump-whole-life-<day>.parquet"
+WIDE_TICK = re.compile(r"^(span |calc-|clock_|calendar_|book_|carry_|outside once \| |outside inside \| |prebirth \| |shape \| |tick_position_on_tape$|tick_received_ns$|tick_exchange_ns$|tick_is_trade_day_row$|trade_day$|"
+                       r"trade_before_had_ended_by_the_tick$|gap_seconds_since_trade_before_ended$|gap_is_negative$)")
+BOOK_TICK = re.compile(r"^(trade_day$|tick_position_on_tape$|side$|level$|price$|price_from_best$|orders$|size$|size_carried_over_weekend$|orders_carried_over_weekend$|size_entered_before_written_record$|"
+                       r"orders_entered_before_written_record$|oldest_|newest_|orders_with_a_|front_)")
+MBO_TICK = re.compile(r"^(trade_day$|tick_position_on_tape$|span$|action$|side$|where$|what_happened$|messages$|size$|messages_with_no_size$)")
+HUMP_BEGIN_FIELDS = ("side", "began_received_ns", "how_it_began", "began_on", "began_position", "best_bid_at_began", "best_ask_at_began", "dipole_60s_at_began")
+FIRST_STEP_KEYS = ("move_number", "move_kind", "move_direction", "first_step_position")
+MOVES_FIRST_STEP = lambda c: (c in ("move_number", "move", "direction", "move_start_position", "first_step_position", "first_step_received_ns", "first_step_price") or "_at_first_step" in c or c.endswith("_at_first_trade")
+                              or c.endswith("_at_turn") or c.startswith("level_"))
+FILE_NOTES = {"afterwards/research-moves-steps-<day>.parquet": "the steps of a move are its result", "afterwards/research-moves-open-at-the-end-<day>.csv": "a count of moves by how they ended (open at the end of the trade day)",
+              "afterwards/research-layers-moves-<day>-receipt-afterwards.json": "counts that are results of the moves", "afterwards/research-layers-moves-<day>-no-move-ticks.json": "counts of the tape trades against the moves' first steps",
+              HUMPS_WHOLE_F: "the whole life of the hump under way at each of the two reads (tick: the read at the tick before the first step; just: the read just before it): the fields of its beginning are known when it began, the rest only when it ended or at the end of the trade day",
+              MOVES_WHOLE_F: "a column of the stored moves file: the first-step columns are known at the first step, the end columns only afterwards", HUMPS_TAPE_F: "the humps' place on the tape: the beginning's columns at its beginning, the end's only at its end"}
+
+
+def class_of(fname, c, tape):
+    """The class and note of one column, SET BY A RULE THAT NAMES IT (never by falling to a default): a column no rule names is refused."""
+    if fname in RUN_FILES:
+        return "how the run went: not a reading; written when the run ends", "a disposition, a count or a key of the run itself"
+    if fname in ("afterwards/research-moves-steps-<day>.parquet", "afterwards/research-moves-open-at-the-end-<day>.csv", "afterwards/research-layers-moves-<day>-receipt-afterwards.json",
+                 "afterwards/research-layers-moves-<day>-no-move-ticks.json"):
+        return "known only afterwards", FILE_NOTES[fname]
+    if fname == HUMPS_TAPE_F:
+        if c in ("hump", "side") or c.startswith("began"):
+            return "known at the hump's beginning", "the hump's beginning read, its moment and its place on the tape"
+        if c.startswith(("end", "ended")):
+            return "known only at the hump's end (later than its beginning)", "the hump's end read, its moment and its place on the tape"
+    if fname == MOVES_WHOLE_F:
+        return (("known at the first step (not at the tick before it)", FILE_NOTES[fname]) if MOVES_FIRST_STEP(c) else ("known only afterwards", FILE_NOTES[fname]))
+    if fname == HUMPS_WHOLE_F:
+        if c in FIRST_STEP_KEYS:
+            return "known at the first step (not at the tick before it)", "the research key of the move"
+        for tag, when in (("tick", "known at the tick before the first step"), ("just", "known before the first step; later than the tick before it on the moves marked")):
+            if c == f"{tag}__hump_under_way":
+                return when, "the number of the hump whose run holds the read"
+            if c.startswith(f"{tag}__") and c[len(tag) + 2:] in HUMP_BEGIN_FIELDS:
+                return "known at the hump's beginning (at or before the read)", "a field of the hump's beginning"
+            if c.startswith(f"{tag}__"):
+                return "known only afterwards", FILE_NOTES[fname]
+    if fname in (WIDE_F, BOOK_F, MBO_F):
+        if "just before the first step" in c or c.endswith("the two reads are the same read") or "the read just before the first step" in c:
+            return ("known before the first step; later than the tick before it on the moves marked", "the read just before the first step (Reads.before), which can fall between the tick row and the first step; "
+                    + ("said own or other against the move's direction (known at the first step), also in the tape's words; " if c in tape else "")
+                    + "the moves where it differs from the read at the tick before are marked in `prebirth | ... | the two reads are the same read`")
+        if "the last hump began at the read's own nanosecond" in c:
+            return "reads later than the tick on the moves marked", "on the moves where its value is True it carries the fact that a hump began on a read placed AFTER the tick row"
+        if c in KEY_COLUMNS or c in tape:
+            return ("needs the move's direction (known at the first step)", f"said own or other against the move's direction; proved: its column in the tape's own words is `{tape[c]}`" if c in tape
+                    else "the research key of the move, known at the first step")
+        if (fname == WIDE_F and WIDE_TICK.match(c)) or (fname == BOOK_F and BOOK_TICK.match(c)) or (fname == MBO_F and MBO_TICK.match(c)):
+            return "known at the tick before the first step", ""
+    raise ValueError(f"no rule names column {c!r} of {fname}: a column's class is set by a rule that names it, never by default")
+
+
+def columns_by_when_known(files, run_files=None, column_classes=None):
+    """S-B, U3 and Z1: EVERY column of EVERY file the run writes (`files` = {file name: columns}), each with its file and its class, each class set by a rule that names the column (`class_of`; a column no rule
+    names is refused): known at the tick before the first step | needs the move's direction (known at the first step) | reads later than the tick on the moves marked | known only afterwards | ... The own/other
+    columns say their tape-words column only because the run has proved it (`prove_tape_words`)."""
     rows = []
     for fname, cols in files.items():
-        afterwards = fname.startswith(AFTERWARDS + "/")
-        tape = dict(own_other_columns(cols)) if not afterwards and fname not in run_files else {}
+        tape = dict(own_other_columns(cols)) if fname in (WIDE_F, BOOK_F, MBO_F) else {}
         if tape:
             prove_tape_words(cols)
         for c in cols:
-            if "just before the first step" in c or c.endswith("the two reads are the same read") or "the read just before the first step" in c:
-                rows.append((c, fname, "known before the first step; later than the tick before it on the moves marked", "the read just before the first step (Reads.before), which can fall between the tick row and the first step; "
-                             + ("said own or other against the move's direction (known at the first step), also in the tape's words" if c in tape else "") + "the moves where it differs from the read at the tick before are marked in `prebirth | ... | the two reads are the same read`"))
-            elif column_classes and fname in column_classes and c in column_classes[fname]:
-                rows.append((c, fname) + tuple(column_classes[fname][c]))
-            elif fname in run_files:
-                rows.append((c, fname, "how the run went: not a reading; written when the run ends", "a disposition, a count or a key of the run itself"))
-            elif afterwards:
-                rows.append((c, fname, "known only afterwards", "the steps of a move are its result, or a count of moves by how they ended"))
-            elif c in KEY_COLUMNS or c in tape:
-                rows.append((c, fname, "needs the move's direction (known at the first step)",
-                             f"said own or other against the move's direction; proved: its column in the tape's own words is `{tape[c]}`" if c in tape else "the research key of the move, known at the first step"))
-            else:
-                rows.append((c, fname, "known at the tick before the first step", ""))
+            rows.append((c, fname) + class_of(fname, c, tape))
     return rows
+
+
+def write_columns_table(out, day):
+    """The columns table from the files a finished run wrote (their schemas, the keys of the json files and the headers of the csv files): the labels can be mended after the run without making it again."""
+    out = Path(out)
+    parts = lambda pat: list(dict.fromkeys(c for f in sorted(out.glob(pat)) for c in pq.read_schema(f).names))
+    keys = lambda f: list(json.loads(Path(f).read_text()))
+    head = lambda f: next(csv.reader(open(f)))
+    files = {WIDE_F: parts(f"research-layers-moves-{day}-part*.parquet"), BOOK_F: parts(f"research-layers-moves-{day}-book-part*.parquet"), MBO_F: parts(f"research-layers-moves-{day}-mbo-part*.parquet"),
+             "afterwards/research-moves-steps-<day>.parquet": pq.read_schema(out / AFTERWARDS / f"research-moves-steps-{day}.parquet").names,
+             "afterwards/research-moves-open-at-the-end-<day>.csv": head(out / AFTERWARDS / f"research-moves-open-at-the-end-{day}.csv"),
+             "research-layers-moves-<day>-set-aside.csv": head(out / f"research-layers-moves-{day}-set-aside.csv"),
+             "research-layers-moves-<day>-receipt.json": keys(out / f"research-layers-moves-{day}-receipt.json"),
+             "afterwards/research-layers-moves-<day>-receipt-afterwards.json": keys(out / AFTERWARDS / f"research-layers-moves-{day}-receipt-afterwards.json"),
+             "afterwards/research-layers-moves-<day>-no-move-ticks.json": keys(out / AFTERWARDS / f"research-layers-moves-{day}-no-move-ticks.json"),
+             HUMPS_TAPE_F: pq.read_schema(out / AFTERWARDS / f"research-humps-on-the-tape-{day}.parquet").names,
+             MOVES_WHOLE_F: pq.read_schema(out / AFTERWARDS / f"research-moves-whole-life-{day}.parquet").names,
+             HUMPS_WHOLE_F: pq.read_schema(out / AFTERWARDS / f"research-moves-hump-whole-life-{day}.parquet").names,
+             "columns-by-when-known.csv": ["column", "file", "when its value is known", "note"]}
+    rows = columns_by_when_known(files)
+    with open(out / "columns-by-when-known.csv", "w", newline="") as fh:
+        w = csv.writer(fh, lineterminator="\n")
+        w.writerow(["column", "file", "when its value is known", "note"])
+        w.writerows(rows)
+    return len(rows)
 
 
 def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
@@ -1028,29 +1104,7 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
     after = dict(trade_day=day, second_step_moment_against_the_stored_one=agree, moves_open_at_the_end={f"{k[0]} | {k[1]}": v for k, v in open_end.items()}, no_move_ticks=t4)
     (out / AFTERWARDS / f"research-layers-moves-{day}-receipt-afterwards.json").write_text(json.dumps(after, indent=1))
     rec = dict(rec, **{k: v for k, v in after.items() if k != "trade_day"})        # returned whole to the caller; written in two places
-    # EVERY file the run writes is in the columns table, its columns taken from the files' own schemas over every part (and the keys of the json files)
-    parts = lambda pat: list(dict.fromkeys(c for f in sorted(out.glob(pat)) for c in pq.read_schema(f).names))
-    keys = lambda f: list(json.loads(Path(f).read_text()))
-    files = {"research-layers-moves-<day>-part*.parquet": parts(f"research-layers-moves-{day}-part*.parquet"), "research-layers-moves-<day>-book-part*.parquet": parts(f"research-layers-moves-{day}-book-part*.parquet"),
-             "research-layers-moves-<day>-mbo-part*.parquet": parts(f"research-layers-moves-{day}-mbo-part*.parquet"),
-             "afterwards/research-moves-steps-<day>.parquet": pq.read_schema(out / AFTERWARDS / f"research-moves-steps-{day}.parquet").names, "afterwards/research-moves-open-at-the-end-<day>.csv": OPEN_AT_THE_END_COLUMNS,
-             "research-layers-moves-<day>-set-aside.csv": ["move_number", "move_kind", "move_direction", "first_step_position", "reason"],
-             "research-layers-moves-<day>-receipt.json": keys(out / f"research-layers-moves-{day}-receipt.json"),
-             "afterwards/research-layers-moves-<day>-receipt-afterwards.json": keys(out / AFTERWARDS / f"research-layers-moves-{day}-receipt-afterwards.json"),
-             "afterwards/research-layers-moves-<day>-no-move-ticks.json": keys(out / AFTERWARDS / f"research-layers-moves-{day}-no-move-ticks.json"),
-             "afterwards/research-humps-on-the-tape-<day>.parquet": HUMP_COLUMNS,
-             "afterwards/research-moves-whole-life-<day>.parquet": mv_cols,
-             "afterwards/research-moves-hump-whole-life-<day>.parquet": list(pq.read_schema(out / AFTERWARDS / f"research-moves-hump-whole-life-{day}.parquet").names),
-             "columns-by-when-known.csv": ["column", "file", "when its value is known", "note"]}
-    first_step_known = lambda c: c in ("move_number", "move", "direction", "move_start_position", "first_step_position", "first_step_received_ns", "first_step_price") or "_at_first_step" in c or c.endswith("_at_first_trade") or c.endswith("_at_turn") or c.startswith("level_")
-    whole_classes = {"afterwards/research-moves-whole-life-<day>.parquet": {c: (("known at the first step (not at the tick before it)", "a column of the stored moves file about the first step") if first_step_known(c) else
-                                                                              ("known only afterwards", "a column of the stored moves file about how the move went on or ended")) for c in mv_cols}}
-    hump_classes = {"afterwards/research-humps-on-the-tape-<day>.parquet": {c: (("known at the hump's beginning", "the hump's beginning read, its moment and its place on the tape") if c in ("hump", "side") or c.startswith("began") else
-                                                                         ("known only at the hump's end (later than its beginning)", "the hump's end read, its moment and its place on the tape")) for c in HUMP_COLUMNS}}
-    with open(out / "columns-by-when-known.csv", "w", newline="") as fh:
-        w = csv.writer(fh, lineterminator="\n")
-        w.writerow(["column", "file", "when its value is known", "note"])
-        w.writerows(columns_by_when_known(files, run_files={"research-layers-moves-<day>-set-aside.csv", "research-layers-moves-<day>-receipt.json", "columns-by-when-known.csv"}, column_classes={**hump_classes, **whole_classes}))
+    write_columns_table(out, day)                       # every file the run wrote is in the columns table (also made alone by `--columns-table-only`)
     del pr
     gc.collect()
     return rec
@@ -1065,10 +1119,17 @@ def main(argv=None):
     ap.add_argument("--t1", default=None, help="the folder the T1 run wrote")
     ap.add_argument("--lay-group", action="store_true", help="step one of the two-step laying: one trade day and one kind (--days one, --kinds one): its group tables are written to <out>/groups and everything is freed")
     ap.add_argument("--lay-merge", action="store_true", help="step two (light): read the saved group tables (--groups <the folder>) and write the laid tables")
+    ap.add_argument("--columns-table-only", action="store_true", help="rewrite columns-by-when-known.csv from the files a finished run wrote in --out (their schemas), one trade day in --days")
     ap.add_argument("--groups", default=None, help="the folder the --lay-group commands wrote under (its groups/ folder)")
     ap.add_argument("--kinds", nargs="*", default=None, help="only these kinds of move (a part laying)")
     ap.add_argument("--first-of-each-kind", type=int, default=None)
     a = ap.parse_args(argv)
+    if a.columns_table_only:
+        if not a.days or len(a.days) != 1:
+            ap.error("--columns-table-only needs ONE trade day in --days")
+        rl.refuse_unseen(a.days)
+        print("columns-by-when-known.csv", write_columns_table(a.out, a.days[0]), "lines")
+        return
     if a.lay_group:
         if not a.t1 or not a.days or len(a.days) != 1:
             ap.error("--lay-group needs --t1 and ONE trade day in --days")
