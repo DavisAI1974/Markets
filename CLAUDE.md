@@ -32,6 +32,21 @@ unchanged.
 
 ## Standing rules of the research (Greg, 2026-11-30, thirty-sixth session; the record: markets-data `ROOT_GAMEPLAN_DECISIONS.md`, "## Thirty-sixth session")
 
+- **THE FOUR JOBS: THE FRAME THAT DIRECTS ALL OF THE RESEARCH (Greg, 2026-12-01, thirty-eighth session: "That looks great as a frame and let's make sure that frame directs
+  all of the rest of our research. Let's keep it simple and focused").** A trade has four jobs, and every piece of research is for one of them: **START** (when a trade
+  starts: what stands before a move that goes on, against a move that is over at its first step, against no move), **DIRECTION** (which way), **HOLD** (how long to stay,
+  read tick by tick while the trade is open), **EXIT** (when to get out). The four joined are one strategy from a trade's start to its end; the pieces of the 32 and every
+  finding are sorted under the same four. BEFORE ANY RESEARCH IS PLANNED: (1) say which job it is for; (2) READ WHAT IS ALREADY FOUND FOR THAT JOB and stand on it (Greg: "We
+  need to read prior research before we plan new research"; "Are we trying to discover things we already found?"): a new thing is laid only on what the found pieces leave
+  unexplained; (3) take up the open questions ALREADY WRITTEN DOWN for that job before a new one is made up (the research paper `RESEARCH_PAPER_20261123.md`,
+  `FURTHER_RESEARCH_LIST.md`, the UNRESOLVED and "not counted yet" lines of the 32 rules' own pages, `ROOT_GAMEPLAN_DECISIONS.md` from "## Thirty-fifth session" on; the
+  research documents older than the rebuilt data are not used); (4) count it against THE QUOTE'S OWN RESULT beside the stored program's; (5) then the why, in the full book and
+  the MBO messages. A READING IS SAID FOR EVERYTHING IT TELLS (Greg: "Even if it's not what we expected to find it's valuable info"): a piece found while looking at one job is
+  kept under the job it serves. WHERE EACH JOB STANDS on 2026-12-01 (the counts: `ROOT_GAMEPLAN_DECISIONS.md`, "## Thirty-eighth session"): START: nothing found yet
+  ("Nothing yet warns BEFORE a move's first step"); a start today is only the stored program's own rule. DIRECTION: the larger size at the best quote against the quote's
+  next change (about two to one, on all six pairs of trade days); the dipole's side does NOT say direction (at a start it is with the trade about as often as against).
+  HOLD: the dipole's side at the start (against the trade, longer, by ticks), the tape's speed, and the 20-second line with the dipole tick by tick. EXIT: the line back
+  against the trade once the dipole is with it: strong against the program's own ending (which acts on that same line), a modest lean against the quote.
 - **TWO NAMES, NEVER ONE FOR THE OTHER.** THE DAILY FILES are the stored files of a trade day on its `root-rows-<trade day>` branch of markets-data (one row a
   tick, every MBO message, the full book, every calculation's columns beside the rows). THE DAILY EXCEL SHEETS are real Excel files. Never write "the sheet" for
   the daily files. The daily files are the one record; research is added to them; Excel only at a slow time and only for a reason.

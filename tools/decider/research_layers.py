@@ -554,44 +554,71 @@ def known_proof_cuts(ctx, k, tick):
     return c, ticks[k]
 
 
+class Prep:
+    """What one trade day's lines need, loaded once: the rows, the calculations, the facts, the pictures, the outside column names. `lines_for` makes lines from it a slice at a time."""
+
+
+def prepare(rows_root, day, trades, tapes, first_trades=None, with_outside=True):
+    folder = Path(rows_root) / day
+    if first_trades is not None:
+        trades = trades[:first_trades]
+    R = load_rows(folder, day, upto_position=max(t["onset_position_on_tape"] for t in trades) if first_trades is not None else None)
+    calcs = load_calcs(folder, day, len(R["position_on_tape"]))
+    pr = Prep()
+    pr.folder, pr.day, pr.R, pr.with_outside = folder, day, R, with_outside
+    pr.ctx = Ctx(R, calcs, load_facts(folder, day), trades, tapes, day)
+    pr.pictures = Pictures(folder, day)
+    pr.ticks = trade_ticks(pr.ctx)
+    pr.once, pr.inside = outside_columns(folder, day)
+    return pr
+
+
+def lines_for(pr, ks, extra_fn=None, key_extra=None):
+    """The lines of trades (or moves) number `ks` (positions in the trade list): yields (k, wide line, book lines, mbo lines) and, where there is no row before the start, (k, None, reason, None).
+    `extra_fn(ctx, k, tick, prev_end)` adds readings to the wide line; `key_extra(trade)` adds keys to every line of the book and the MBO counts."""
+    ctx, R, day = pr.ctx, pr.R, pr.day
+    ks = list(ks)
+    vals = read_rows_at(pr.folder, day, pr.once + pr.inside, wanted_rows(ctx, [pr.ticks[k] for k in ks])) if pr.with_outside else None
+    for k in ks:
+        tick, prev_end = pr.ticks[k]
+        t = ctx.trades[k]
+        if tick is None or tick < 0:
+            yield k, None, "no row before the trade's start tick in the stored rows", None
+            continue
+        b, p, carried = book_at(R, pr.pictures, tick)
+        lines = level_lines(b, int(ctx.exch[tick]), int(ctx.recv[tick]))
+        bs = lambda side, f: sum(f(l) for l in lines if l["side"] == side)
+        summary = dict(book_picture_place_used=p, book_rows_carried_from_the_picture=carried, carry_unseen_orders=b.unseen, book_orders_total=len(b.o),
+                       book_bid_levels=bs("B", lambda l: 1), book_ask_levels=bs("A", lambda l: 1), book_bid_size_total=bs("B", lambda l: l["size"]), book_ask_size_total=bs("A", lambda l: l["size"]),
+                       book_matches_the_row_totals=bool(R["bid_total_size"][tick] == bs("B", lambda l: l["size"]) and R["ask_total_size"][tick] == bs("A", lambda l: l["size"])
+                                                         and R["bid_orders"][tick] == bs("B", lambda l: l["orders"]) and R["ask_orders"][tick] == bs("A", lambda l: l["orders"])
+                                                         and R["bid_levels"][tick] == bs("B", lambda l: 1) and R["ask_levels"][tick] == bs("A", lambda l: 1)))
+        w = wide_line(ctx, k, tick, prev_end, summary)
+        w["trade_day"] = day
+        if pr.with_outside:
+            w.update(outside_line(ctx, tick, prev_end, vals, pr.once, pr.inside))
+        if extra_fn:
+            w.update(extra_fn(ctx, k, tick, prev_end))
+        key = dict(trade_day=day, trade=t["trade"], onset_position_on_tape=t["onset_position_on_tape"], trade_side=t["side"], tick_position_on_tape=int(ctx.pos[tick]))
+        if key_extra:
+            key.update(key_extra(t))
+        yield k, w, [{**key, **l} for l in lines], [{**key, **m} for m in mbo_lines(ctx, tick, span_bounds(ctx, tick, prev_end))]
+
+
 def build(rows_root, day, first_trades=None, with_outside=True):
     """The readings of a trade day: (wide lines, book lines, mbo lines, set-aside trades, ctx, receipt facts)."""
     folder = Path(rows_root) / day
     trades, tapes = load_trades(folder, day)
-    if first_trades is not None:
-        trades = trades[:first_trades]
-    first_positions = [t["onset_position_on_tape"] for t in trades]
-    R = load_rows(folder, day, upto_position=max(first_positions) if first_trades is not None else None)
-    # the schedule of the settlement window comes from the whole day's flags (a clock fact; see the read-first)
-    calcs = load_calcs(folder, day, len(R["position_on_tape"]))
-    ctx = Ctx(R, calcs, load_facts(folder, day), trades, tapes, day)
-    pictures = Pictures(folder, day)
-    ticks = trade_ticks(ctx)
-    once, inside = outside_columns(folder, day)
-    vals = read_rows_at(folder, day, once + inside, wanted_rows(ctx, ticks)) if with_outside else None
+    pr = prepare(rows_root, day, trades, tapes, first_trades, with_outside)
     wide, book, mbo, aside = [], [], [], []
-    for k, (tick, prev_end) in enumerate(ticks):
-        t = trades[k]
-        if tick is None or tick < 0:
-            aside.append(dict(trade=t["trade"], reason="no row before the trade's start tick in the stored rows"))
-            continue
-        b, p, carried = book_at(R, pictures, tick)
-        lines = level_lines(b, int(ctx.exch[tick]), int(ctx.recv[tick]))
-        summary = dict(book_picture_place_used=p, book_rows_carried_from_the_picture=carried, carry_unseen_orders=b.unseen, book_orders_total=len(b.o),
-                       book_bid_levels=sum(1 for l in lines if l["side"] == "B"), book_ask_levels=sum(1 for l in lines if l["side"] == "A"),
-                       book_bid_size_total=sum(l["size"] for l in lines if l["side"] == "B"), book_ask_size_total=sum(l["size"] for l in lines if l["side"] == "A"),
-                       book_matches_the_row_totals=bool(R["bid_total_size"][tick] == sum(l["size"] for l in lines if l["side"] == "B") and R["ask_total_size"][tick] == sum(l["size"] for l in lines if l["side"] == "A")
-                                                         and R["bid_orders"][tick] == sum(l["orders"] for l in lines if l["side"] == "B") and R["ask_orders"][tick] == sum(l["orders"] for l in lines if l["side"] == "A")
-                                                         and R["bid_levels"][tick] == sum(1 for l in lines if l["side"] == "B") and R["ask_levels"][tick] == sum(1 for l in lines if l["side"] == "A")))
-        w = wide_line(ctx, k, tick, prev_end, summary)
-        w["trade_day"] = day
-        if with_outside:
-            w.update(outside_line(ctx, tick, prev_end, vals, once, inside))
-        wide.append(w)
-        key = dict(trade_day=day, trade=t["trade"], onset_position_on_tape=t["onset_position_on_tape"], trade_side=t["side"], tick_position_on_tape=int(ctx.pos[tick]))
-        book += [{**key, **l} for l in lines]
-        mbo += [{**key, **m} for m in mbo_lines(ctx, tick, span_bounds(ctx, tick, prev_end))]
-    return wide, book, mbo, aside, ctx, dict(once=once, inside=inside)
+    for k, w, bl, ml in lines_for(pr, range(len(pr.ctx.trades))):
+        if w is None:
+            aside.append(dict(trade=pr.ctx.trades[k]["trade"], reason=bl))
+        else:
+            wide.append(w)
+            book += bl
+            mbo += ml
+    return wide, book, mbo, aside, pr.ctx, dict(once=pr.once, inside=pr.inside)
 
 
 def constant_proof(folder, day, once):
