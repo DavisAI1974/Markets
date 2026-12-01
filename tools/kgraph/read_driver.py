@@ -168,8 +168,8 @@ def _to_ranges(lines: set) -> list[tuple[int, int]]:
 
 def unread_documents(store: GraphStore, dirs: dict) -> dict:
     """What `extract coverage` calls not read or changed since read, as `<repo>:<path>#L<a>-L<b>` lines: a document not read at all, whole;
-    a document changed since it was read, the lines of today's text no claim cites (located as `_located_lines` says). A document read at its
-    current commit is read. Nothing is written. A document that is not a committed file is listed with its reason, not dropped."""
+    a document changed since it was read, the lines of today's text no claim cites (located as `_located_lines` says); a document read at its
+    current commit, the lines of it no claim cites (a document none are left of is read). Nothing is written. A document that is not a committed file is listed with its reason, not dropped."""
     specs, docs, bad = [], [], []
     for d in extract.documents(dirs):
         try:
@@ -183,7 +183,13 @@ def unread_documents(store: GraphStore, dirs: dict) -> dict:
         if not cl:
             state, ranges, left, n = "not read", [(1, len(text_lines))] if text_lines else [], [], {}
         elif any(str(c["attrs"].get("source_commit", "")) == now for c in cl):
-            continue
+            # read at its current commit: the lines no claim cites are still checked (as --only-unread does), each range offered or listed
+            # with its reason; a document with none is read
+            cited, n = _located_lines(store, src["id"], now, text_lines)
+            ranges, left = _unread_ranges(1, len(text_lines), _to_ranges(cited), text_lines)
+            if not ranges and not left:
+                continue
+            state = "read, lines no claim cites"
         else:
             cited, n = _located_lines(store, src["id"], now, text_lines)
             ranges, left = _unread_ranges(1, len(text_lines), _to_ranges(cited), text_lines)
@@ -514,7 +520,8 @@ def main(argv=None) -> int:
                     for l in x["left_out"]:
                         print(f"LEFT OUT {x['repo']}:{x['path']} L{l['first']}-L{l['last']}: {l['reason']}")
                 print(f"{len(un['documents'])} documents ({sum(x['state'] == 'not read' for x in un['documents'])} not read, "
-                      f"{sum(x['state'] != 'not read' for x in un['documents'])} changed since read), {sum(x['lines'] for x in un['documents'])} lines to read; "
+                      f"{sum(x['state'] == 'changed since read' for x in un['documents'])} changed since read, "
+                      f"{sum(x['state'].startswith('read, ') for x in un['documents'])} read at the current commit with lines no claim cites), {sum(x['lines'] for x in un['documents'])} lines to read; "
                       f"the docs file: {docs_file}")
                 docs = un["specs"]
             elif a.docs_file:

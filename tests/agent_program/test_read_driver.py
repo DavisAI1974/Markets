@@ -266,7 +266,8 @@ def test_e5_all_unread_writes_the_docs_file_from_the_coverage_rule_and_prints_th
         if not cl:
             assert by[d["path"]]["state"] == "not read" and by[d["path"]]["lines"] == d["lines"]          # a document not read: whole
         elif any(c["attrs"].get("source_commit") == src["attrs"]["commit"] for c in cl):
-            assert d["path"] not in by                                                                   # read as it stands
+            # read at its current commit: absent when every line is cited; else (H4) its uncited lines are offered or listed with a reason
+            assert d["path"] not in by or (by[d["path"]]["state"].startswith("read, ") and (by[d["path"]]["lines"] > 0 or by[d["path"]]["left_out"]))
         else:
             assert by[d["path"]]["state"] == "changed since read" and 0 <= by[d["path"]]["lines"] <= d["lines"]
     assert extract.coverage is not None and un["specs"]
