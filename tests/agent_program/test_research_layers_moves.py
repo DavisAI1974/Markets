@@ -288,14 +288,18 @@ def test_Q7_to_Q10_Q11_nothing_falls_away_without_a_file_and_what_is_known_after
     lm.run_day(ROWS, tmp_path, DAY, first_of_each_kind_n=5)
     assert (tmp_path / f"research-layers-moves-{DAY}-set-aside.csv").exists()
     assert (tmp_path / "afterwards" / f"research-moves-open-at-the-end-{DAY}.csv").exists()
-    t4 = json.loads((tmp_path / f"research-layers-moves-{DAY}-no-move-ticks.json").read_text())
+    t4 = json.loads((tmp_path / "afterwards" / f"research-layers-moves-{DAY}-no-move-ticks.json").read_text())
+    assert not (tmp_path / f"research-layers-moves-{DAY}-no-move-ticks.json").exists()
     assert t4["tape_trades"] == 38127 and t4["tape_trades_where_no_move_first_step_falls"] == 32008
     assert (tmp_path / "afterwards" / f"research-moves-steps-{DAY}.parquet").exists() and not (tmp_path / f"research-moves-steps-{DAY}.parquet").exists()
     assert not [f for f in tmp_path.iterdir() if f.is_file() and f.name.startswith(("research-moves-steps", "research-layers-start"))]
     rows = (tmp_path / "afterwards" / f"research-moves-open-at-the-end-{DAY}.csv").read_text().splitlines()
     assert len(rows) == 1 + 3 * 2
     rec = json.loads((tmp_path / f"research-layers-moves-{DAY}-receipt.json").read_text())
-    assert set(rec["second_step_moment_against_the_stored_one"]) == set(lm.KINDS) and "no_move_ticks" in rec
+    assert "second_step_moment_against_the_stored_one" not in json.loads((tmp_path / f"research-layers-moves-{DAY}-receipt.json").read_text())
+    after = json.loads((tmp_path / "afterwards" / f"research-layers-moves-{DAY}-receipt-afterwards.json").read_text())
+    assert set(after["second_step_moment_against_the_stored_one"]) == set(lm.KINDS) and "no_move_ticks" in after and "moves_open_at_the_end" in after
+    assert json.loads((tmp_path / f"research-layers-moves-{DAY}-receipt.json").read_text())["hump_reads_proved_not_empty_zero_or_on_the_other_side"] > 0
 
 
 def test_Q12_a_side_with_no_best_quote_is_its_own_word_of_the_size_state(start_laid):
@@ -337,20 +341,107 @@ def test_S_A_every_own_or_other_reading_is_also_written_in_the_tapes_own_words(s
     assert "THE KEY" in lm.START_READ_FIRST and "known at the FIRST STEP" in lm.START_READ_FIRST
 
 
-def test_S_B_one_table_of_every_column_by_when_its_value_is_known(tmp_path):
+def test_S_B_and_U3_one_table_of_EVERY_column_of_EVERY_file_by_when_its_value_is_known(tmp_path):
     import csv
     lm.run_day(ROWS, tmp_path, DAY, first_of_each_kind_n=5)
     rows = list(csv.DictReader(open(tmp_path / "columns-by-when-known.csv")))
-    names = {r["column"]: r["when its value is known"] for r in rows if r["file"].startswith("research-layers-moves")}
-    names_steps = {r["column"]: r["when its value is known"] for r in rows if r["file"].startswith("afterwards")}
-    wide_cols = pq.read_schema(next(iter(sorted(tmp_path.glob(f"research-layers-moves-{DAY}-part*.parquet"))))).names
-    steps_cols = pq.read_schema(tmp_path / "afterwards" / f"research-moves-steps-{DAY}.parquet").names
-    assert set(wide_cols) <= set(names) and set(steps_cols) == set(names_steps)
-    assert set(names_steps.values()) == {"known only afterwards"}
-    assert names["move_direction"].startswith("needs the move's direction") and names["trade_side"].startswith("needs the move's direction")
-    assert names["shape | hump under way at the tick before | ticks so far"] == "known at the tick before the first step"
-    assert names["prebirth | exhaustion 20s | at the tick before | side"].startswith("needs the move's direction")
-    assert names["calendar_seconds_to_the_settlement_window_start"] == "known at the tick before the first step"       # the calendar's own clock time (root/calendar.py), not a later row's
+    by = {}
+    for r in rows:
+        by.setdefault(r["file"], {})[r["column"]] = (r["when its value is known"], r["note"])
+    first = lambda pat: pq.read_schema(sorted(tmp_path.glob(pat))[0]).names
+    assert set(by["research-layers-moves-<day>-part*.parquet"]) == set(first(f"research-layers-moves-{DAY}-part*.parquet"))
+    assert set(by["research-layers-moves-<day>-book-part*.parquet"]) == set(first(f"research-layers-moves-{DAY}-book-part*.parquet"))
+    assert set(by["research-layers-moves-<day>-mbo-part*.parquet"]) == set(first(f"research-layers-moves-{DAY}-mbo-part*.parquet"))
+    assert set(by["afterwards/research-moves-steps-<day>.parquet"]) == set(pq.read_schema(tmp_path / "afterwards" / f"research-moves-steps-{DAY}.parquet").names)
+    assert set(by["afterwards/research-moves-open-at-the-end-<day>.csv"]) == set(lm.OPEN_AT_THE_END_COLUMNS)
+    for f in ("research-layers-moves-<day>-book-part*.parquet", "research-layers-moves-<day>-mbo-part*.parquet"):
+        for c in ("move", "move_direction", "trade_side"):
+            assert by[f][c][0].startswith("needs the move's direction"), (f, c)
+    wide = by["research-layers-moves-<day>-part*.parquet"]
+    assert wide["shape | hump under way at the tick before | ticks so far"][0] == "known at the tick before the first step"
+    assert wide["prebirth | exhaustion 20s | at the tick before | side"][0].startswith("needs the move's direction") and "proved" in wide["prebirth | exhaustion 20s | at the tick before | side"][1]
+    assert wide["calendar_seconds_to_the_settlement_window_start"][0] == "known at the tick before the first step"
+    assert {v[0] for f, d in by.items() if f.startswith("afterwards/") for v in d.values()} == {"known only afterwards"}
+
+
+def test_U1_it_is_proved_at_load_that_no_hump_runs_through_a_zero_or_empty_read_and_a_case_that_does_is_refused():
+    humps = lm.load_humps(ROWS / DAY, DAY)
+    path = ROWS / DAY / "crypto-ng-tick" / f"crypto-ng-tick-line-20s-{DAY}.parquet"
+    reads = pb.Reads(path)
+    assert lm.prove_no_hump_runs_through_a_zero_read(humps, reads, DAY) == 63967              # the main session read the same count from the stored files
+    h = next(h for h in humps if h["ended_received_ns"] is not None and int(np.searchsorted(reads.m, h["ended_received_ns"], "left")) - int(np.searchsorted(reads.m, h["began_received_ns"], "right")) >= 3)
+    k = int(np.searchsorted(reads.m, h["began_received_ns"], "right")) + 1
+    for change in (0, None, -reads.v["flow"][k] if reads.v["flow"][k] else 1.0):
+        again = pb.Reads(path)
+        again.v["flow"][k] = change                                                            # change: one read inside a hump is made zero, empty or on the other side
+        with pytest.raises(ValueError, match="empty, zero or on the other side"):
+            lm.prove_no_hump_runs_through_a_zero_read(humps, again, DAY)
+
+
+def test_U2_every_own_other_column_has_its_tape_words_column_and_the_run_fails_if_one_is_missing(sample):
+    pick, (wide, book, mbo, aside, ctx) = sample
+    cols = list(wide[0])
+    n = lm.prove_tape_words(cols)
+    assert n > 10
+    assert all((t in cols) for c, t in lm.own_other_columns(cols))
+    assert "prebirth | exhaustion 20s | at the tick before | change since the read before in the tape's words" in cols
+    for w in wide:
+        for name in ("dipole 60s", "exhaustion 20s"):
+            k = f"prebirth | {name} | at the tick before | change since the read before"
+            assert (w[k] == "none") == (w[k + " in the tape's words"] == "none")
+            assert w[k + " in the tape's words"] in ("rose", "fell", "the same", "none")
+    broken = [c for c in cols if c != "prebirth | dipole 60s | at the tick before | side in the tape's words"]            # change: one tape-words column is taken out
+    with pytest.raises(ValueError, match="no column in the tape's own words"):
+        lm.prove_tape_words(broken)
+    with pytest.raises(ValueError):
+        lm.columns_by_when_known({"research-layers-moves-<day>-part*.parquet": broken})
+
+
+def test_U5_each_loader_refuses_the_unseen_trade_day_itself_and_the_unused_function_is_gone(tmp_path):
+    for call in (lambda: lm.load_moves(ROWS / "20231018", "20231018"), lambda: lm.load_legs(ROWS / "20231018", "20231018", 10), lambda: lm.load_humps(ROWS / "20231018", "20231018"),
+                 lambda: lm.step_table(ROWS / "20231018", "20231018"), lambda: lm.no_move_ticks(ROWS / "20231018", "20231018")):
+        with pytest.raises(ValueError, match="2023-10-18 is refused by name"):
+            call()
+    assert not hasattr(lm, "tape_pseudo_moves")
+
+
+def test_U6_no_left_over_words_of_the_old_state_name_and_the_read_first_names_all_six_values():
+    text = (SRC / "research_layers_moves.py").read_text()
+    assert "line's side at the first step" not in text
+    for v in lm.STATE_VALUES[lm.STATES[0]]:
+        assert v in lm.START_READ_FIRST, v
+
+
+def test_U7_the_state_own_fact_is_joined_on_the_word_and_the_two_step_and_the_one_call_agree(start_laid):
+    import json
+    layers, out, got = start_laid
+    days = {d: lm.MoveDay(layers, d, "trade leg") for d in DAYS}
+    col = "shape | hump before | how it ended"
+    for d, (yes, no) in zip(DAYS, (("a", "b"), ("b", "c"), ("b", "c"))):                       # change: this reading is made to hold one word inside each value of the size state, a different word on the first trade day
+        days[d].wide[col] = np.where(days[d].size_state == "bid larger", yes, no)
+    R = lm.lay.Readings(days)
+    one = lm.state_own_facts("trade leg", R, days)
+    recs = {}
+    for d in DAYS:
+        with lm._OneDay((d,)):
+            recs[d] = json.loads(json.dumps(lm.own_fact_record("trade leg", lm.lay.Readings({d: days[d]}), days[d])))
+    merged = lm.own_facts_merged("trade leg", recs)
+    key = lambda L: sorted((r["reading"], r["state_kind"], r["the_reading_is"]) for r in L)
+    assert key(one) == key(merged)
+    assert not any(r["reading"] == col and r["state_kind"] == lm.STATES[0] for r in merged)       # the words differ between trade days: not the state's own fact
+    # the old comparison of codes would have called it one (the same code on every trade day inside each value)
+    codes = {d: {v: set(lm.lay.Readings({d: days[d]}).W[d][np.nonzero(days[d].size_state == v)[0], :][:, lm.lay.Readings({d: days[d]}).word.index(col)]) for v in ("bid larger",)} for d in DAYS[1:]}
+    assert codes[DAYS[1]] == codes[DAYS[2]]
+    # a reading a trade day lacks is said as that
+    again = json.loads(json.dumps(recs))
+    for d in DAYS[:2]:
+        again[d] = json.loads(json.dumps(recs[DAYS[1]]))
+    again[DAYS[0]] = again[DAYS[1]]
+    third = again[DAYS[2]]
+    third["names"] = {"amount": [], "word": []}                                                   # change: the third trade day has none of the readings
+    third["states"] = {}
+    said = [r for r in lm.own_facts_merged("trade leg", again) if r["reading"] == col and r["state_kind"] == lm.STATES[0]]
+    assert said and "do not have it" in said[0]["the_reading_is"] and "on all three trade days" not in said[0]["the_reading_is"]
 
 
 def test_the_two_step_laying_equals_the_one_call_laying_value_for_value_and_measures_its_peak_memory(start_laid, tmp_path):

@@ -55,6 +55,7 @@ LINES = (("dipole 60s", "lean-60s"), ("exhaustion 20s", "line-20s"))
 
 def load_moves(folder, day):
     """Every stored move in the stored order as a pseudo trade for research_layers: `trade` is its number in the file, `side` buy for up and sell for down, `onset_position_on_tape` its first step's place."""
+    rl.refuse_unseen([day])
     t = pq.read_table(Path(folder) / "research-threads" / f"research-moves-{day}.parquet", columns=["move", "direction", "move_start_position", "first_step_position", "first_step_received_ns", "steps_in_all", "second_step_received_ns"]).to_pylist()
     out = []
     for i, m in enumerate(t):
@@ -74,6 +75,7 @@ def load_tapes(folder, day):
 
 
 def load_legs(folder, day, n):
+    rl.refuse_unseen([day])
     """The trade leg under way at each row (momentum): direction and steps so far, by row index."""
     fs = rl.part_files(folder, "calc-leg_peaks", day)
     t = pa.concat_tables([pq.read_table(f, columns=["leg_direction", "leg_steps"]) for f in fs]).slice(0, n)
@@ -100,6 +102,7 @@ def prebirth_for(pr, ctx, k, tick):
         L[key + " | side"] = pb._relative(cur, t["side"])
         L[key + " | side in the tape's words"] = tape_word(cur)
         L[key + " | change since the read before"] = pb._change(cur, prv, t["side"], True)
+        L[key + " | change since the read before in the tape's words"] = pb._change(cur, prv, t["side"], False)
         for span in (20, 60):
             j = min(r.at(int(r.m[i]) - span * rl.NS) if i >= 0 else -1, i)
             L[key + f" | value {span} seconds before"] = r.v["flow"][j] if j >= 0 else None
@@ -126,6 +129,7 @@ SHAPE_NOTE = ("T5, THE EXHAUSTION LINE'S SHAPE BEFORE A MOVE'S FIRST STEP (Greg,
 
 
 def load_humps(folder, day):
+    rl.refuse_unseen([day])
     t = pq.read_table(Path(folder) / "research-threads" / f"research-humps-{day}.parquet", columns=["hump", "side", "began_received_ns", "ended_received_ns", "how_it_began", "how_it_ended", "length_seconds", "furthest_flow", "began_on", "began_position"]).to_pylist()
     prove_humps_in_order(t, day)
     return t
@@ -143,6 +147,26 @@ def prove_humps_in_order(humps, day):
             if before["ended_received_ns"] is None or h["began_received_ns"] < before["ended_received_ns"]:
                 raise ValueError(f"{day}: hump {h['hump']} begins before hump {before['hump']} ends")
     return len(humps)
+
+
+def prove_no_hump_runs_through_a_zero_read(humps, reads, day):
+    """Per trade day, at load, on the trade day's own line table: no read STRICTLY inside a stored hump's life (after its beginning, before its end) is empty, zero or on the other side of the hump. So a line that reads
+    zero or nothing has no hump under way and the last hump begun had ended (`shape_for` rests on it). Refuses to run if one read is found. Returns the number of reads proved."""
+    m = reads.m
+    flow = np.array([np.nan if x is None else x for x in reads.v["flow"]], float)
+    proved = 0
+    for h in humps:
+        lo = int(np.searchsorted(m, h["began_received_ns"], "right"))
+        hi = int(np.searchsorted(m, h["ended_received_ns"], "left")) if h["ended_received_ns"] is not None else len(m)
+        if hi <= lo:
+            continue
+        seg = flow[lo:hi]
+        want = 1.0 if h["side"] == "buy" else -1.0
+        bad = np.isnan(seg) | (seg == 0) | (np.sign(seg) != want)
+        if bad.any():
+            raise ValueError(f"{day}: a read of the 20-second line inside hump {h['hump']} is empty, zero or on the other side (read {lo + int(np.argmax(bad))})")
+        proved += hi - lo
+    return proved
 
 
 NOT_DECIDED = "not decided inside one nanosecond"
@@ -244,6 +268,7 @@ def prepare_moves(rows_root, day, moves, first_trades=None):
     pr.reads = {f: pb.Reads(folder / "crypto-ng-tick" / f"crypto-ng-tick-{f}-{day}.parquet") for _n, f in LINES}
     pr.legs = load_legs(folder, day, len(pr.R["position_on_tape"]))
     pr.humps = load_humps(folder, day)
+    pr.hump_reads_proved = prove_no_hump_runs_through_a_zero_read(pr.humps, pr.reads["line-20s"], day)
     pr.hump_began = np.array([h["began_received_ns"] for h in pr.humps], np.int64)
     return pr
 
@@ -269,6 +294,7 @@ def step_table(folder, day, only_first=None, moves=None):
     The second step is the first row where the run's (or the leg's) count of steps is 2 OR MORE, the third the first row where it is 3 or more (a count that goes from 1 to 3 in one row has both in that row: the same
     exchange event); ONE key finds a move's run (`STEP_KEY`). A step's row is proved found (`pos[k] == the position`) before its event is read; where it is not, the flag is empty and counted. The second step's
     moment is set beside research-moves' stored `second_step_received_ns`."""
+    rl.refuse_unseen([day])
     folder = Path(folder)
     moves = moves if moves is not None else load_moves(folder, day)[:only_first]
     rows = pa.concat_tables([pq.read_table(f, columns=["position_on_tape", "exchange_event", "received_time_ns"]) for f in rl.part_files(folder, "rows", day)])
@@ -327,6 +353,7 @@ def step_agreement(steps):
 
 def no_move_ticks(folder, day):
     """Counts only: the tape trades of the trade day, and those where no move's first step falls."""
+    rl.refuse_unseen([day])
     folder = Path(folder)
     tapes = load_tapes(folder, day)
     firsts = {m["first_step_position"] for m in load_moves(folder, day)}
@@ -335,19 +362,6 @@ def no_move_ticks(folder, day):
 
 
 # ---------------------------------------------------------------------------------------------------------------- the run
-def tape_pseudo_moves(folder, day, positions):
-    """Pseudo moves at the given tape trades' places (for the T4 measurement only): the tick before each is read; their kind is `tape trade`."""
-    t = pq.read_table(Path(folder) / "crypto-ng-tick" / f"crypto-ng-tick-tape-trades-{day}.parquet", columns=["position_on_tape", "received_time_ns", "side"]).to_pylist()
-    want = set(positions)
-    out = []
-    for r in t:
-        if r["position_on_tape"] in want:
-            side = "buy" if str(r["side"]).lower().startswith(("b", "buy")) else "sell"
-            out.append(dict(trade=len(out), move="tape trade", direction="up" if side == "buy" else "down", side=side, first_step_position=r["position_on_tape"], move_start_position=r["position_on_tape"],
-                            onset_position_on_tape=r["position_on_tape"], onset_received_ns=r["received_time_ns"], end_position_on_tape=r["position_on_tape"], end_received_ns=r["received_time_ns"], steps_in_all=0))
-    return out
-
-
 # ---------------------------------------------------------------------------------------------------------------- T2 the laying for START
 STATES = ("the larger size at the best quote at the tick before the first step", "the 20-second line's side at the tick before the first step")
 STATE_VALUES = {STATES[0]: ("bid larger", "ask larger", "equal", "no best bid", "no best ask", "no best quote on either side"), STATES[1]: ("own", "other", "none")}
@@ -415,27 +429,63 @@ def groups_of(D, comparison, direction, state=None):
     return np.array(a, int), np.array(b, int), np.array(c, int)
 
 
-def state_own_facts(kind, R, days):
-    """Readings that only repeat a state: inside each value of the state the reading holds one value on every trade day, and it is not one value overall (step 12: the state's own fact again)."""
-    out = []
+def own_fact_record(kind, R, D):
+    """One trade day's part of the state's-own-fact test, in WORDS and not codes (a word reading's codes are made per trade day, so the same code can be two words on two trade days): for each value of each state,
+    its number of moves and, for each reading the trade day has, its one label where it holds one inside that value and None where it holds several."""
+    day = D.day
+    have = {"amount": [j for j, n in enumerate(R.amount) if day in R.present[n]], "word": [j for j, n in enumerate(R.word) if day in R.present[n]]}
+    rec = {"names": {"amount": [R.amount[j] for j in have["amount"]], "word": [R.word[j] for j in have["word"]]}, "states": {}}
     for sk, attr in ((STATES[0], "size_state"), (STATES[1], "line_state")):
-        values = sorted({v for d in DAYS for v in getattr(days[d], attr)})
-        for name, mat, cols in (("amount", R.A, R.amount), ("word", R.W, R.word)):
-            lo = {}
-            for v in values:
-                parts = [mat[d][np.nonzero(getattr(days[d], attr) == v)[0]] for d in DAYS]
-                m = np.concatenate(parts)
-                if len(m) == 0:
-                    continue
-                lo[v] = (m.min(0), m.max(0))
-            alls = np.concatenate([mat[d] for d in DAYS])
-            overall_moves = alls.min(0) != alls.max(0)
-            same = np.ones(len(cols), bool)
-            for v, (a, b) in lo.items():
-                same &= a == b
-            for j in np.nonzero(same & overall_moves)[0]:
-                out.append(dict(move_kind=kind, reading=cols[j], state_kind=sk, the_reading_is="the state's own fact again: one value inside each value of the state, on all three trade days"))
+        arr = getattr(D, attr)
+        for v in sorted(set(arr)):
+            idx = np.nonzero(arr == v)[0]
+            A, W = R.A[day][idx][:, have["amount"]], R.W[day][idx][:, have["word"]]
+            amin, amax, wmin, wmax = A.min(0), A.max(0), W.min(0), W.max(0)
+            rec["states"][f"{sk}|{v}"] = {"trades": int(len(idx)),
+                                         "amount": [AMOUNT_LABELS[int(c)] if lo == hi else None for lo, hi, c in zip(amin, amax, amin)],
+                                         "word": [R.labels[R.word[j]][int(c)] if lo == hi else None for j, lo, hi, c in zip(have["word"], wmin, wmax, wmin)]}
+    return rec
+
+
+def own_facts_merged(kind, recs):
+    """The state's own fact again, from the trade days' records (joined on the LABEL, never on a code): a reading that holds ONE label inside each value of a state and not one label overall. A trade day that lacks the
+    reading reads `none` for it, and is said as lacking in the line."""
+    days = list(recs)
+    out = []
+    for sk in STATES:
+        values = sorted({key.split("|", 1)[1] for r in recs.values() for key in r["states"] if key.startswith(sk + "|")})
+        for what in ("amount", "word"):
+            where = {d: {n: i for i, n in enumerate(recs[d]["names"][what])} for d in days}
+            for n in sorted({n for d in days for n in where[d]}):
+                chosen = {}
+                for v in values:
+                    labs = set()
+                    for d in days:
+                        st = recs[d]["states"].get(f"{sk}|{v}")
+                        if st is None:
+                            continue
+                        if n in where[d]:
+                            x = st[what][where[d][n]]
+                            if x is None:
+                                labs = None
+                                break
+                            labs.add(x)
+                        else:
+                            labs.add("none")
+                    if labs is None or len(labs) != 1:
+                        chosen = None
+                        break
+                    chosen[v] = next(iter(labs))
+                if chosen and len(set(chosen.values())) > 1:
+                    lacking = [d for d in days if n not in where[d]]
+                    out.append(dict(move_kind=kind, reading=n, state_kind=sk,
+                                    the_reading_is="the state's own fact again: one value inside each value of the state, on all three trade days" if not lacking else
+                                    f"the state's own fact again on the trade days that have the reading; trade days {' '.join(lacking)} do not have it (it reads none there)"))
     return out
+
+
+def state_own_facts(kind, R, days):
+    return own_facts_merged(kind, {d: own_fact_record(kind, R, days[d]) for d in DAYS})
 
 
 def lay_direction(layers, out, kinds=KINDS):
@@ -467,7 +517,7 @@ def lay_direction(layers, out, kinds=KINDS):
 
 def _lay_start(layers, out, kinds=KINDS):
     """For each kind of move, direction and comparison: the moves that took a step against those over before it, every reading and value a row, each trade day, six pairs; the same inside each state of what is
-    already found (the larger size at the best quote; the 20-second line's side at the first step). Moves whose step lay in the same exchange event as the step before are a group of their own (`n_same_event_*`)."""
+    already found (the larger size at the best quote; the 20-second line's side at the tick before the first step). Moves whose step lay in the same exchange event as the step before are a group of their own (`n_same_event_*`)."""
     out = Path(out) / AFTERWARDS                  # everything laid is made against how a move ended: it is known only afterwards
     out.mkdir(parents=True, exist_ok=True)
     tables, log, own = [], [], []
@@ -554,11 +604,11 @@ class _OneDay:
 
 
 def lay_group_day(layers, out, day, kind):
-    """THE FIRST OF THE TWO STEPS OF THE LAYING: for one trade day and one kind of move, read that trade day's T1 files, write the counts of every group (every reading and value a row) to `<out>/groups/` and free
+    """THE FIRST OF THE TWO STEPS OF THE LAYING: for one trade day and one kind of move, read that trade day's T1 files, write the counts of every group (every reading and value a row) to `<out>/afterwards/groups/` and free
     everything. What grows with the number of moves is the readings' float matrices, now made a block of `lay.BLOCK` readings at a time, the code matrices (moves x readings, one byte each) and the book and MBO lines of the kind
     (held as tables while the readings are made)."""
     rl.refuse_unseen([day])
-    out = Path(out) / "groups"
+    out = Path(out) / AFTERWARDS / "groups"                  # made against how the moves ended: afterwards
     out.mkdir(parents=True, exist_ok=True)
     with _OneDay((day,)):
         D = MoveDay(layers, day, kind)
@@ -574,28 +624,17 @@ def lay_group_day(layers, out, day, kind):
             meta.append(dict(spec=[list(x) if isinstance(x, tuple) else x for x in spec], trades_a=int(len(a)), trades_b=int(len(b)), same_exchange_event=int(same)))
         pq.write_table(pa.concat_tables(tables), out / f"{kind.replace(' ', '_')}-{day}.parquet", compression="zstd")
         (out / f"{kind.replace(' ', '_')}-{day}.json").write_text(json.dumps(meta))
-        own = state_own_facts_day(kind, R, D)
+        own = own_fact_record(kind, R, D)
         (out / f"{kind.replace(' ', '_')}-{day}-own-facts.json").write_text(json.dumps(own))
         n = sum(t.num_rows for t in tables)
     return dict(groups=len(specs), lines=n, peak_memory_mb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
-
-
-def state_own_facts_day(kind, R, D):
-    """One trade day's part of the state's-own-fact test: for each state value the lowest and highest code of each reading (the second step merges the trade days)."""
-    out = {}
-    for sk, attr in ((STATES[0], "size_state"), (STATES[1], "line_state")):
-        for v in sorted(set(getattr(D, attr))):
-            idx = np.nonzero(getattr(D, attr) == v)[0]
-            out[f"{sk}|{v}"] = {"amount": [R.A[D.day][idx].min(0).tolist(), R.A[D.day][idx].max(0).tolist()], "word": [R.W[D.day][idx].min(0).tolist(), R.W[D.day][idx].max(0).tolist()],
-                                "amount_names": R.amount, "word_names": R.word, "word_labels": {n: R.labels[n] for n in R.word}}
-    return out
 
 
 def lay_merge(groups, out, kinds=KINDS, trade_days=None):
     """THE SECOND OF THE TWO STEPS (light): read the saved group tables of the trade days and write the laid tables with the codes and the six pairs: the same tables `lay_start` makes in one call."""
     trade_days = tuple(trade_days) if trade_days else DAYS
     rl.refuse_unseen(trade_days)
-    groups, out = Path(groups) / "groups", Path(out) / AFTERWARDS
+    groups, out = Path(groups) / AFTERWARDS / "groups", Path(out) / AFTERWARDS
     out.mkdir(parents=True, exist_ok=True)
     with _OneDay(trade_days):
         laid, direction, log = [], [], []
@@ -640,7 +679,7 @@ def lay_merge(groups, out, kinds=KINDS, trade_days=None):
         own = []
         for kind in kinds:
             stem = kind.replace(" ", "_")
-            own += state_own_facts_merged(kind, [json.loads((groups / f"{stem}-{d}-own-facts.json").read_text()) for d in trade_days])
+            own += own_facts_merged(kind, {d: json.loads((groups / f"{stem}-{d}-own-facts.json").read_text()) for d in trade_days})
         with open(out / "research-layers-start-own-facts.csv", "w", newline="") as fh:
             w = csv.DictWriter(fh, ["move_kind", "reading", "state_kind", "the_reading_is"], lineterminator="\n")
             w.writeheader()
@@ -651,41 +690,13 @@ def lay_merge(groups, out, kinds=KINDS, trade_days=None):
             "research-layers-start-own-facts.csv": len(own), "research-layers-start-groups.csv": len(log)}
 
 
-def state_own_facts_merged(kind, per_day):
-    """The state's-own-fact test over the saved per-day extremes (readings present in every trade day's list are tested; a reading a trade day lacks has the code of `none` there)."""
-    out = []
-    for sk in STATES:
-        values = sorted({key.split("|", 1)[1] for d in per_day for key in d if key.startswith(sk + "|")})
-        for what in ("amount", "word"):
-            names = sorted({n for d in per_day for key in d for n in d[key][what + "_names"]})
-            # the union of readings: one code per reading, taken where the trade day has it; the overall test needs every trade day's codes
-            lo = {n: {} for n in names}
-            hi = {n: {} for n in names}
-            allmin, allmax = {}, {}
-            for d in per_day:
-                for key, rec in d.items():
-                    if not key.startswith(sk + "|"):
-                        continue
-                    v = key.split("|", 1)[1]
-                    mins, maxs = rec[what][0], rec[what][1]
-                    for j, n in enumerate(rec[what + "_names"]):
-                        lo[n][v] = min(lo[n].get(v, mins[j]), mins[j])
-                        hi[n][v] = max(hi[n].get(v, maxs[j]), maxs[j])
-                        allmin[n] = min(allmin.get(n, mins[j]), mins[j])
-                        allmax[n] = max(allmax.get(n, maxs[j]), maxs[j])
-            for n in names:
-                if all(lo[n][v] == hi[n][v] for v in lo[n]) and allmin[n] != allmax[n]:
-                    out.append(dict(move_kind=kind, reading=n, state_kind=sk, the_reading_is="the state's own fact again: one value inside each value of the state, on all three trade days"))
-    return out
-
-
 START_READ_FIRST = """READ FIRST (JOB START; research-layers-start-laid.parquet)
 0. THE KEY: the move's kind, direction and number are the research key, known at the FIRST STEP; every reading says whether it needs the move's direction (an own or other word, also written in the tape's words buy or sell, bid or ask) or does not;
    `columns-by-when-known.csv` lists every column by when its value is known (at the tick before the first step | needs the move's direction | known only afterwards)
 1. what is already found, and L2-moves looks only at what is left: most moves are over at the moment they can first be known (finding 1: of 27,010 | 29,545 | 28,675 runs of the quote that ended 21,420 | 23,943 | 22,099 took one step only;
    trade legs 3,878 | 4,580 | 3,281 of 6,118 | 6,906 | 5,659); a one-step trade leg is mostly the print bouncing between bid and offer (finding 2); where the 20-second line stands AT a first step says little (finding 3);
    the larger size at the best quote goes with the quote's next change about two to one (the register's piece 12). Nothing warns BEFORE a move's first step (the paper): this table is that look.
-2. each count stands BESIDE the same count inside each state of what is already found (`state_kind`, `state_value`: the larger size at the best quote at the tick before the first step: bid larger | ask larger | equal; the 20-second line's side at the tick before: own | other | none); `all` is the whole.
+2. each count stands BESIDE the same count inside each state of what is already found (`state_kind`, `state_value`: the larger size at the best quote at the tick before the first step: bid larger | ask larger | equal | no best bid | no best ask | no best quote on either side; the 20-second line's side at the tick before: own | other | none); `all` is the whole.
    A reading that only repeats a state (constant inside each of its values) is named in research-layers-start-own-facts.csv as the state's own fact again.
 3. a second or third step in the same exchange event as the step before did not follow anything (further-research item 18): those moves are in their own group (`n_same_event_<day>`), in neither the went-on nor the over group.
 4. a trade leg's first step is a print already in the 20-second line and the flow (finding 3); the pre-birth readings are read at the tick BEFORE the first step and say so.
@@ -702,16 +713,51 @@ def _flush(writers, name, rows, out, part):
     return len(rows)
 
 
-def columns_by_when_known(wide_columns, steps_columns):
-    """S-B: every column of the run by when its value is known: at the tick before the first step | needs the move's direction (known at the first step) | known only afterwards."""
+KEY_COLUMNS = ("trade", "onset_position_on_tape", "trade_side", "move", "move_kind", "move_direction", "move_number", "line_is_keyed_at")
+OPEN_AT_THE_END_COLUMNS = ["trade_day", "move_kind", "move_direction", "moves_open_at_the_end_of_the_trade_day"]
+
+
+def own_other_columns(cols):
+    """(the column said own or other against the move's direction, its column in the tape's own words) for every such column of the wide line."""
+    pairs = []
+    for c in cols:
+        if c.startswith(("prebirth |", "shape |")) and c.endswith(" | side"):
+            pairs.append((c, c + " in the tape's words"))
+        elif c.startswith("prebirth |") and c.endswith("| direction") and "trade leg" in c:
+            pairs.append((c, c + " in the tape's words"))
+        elif c.startswith("prebirth |") and c.endswith(" | change since the read before") and ("dipole 60s" in c or "exhaustion 20s" in c):
+            pairs.append((c, c + " in the tape's words"))
+        elif c.endswith("at the tick, own or other"):
+            pairs.append((c, c.replace(", own or other", "")))
+    return pairs
+
+
+def prove_tape_words(cols):
+    """The run checks that each own/other column has its tape-words column and fails if one is missing."""
+    have = set(cols)
+    missing = [(c, t) for c, t in own_other_columns(cols) if t not in have]
+    if missing:
+        raise ValueError(f"an own/other column has no column in the tape's own words: {missing[:5]}")
+    return len(own_other_columns(cols))
+
+
+def columns_by_when_known(files):
+    """S-B and U3: EVERY column of EVERY file the run writes (`files` = {file name: columns}), each with its file and its class: known at the tick before the first step | needs the move's direction (known at the
+    first step) | known only afterwards. The own/other columns say their tape-words column only because the run has proved it (`prove_tape_words`)."""
     rows = []
-    for c in wide_columns:
-        needs = (c in ("trade", "onset_position_on_tape", "trade_side", "trade_day", "move", "move_kind", "move_direction", "move_number", "line_is_keyed_at") or "own or other" in c
-                 or (c.startswith(("prebirth |", "shape |")) and (c.endswith((" | side", "| direction")) or "change since the read before" in c and "flow bought" not in c and "flow sold" not in c and "flow sum" not in c)))
-        rows.append((c, "research-layers-moves-<day>-part*.parquet", "needs the move's direction (known at the first step): the research key, or a word said own or other against the move's direction" if needs
-                     else "known at the tick before the first step", "the tape's own words stand beside every own/other reading" if needs else ""))
-    for c in steps_columns:
-        rows.append((c, "afterwards/research-moves-steps-<day>.parquet", "known only afterwards", "the steps of a move are its result"))
+    for fname, cols in files.items():
+        afterwards = fname.startswith(AFTERWARDS + "/")
+        tape = dict(own_other_columns(cols)) if not afterwards else {}
+        if tape:
+            prove_tape_words(cols)
+        for c in cols:
+            if afterwards:
+                rows.append((c, fname, "known only afterwards", "the steps of a move are its result, or a count of moves by how they ended"))
+            elif c in KEY_COLUMNS or c in tape:
+                rows.append((c, fname, "needs the move's direction (known at the first step)",
+                             f"said own or other against the move's direction; proved: its column in the tape's own words is `{tape[c]}`" if c in tape else "the research key of the move, known at the first step"))
+            else:
+                rows.append((c, fname, "known at the tick before the first step", ""))
     return rows
 
 
@@ -730,7 +776,7 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
     began = time.time()
     unseen = mismatched = 0
     part = 0
-    aside_all, wide_columns = [], []
+    aside_all, wide_columns, book_columns, mbo_columns = [], [], [], []
     for lo in range(0, len(moves), CHUNK):
         wide, book, mbo, aside = [], [], [], []
         for k, w, bl, ml in rl.lines_for(pr, range(lo, min(lo + CHUNK, len(moves))), extra_fn=_extra(pr), key_extra=_key_extra):
@@ -743,6 +789,8 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
                 unseen += w["carry_unseen_orders"]
                 mismatched += 0 if w["book_matches_the_row_totals"] else 1
         wide_columns = list(dict.fromkeys(wide_columns + [c for w in wide for c in w]))
+        book_columns = list(dict.fromkeys(book_columns + [c for w in book[:1] for c in w]))
+        mbo_columns = list(dict.fromkeys(mbo_columns + [c for w in mbo for c in w]))
         counts["wide"] += _flush(None, f"research-layers-moves-{day}", wide, out, part)
         counts["book"] += _flush(None, f"research-layers-moves-{day}-book", book, out, part)
         counts["mbo"] += _flush(None, f"research-layers-moves-{day}-mbo", mbo, out, part)
@@ -768,21 +816,27 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
             for direction in ("up", "down"):
                 w.writerow([day, kind, direction, open_end.get((kind, direction), 0)])
     t4 = no_move_ticks(folder, day)
-    (out / f"research-layers-moves-{day}-no-move-ticks.json").write_text(json.dumps(dict(trade_day=day, job=JOB, counts_only=True, **t4), indent=1))
+    (out / AFTERWARDS / f"research-layers-moves-{day}-no-move-ticks.json").write_text(json.dumps(dict(trade_day=day, job=JOB, counts_only=True, **t4), indent=1))
     with open(out / "columns-by-when-known.csv", "w", newline="") as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(["column", "file", "when its value is known", "note"])
-        w.writerows(columns_by_when_known(wide_columns, list(steps[0]) if steps else []))
+        w.writerows(columns_by_when_known({"research-layers-moves-<day>-part*.parquet": wide_columns, "research-layers-moves-<day>-book-part*.parquet": book_columns,
+                                           "research-layers-moves-<day>-mbo-part*.parquet": mbo_columns, "afterwards/research-moves-steps-<day>.parquet": list(steps[0]) if steps else [],
+                                           "afterwards/research-moves-open-at-the-end-<day>.csv": OPEN_AT_THE_END_COLUMNS}))
     agree = step_agreement(steps)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     counts["peak_memory_mb"] = peak
     clean = counts["aside"] == 0 and unseen == 0 and mismatched == 0 and counts["wide"] == len(moves)
     rec = dict(trade_day=day, job=JOB, moves=len(moves), lines=dict(wide=counts["wide"], book=counts["book"], mbo=counts["mbo"], steps=counts["steps"]), moves_without_a_line=counts["aside"],
-               carry_unseen_orders=unseen, book_differs_from_the_rows_totals=mismatched, seconds=round(time.time() - began, 1), peak_memory_mb=round(peak, 1),
-               second_step_moment_against_the_stored_one=agree, moves_open_at_the_end={f"{k[0]} | {k[1]}": v for k, v in open_end.items()}, no_move_ticks=t4,
+               carry_unseen_orders=unseen, book_differs_from_the_rows_totals=mismatched, hump_reads_proved_not_empty_zero_or_on_the_other_side=pr.hump_reads_proved,
+               seconds=round(time.time() - began, 1), peak_memory_mb=round(peak, 1),
                verdict="clean: every move has its line, no order unseen, the carried book equals the rows' totals at every tick" if clean else "NOT clean: see the counts above",
                part_run_first_of_each_kind=first_of_each_kind_n)
     (out / f"research-layers-moves-{day}-receipt.json").write_text(json.dumps(rec, indent=1))
+    # what is a result of the moves (known only afterwards) is in its own receipt in afterwards/
+    after = dict(trade_day=day, second_step_moment_against_the_stored_one=agree, moves_open_at_the_end={f"{k[0]} | {k[1]}": v for k, v in open_end.items()}, no_move_ticks=t4)
+    (out / AFTERWARDS / f"research-layers-moves-{day}-receipt-afterwards.json").write_text(json.dumps(after, indent=1))
+    rec = dict(rec, **{k: v for k, v in after.items() if k != "trade_day"})        # returned whole to the caller; written in two places
     del pr
     gc.collect()
     return rec

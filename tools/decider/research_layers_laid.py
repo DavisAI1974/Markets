@@ -244,6 +244,7 @@ class Readings:
         self.amount = [n for n in names if kind[n] == "amount"]
         self.word = [n for n in names if kind[n] == "word"]
         self.names = self.amount + self.word
+        self.present = {n: [d for d in DAYS if n in raws[d][0]] for n in self.names}      # the trade days that have the reading (the others read `none` for it)
         self.A, self.Aall, self.W, self.labels, self.constant = {}, {}, {}, {}, {n: [] for n in self.names}
         for r, n in enumerate(self.word):
             self.labels[n] = ["none"] + sorted({str(x) for d in DAYS if n in raws[d][0] for x in raws[d][0][n][1][days[d].has] if x not in (None, "none")})
