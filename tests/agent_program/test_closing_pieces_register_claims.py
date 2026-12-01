@@ -103,3 +103,29 @@ def test_w1_a_checkout_with_uncommitted_changes_to_the_two_files_is_refused(tmp_
     with pytest.raises(ValueError, match="uncommitted"):
         cp.register_claims(DATA, PLATFORM, RUN, tmp_path / "out", checkout=repo)
     assert not (tmp_path / "out").exists()
+
+
+def test_n7_the_claims_file_is_named_for_the_run():
+    from tools.decider import closing_pieces as cp
+    assert cp.claims_file_name("run:0489") == "claims-ticket50-run489.json"
+    assert cp.claims_file_name("run:0918") == "claims-ticket50-run918.json" and cp.claims_file_name("run:0910") == "claims-ticket50-run910.json"
+
+
+# ---- SEPARATED: a real platform rule file with one change
+def test_n7_a_platform_checkout_with_an_uncommitted_change_to_a_rule_file_is_refused(tmp_path):
+    from tools.decider import closing_pieces as cp
+    rules = sorted((PLATFORM / "paper_platform" / "rules").glob("*.json"))
+    assert rules, f"no rule file under {PLATFORM}"
+    plat = tmp_path / "platform"
+    (plat / "paper_platform" / "rules").mkdir(parents=True)
+    shutil.copy(rules[0], plat / "paper_platform" / "rules" / rules[0].name)
+    git = lambda *a: subprocess.run(["git", "-C", str(plat), *a], check=True, capture_output=True)
+    git("init", "-q")
+    git("add", ".")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x")
+    # change: the real rule file's text has one line added at its end after the commit, so the working tree is not the commit
+    with (plat / "paper_platform" / "rules" / rules[0].name).open("a") as f:
+        f.write("\n")
+    with pytest.raises(ValueError, match="uncommitted changes under paper_platform/rules"):
+        cp.register_claims(DATA, plat, RUN, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
