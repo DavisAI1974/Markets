@@ -118,25 +118,28 @@ def test_R5_a_failed_write_of_closed_json_does_not_raise_the_answer_is_none_and_
     assert not (folder_ / "closed.json.part").exists()      # nothing half written is left
 
 
-def test_S3_after_a_failed_write_of_closed_json_a_late_answer_is_still_listed_apart(real, tmp_path, platform):
+def test_S3_after_a_failed_write_of_closed_json_a_late_answer_is_still_listed_apart(real, folder, tmp_path, platform):
+    """The journal is the one a real Session wrote on the first 12 rows (no line made by this check): the question of the run's own
+    first opening signal (q-1, CX01), asked of the real MailboxDecider that gives up."""
     from paper_platform.answers import MailboxDecider
     box, seqs = real
-    question = json.loads((box / f"q-{seqs[0]}" / "question.json").read_text())
-    n = question["sequence"]
-    remote, runner, session = _bare(tmp_path), tmp_path / "rbox", tmp_path / "sbox"
+    remote, runner, sbox = _bare(tmp_path), tmp_path / "rbox", tmp_path / "sbox"
+    runner.mkdir()
+    n = 1
     folder_ = runner / f"q-{n}"
     ticks = iter(range(0, 100))
-    # the real MailboxDecider gives up; while it waits, a folder is put where closed.json goes, so the marker is NOT written
-    answer = MailboxDecider(runner, 3, clock=lambda: next(ticks), sleep=lambda s: (folder_ / "closed.json").mkdir(exist_ok=True)).ask(question)
-    assert answer["action"] == "none" and "closed.json could not be written" in answer["reason"]
-    # the journal line the run writes for it (the fields session.py gives an answer of "none": action, asked_at_sequence, by, reason)
-    journal = tmp_path / "events.jsonl"
-    journal.write_text(json.dumps(dict(kind="answer", action=answer["action"], asked_at_sequence=answer["asked_at_sequence"],
-                                       by=answer["by"], reason=answer["reason"], answer=answer)) + "\n", encoding="utf8")
+    # change: while the real MailboxDecider waits, a folder is put where closed.json goes, so the marker is NOT written
+    decider = MailboxDecider(runner, 3, clock=lambda: next(ticks), sleep=lambda s: (folder_ / "closed.json").mkdir(parents=True, exist_ok=True))
+    session, source, to_bound, pr = _session_on_rows(folder, platform, tmp_path, decider)
+    pr.run_session(session, to_bound)
+    journal = session.folder / "events.jsonl"
+    given = [r for r in _journal(session) if r["kind"] == "answer"]
+    assert given and given[0]["action"] == "none" and given[0]["by"] == "mailbox" and given[0]["asked_at_sequence"] == n
+    assert "closed.json could not be written" in given[0]["reason"]
     mg.runner_pass(runner, tmp_path / "rw", remote, BRANCH, journal=journal)                      # the question goes out
-    (session / f"q-{n}").mkdir(parents=True)
-    (session / f"q-{n}" / "answer.json").write_bytes((box / f"q-{seqs[0]}" / "answer.json").read_bytes())    # the real answer, too late
-    mg.session_pass(session, tmp_path / "sw", remote, BRANCH)
+    (sbox / f"q-{n}").mkdir(parents=True)
+    (sbox / f"q-{n}" / "answer.json").write_bytes((box / f"q-{seqs[0]}" / "answer.json").read_bytes())    # a real answer's bytes, too late
+    mg.session_pass(sbox, tmp_path / "sw", remote, BRANCH)
     report = mg.runner_pass(runner, tmp_path / "rw", remote, BRANCH, journal=journal)
     assert report["placed_after_the_question_was_closed"] == [n] and report["answers_placed"] == []
 
