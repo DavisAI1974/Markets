@@ -373,7 +373,7 @@ def lay_direction(layers, out, kinds=KINDS):
     return dict(lines=table.num_rows)
 
 
-def lay_start(layers, out, kinds=KINDS):
+def _lay_start(layers, out, kinds=KINDS):
     """For each kind of move, direction and comparison: the moves that took a step against those over before it, every reading and value a row, each trade day, six pairs; the same inside each state of what is
     already found (the larger size at the best quote; the 20-second line's side at the first step). Moves whose step lay in the same exchange event as the step before are a group of their own (`n_same_event_*`)."""
     out = Path(out)
@@ -408,7 +408,20 @@ def lay_start(layers, out, kinds=KINDS):
         w.writerows(own)
     (out / "research-layers-start-READ-FIRST.txt").write_text(START_READ_FIRST + "\n" + lay.DIRECTION_NOTE + "\nCODES: " + json.dumps(lay.CODES) + "\n")
     dire = lay_direction(layers, out, kinds)
-    return dict(lines=table.num_rows, groups=len(log), direction_lines=dire["lines"])
+    return {"research-layers-start-laid.parquet": table.num_rows, "research-layers-start-direction.parquet": dire["lines"], "research-layers-start-own-facts.csv": len(own),
+            "groups laid (kind x direction x comparison x state)": len(log)}
+
+
+def lay_start(layers, out, kinds=KINDS, trade_days=None):
+    """The laying (T2, with T5's direction table) for the trade days given (default the three): the module's trade days are set for the call and put back; the six pairs need two trade days or more."""
+    global DAYS
+    trade_days = tuple(trade_days) if trade_days else DAYS
+    saved = (DAYS, lay.DAYS, lay.PAIRS)
+    DAYS, lay.DAYS, lay.PAIRS = trade_days, trade_days, [(a, b) for a in trade_days for b in trade_days if a != b]
+    try:
+        return _lay_start(layers, out, kinds)
+    finally:
+        DAYS, lay.DAYS, lay.PAIRS = saved
 
 
 START_READ_FIRST = """READ FIRST (JOB START; research-layers-start-laid.parquet)
@@ -442,6 +455,8 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
         moves = first_of_each_kind(moves, first_of_each_kind_n)
     pr = prepare_moves(rows_root, day, moves, first_trades=len(moves) if first_of_each_kind_n else None)
     counts = dict(wide=0, book=0, mbo=0, aside=0)
+    began = time.time()
+    unseen = mismatched = 0
     part = 0
     for lo in range(0, len(moves), CHUNK):
         wide, book, mbo, aside = [], [], [], []
@@ -452,6 +467,8 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
                 wide.append(w)
                 book += bl
                 mbo += ml
+                unseen += w["carry_unseen_orders"]
+                mismatched += 0 if w["book_matches_the_row_totals"] else 1
         counts["wide"] += _flush(None, f"research-layers-moves-{day}", wide, out, part)
         counts["book"] += _flush(None, f"research-layers-moves-{day}-book", book, out, part)
         counts["mbo"] += _flush(None, f"research-layers-moves-{day}-mbo", mbo, out, part)
@@ -460,22 +477,40 @@ def run_day(rows_root, out, day, moves=None, first_of_each_kind_n=None):
     steps = step_table(folder, day, moves=moves)
     pq.write_table(pa.table({c: pa.array([r.get(c) for r in steps]) for c in steps[0]}), out / f"research-moves-steps-{day}.parquet", compression="zstd")
     counts["steps"] = len(steps)
-    counts["peak_memory_mb"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    counts["peak_memory_mb"] = peak
+    clean = counts["aside"] == 0 and unseen == 0 and mismatched == 0 and counts["wide"] == len(moves)
+    rec = dict(trade_day=day, job=JOB, moves=len(moves), lines=dict(wide=counts["wide"], book=counts["book"], mbo=counts["mbo"], steps=counts["steps"]), moves_without_a_line=counts["aside"],
+               carry_unseen_orders=unseen, book_differs_from_the_rows_totals=mismatched, seconds=round(time.time() - began, 1), peak_memory_mb=round(peak, 1),
+               verdict="clean: every move has its line, no order unseen, the carried book equals the rows' totals at every tick" if clean else "NOT clean: see the counts above",
+               part_run_first_of_each_kind=first_of_each_kind_n)
+    (out / f"research-layers-moves-{day}-receipt.json").write_text(json.dumps(rec, indent=1))
     del pr
     gc.collect()
-    return counts
+    return rec
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--rows-root", default="/home/user/out/rows")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--days", nargs="*", default=list(DAYS))
+    ap.add_argument("--days", nargs="*", default=None, help="the trade days of this command (one a command for T1; the laying compares the trade days given: a pair needs two)")
+    ap.add_argument("--lay-start", action="store_true", help="the laying (T2 and T5) instead of T1")
+    ap.add_argument("--t1", default=None, help="the folder the T1 run wrote")
+    ap.add_argument("--kinds", nargs="*", default=None, help="only these kinds of move (a part laying)")
     ap.add_argument("--first-of-each-kind", type=int, default=None)
     a = ap.parse_args(argv)
-    for d in a.days:
-        t = time.time()
-        print(d, run_day(a.rows_root, a.out, d, first_of_each_kind_n=a.first_of_each_kind), round(time.time() - t, 1), "s")
+    if a.lay_start:
+        if not a.t1:
+            ap.error("--lay-start needs --t1 <the folder the T1 run wrote>")
+        began = time.time()
+        for name, n in lay_start(a.t1, a.out, tuple(a.kinds) if a.kinds else KINDS, a.days).items():
+            print(name, n, "lines")
+        print("wall clock", round(time.time() - began, 1), "s; peak memory", round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1), "MB")
+        return
+    for d in a.days or DAYS:
+        rec = run_day(a.rows_root, a.out, d, first_of_each_kind_n=a.first_of_each_kind)
+        print(d, "lines:", rec["lines"], "| moves without a line:", rec["moves_without_a_line"], "| wall clock", rec["seconds"], "s | peak memory", rec["peak_memory_mb"], "MB | verdict:", rec["verdict"])
 
 
 if __name__ == "__main__":

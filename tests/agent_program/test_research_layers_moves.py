@@ -203,3 +203,23 @@ def test_T5_the_start_laying_carries_the_shape_readings_and_a_table_of_its_own_l
         one = d[(d.state_kind == "all") & (d.kind == "amount") & (d.reading_number == 0)]
         assert int(one[f"n_up_{dd}"].sum()) == int((md.direction == "up").sum()) and int(one[f"n_down_{dd}"].sum()) == int((md.direction == "down").sum())
     assert "DIRECTION" in lm.SHAPE_NOTE
+
+
+# ---------------------------------------------------------------------------------------------------------------- the command lines (T1 prints its counts, the laying has its own flag)
+def test_the_T1_command_prints_each_files_lines_the_wall_clock_the_peak_memory_and_the_receipts_verdict(tmp_path, capsys):
+    import json
+    lm.main(["--rows-root", str(ROWS), "--out", str(tmp_path), "--days", DAY, "--first-of-each-kind", "5"])
+    said = capsys.readouterr().out
+    assert "lines" in said and "wall clock" in said and "peak memory" in said and "verdict" in said
+    rec = json.loads((tmp_path / f"research-layers-moves-{DAY}-receipt.json").read_text())
+    assert rec["lines"]["wide"] == 15 and rec["seconds"] > 0 and rec["peak_memory_mb"] > 0
+    assert rec["verdict"].startswith("clean") and rec["moves_without_a_line"] == 0 and rec["carry_unseen_orders"] == 0 and rec["book_differs_from_the_rows_totals"] == 0
+
+
+def test_the_laying_has_its_own_command_line_flag_one_trade_day_a_command_and_prints_its_counts_and_peak_memory(start_laid, tmp_path, capsys):
+    layers, out, got = start_laid
+    lm.main(["--lay-start", "--t1", str(layers), "--out", str(tmp_path), "--days", DAY, "--kinds", "trade leg"])
+    said = capsys.readouterr().out
+    assert "research-layers-start-laid.parquet" in said and "research-layers-start-direction.parquet" in said and "peak memory" in said
+    t = pq.read_table(tmp_path / "research-layers-start-laid.parquet", columns=["reading"]).num_rows
+    assert t > 0 and lm.lay.DAYS == DAYS            # the module's three trade days are put back after a one-day laying
