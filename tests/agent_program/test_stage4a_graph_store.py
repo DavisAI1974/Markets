@@ -10,7 +10,24 @@ from tools.kgraph import extract, ingest_agent_runs, schema
 from tools.kgraph.sources import link, source_node
 from tools.kgraph.store import GraphStore
 
-from .realrecords import PAPER, WORK, data_root
+from .realrecords import PAPER, WORK, scratch_markets_data
+
+# These checks read markets-data AT A NAMED COMMIT in a scratch copy, never the live checkout (the live checkout's own records have uncommitted
+# lines while the main session writes them: that failed 7 and 4 of these checks in builder 910's chain on 568fc95).
+PIN = "40467cc7"
+_pin = {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _pinned(tmp_path_factory):
+    _pin["root"] = scratch_markets_data(tmp_path_factory.mktemp("pin"), PIN, (WORK, f"{PAPER}/agent-runs.jsonl", "graph"))
+    yield
+    _pin.clear()
+
+
+def data_root():
+    return _pin["root"]
+
 
 HANDOFF = f"{WORK}/NEXT_SESSION_HANDOFF_20261124X.md"
 
