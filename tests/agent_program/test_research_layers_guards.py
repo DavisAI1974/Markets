@@ -103,3 +103,17 @@ def test_the_guards_refuse_to_write_into_the_rows(made):
     l1, l2, l3, counts = made
     with pytest.raises(ValueError):
         g.run(ROWS, l1, ROWS / DAYS[0] / "afterwards", slides=1, only_cells=1)
+
+
+def test_Q8_a_skipped_own_fact_pair_writes_its_line_with_the_reason_and_is_counted(made):
+    l1, l2, l3, counts = made
+    days = {d: lay.Day(ROWS, l1, d) for d in DAYS}
+    base = g.own_facts(days, None)
+    days["20231002"].wide = days["20231002"].wide.drop(columns=["calc-book_totals.bid_added | change over last_20s"])     # change: one column of one trade day removed
+    got = g.own_facts(days, None)
+    assert len(got) == len(base)
+    skipped = [r for r in got if r.get("skipped_because")]
+    assert len(skipped) == 1 and skipped[0]["trade_day"] == "20231002" and "not a column" in skipped[0]["skipped_because"]
+    assert skipped[0]["trades_the_same"] is None
+    receipt = json.loads((l3 / "research-layers-guards-receipt.json").read_text())
+    assert receipt["own_fact_pairs_skipped"] == 0

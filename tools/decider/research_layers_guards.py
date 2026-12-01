@@ -78,6 +78,8 @@ def own_facts(days, R):
                 for field, act, what in (("added", "A", ("joined",)), ("pulled", "C", ("left by cancel",))):
                     first = f"calc-book_totals.{word}_{field} | change over {span}"
                     if first not in w.columns:
+                        out.append(dict(trade_day=d, first=first, second=f"mbo | {span} | {act} {side} (all places) {what[0]} | size", trades_the_same=None, trades_not_the_same=None,
+                                        skipped_because=f"`{first}` is not a column of this trade day's lines"))
                         continue
                     sel = m[(m.span == span) & (m.action == act) & (m.side == side) & (m.what_happened.isin(what))].groupby("trade")["size"].sum()
                     ser = sel.reindex(w.index).fillna(0.0)
@@ -140,6 +142,7 @@ def run(rows_root, layers, out, slides=6, only_cells=None):
     _csv(out / "research-layers-slid-words.csv", wrows)
     _csv(out / "research-layers-by-construction.csv", [dict(reading=n, reading_number=j, true_by_construction=reasons_of(n), same_fact_as=R.same_fact_as.get(n, "")) for j, n in enumerate(R.names)])
     facts = own_facts(days, R)
+    skipped = sum(1 for f in facts if f.get("skipped_because"))
     _csv(out / "research-layers-own-facts.csv", facts)
     (out / "research-layers-guards-READ-FIRST.txt").write_text(
         "READ FIRST (research-layers-guards)\n"
@@ -148,7 +151,7 @@ def run(rows_root, layers, out, slides=6, only_cells=None):
         "3. a reading that is another's own fact again is named (same_fact_as, own-facts) and left out of the slide counts, never out of the laid tables\n"
         "4. no ranking, no verdict word; counts only; PROVISIONAL AND GROSS\n")
     receipt = dict(cells=len(cells), slides=slides, equal_to_the_real_results=equal, amount_readings=len(R.amount), amount_readings_left_out_as_the_same_fact=int((~mask_a).sum()),
-                   word_readings=len(R.word), word_readings_left_out_as_the_same_fact=int((~mask_w).sum()), own_fact_pairs_laid=len(facts),
+                   word_readings=len(R.word), word_readings_left_out_as_the_same_fact=int((~mask_w).sum()), own_fact_pairs_laid=len(facts) - skipped, own_fact_pairs_skipped=skipped,
                    peak_memory_mb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
     (out / "research-layers-guards-receipt.json").write_text(json.dumps(receipt, indent=1))
     return {"research-layers-slid.csv": len(crows), "research-layers-slid-words.csv": len(wrows), "research-layers-by-construction.csv": len(R.names), "research-layers-own-facts.csv": len(facts)}
@@ -156,7 +159,7 @@ def run(rows_root, layers, out, slides=6, only_cells=None):
 
 def _csv(path, rows):
     with open(path, "w", newline="") as fh:
-        w = csv.DictWriter(fh, list(rows[0]) if rows else ["empty"], lineterminator="\n")
+        w = csv.DictWriter(fh, list(dict.fromkeys(k for r in rows for k in r)) if rows else ["empty"], restval="", lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
 
