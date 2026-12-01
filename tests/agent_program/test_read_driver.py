@@ -100,8 +100,11 @@ def test_only_unread_offers_again_every_line_no_claim_cites_and_names_the_blank_
     skipped = {i for x in res["left_out"] for i in range(x["first"], x["last"] + 1)}
     uncited = set(range(FIRST, LAST + 1)) - cited
     assert uncited and uncited <= offered | skipped                              # nothing is left out in silence
-    assert all(not text[i - 1].strip() or read_driver._RULE.fullmatch(text[i - 1]) for i in skipped)       # what is skipped is blank or a rule line
-    assert not {i for i in uncited if text[i - 1].strip() and not read_driver._RULE.fullmatch(text[i - 1])} - offered      # every other uncited line is offered
+    # G3 (builder run 910): what is skipped is a blank or rule line, or a line of a stretch of fewer than six words in all (kept on record, named)
+    short = {i for x in res["left_out"] if x.get("kind") == "short" for i in range(x["first"], x["last"] + 1)}
+    assert all(not text[i - 1].strip() or read_driver._RULE.fullmatch(text[i - 1]) or i in short for i in skipped)
+    assert all(sum(len(text[i - 1].split()) for i in range(x["first"], x["last"] + 1)) < extract.MIN_QUOTE_WORDS for x in res["left_out"] if x.get("kind") == "short")
+    assert not {i for i in uncited if text[i - 1].strip() and not read_driver._RULE.fullmatch(text[i - 1])} - offered - short      # every other uncited line is offered
     capsys.readouterr()
     # at another commit nothing is held: every line is dealt
     store = GraphStore(world["at"], graph_dir=g)

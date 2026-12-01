@@ -12,6 +12,12 @@
       --all-unread writes that docs file itself from the coverage rule (every document not read, whole; every document changed since it was
       read, the lines of today's text no claim cites: a claim read at an earlier commit cites the lines where its quote is found today, by the
       named tests "exact" and "white space") into <out>/docs-unread.txt and prints the counts of documents, lines, pieces and readers.
+  python3 -m tools.kgraph.read_driver left-out --all-unread | --doc <repo>:<path>[#L<a>-L<b>] | --docs-file F
+      lists what the plan does not offer: each line of an uncited stretch that holds fewer than six words in all (no quote of six words can stand
+      on it: a reader writes no claim on a [shown] line) as `KEPT ON RECORD <document> L<n>: "<the words>" (...): <reason>`, and each stretch of
+      blank or rule lines as `LEFT OUT`. Nothing is dropped in silence and none is called read: the stretch is set aside by the document's own
+      text and the claims' lines, worked out at every plan, so when a neighbouring line stops being cited (or the document changes) the stretch
+      holds more words and is offered again.
   python3 -m tools.kgraph.read_driver take-all --dir <dir> --transcripts <folder | NNNN=file ...> --out <graph/reads folder>
       `extract take` for every dealt piece, from its own reader's transcript; one line a piece, taken (with its claims) or refused (with
       the reason); never stops at a refusal; a refused piece is listed to be read again. A taken piece is written as
@@ -82,7 +88,17 @@ def _unread_ranges(first: int, last: int, held: list[tuple[int, int]], text_line
         body = text_lines[a - 1:b]
         if all(not x.strip() or _RULE.fullmatch(x) for x in body):
             kinds = "blank lines" if all(not x.strip() for x in body) else "blank lines and rule lines"
-            left.append({"first": a, "last": b, "reason": f"{b - a + 1} uncited line(s), only {kinds}: nothing to read"})
+            left.append({"first": a, "last": b, "kind": "blank", "reason": f"{b - a + 1} uncited line(s), only {kinds}: nothing to read"})
+            continue
+        words = sum(len(x.split()) for x in body if x.strip() and not _RULE.fullmatch(x))
+        if words < extract.MIN_QUOTE_WORDS:
+            # A quote is copied from the lines a claim cites and a reader writes no claim on a line marked [shown], so a quote stands on
+            # uncited lines only: a stretch of fewer than six words in all cannot carry one. Kept on record, with its words, not offered.
+            left.append({"first": a, "last": b, "kind": "short", "words": words,
+                         "lines": [{"line": n, "words": text_lines[n - 1].strip(), "count": len(text_lines[n - 1].split())}
+                                   for n in range(a, b + 1) if text_lines[n - 1].strip()],
+                         "reason": f"{b - a + 1} uncited line(s) holding {words} word(s) in all, fewer than six: no quote of six words can stand "
+                                   "on them; kept on record, offered again when a neighbouring line stops being cited (the stretch then holds more)"})
         else:
             out.append((a, b))
     return out, left
@@ -460,6 +476,10 @@ def main(argv=None) -> int:
     p.add_argument("--pieces-per-reader", type=int)
     p.add_argument("--first-run", type=int, required=True)
     p.add_argument("--only-unread", action="store_true")
+    p = sub.add_parser("left-out")
+    p.add_argument("--doc", help="<repo>:<path>[#L<a>-L<b>] (the unread lines of it)")
+    p.add_argument("--docs-file")
+    p.add_argument("--all-unread", action="store_true", help="every document not read whole, every changed document's unread lines")
     p = sub.add_parser("take-all")
     p.add_argument("--dir", required=True)
     p.add_argument("--transcripts", nargs="+", required=True, help="a folder of run-NNNN.jsonl[.gz], or NNNN=<file> for each reader")
@@ -510,6 +530,29 @@ def main(argv=None) -> int:
                   f"beside lines unread {r['lines_unread']} (lines shown only so an entry is whole, marked [shown]: {r['lines_shown']}); the deal:")
             for run, names in r["deal"].items():
                 print(f"  {run}: " + (", ".join(names) or "no piece"))
+        elif a.verb == "left-out":
+            if sum(bool(x) for x in (a.doc, a.docs_file, a.all_unread)) != 1:
+                raise schema.Refused("exactly one of --doc, --docs-file and --all-unread is given")
+            n_short = n_blank = 0
+            if a.all_unread:
+                lefts = [(f"{x['repo']}:{x['path']}", x["left_out"]) for x in unread_documents(store, dirs)["documents"]]
+            else:
+                specs = [a.doc] if a.doc else [x.strip() for x in Path(a.docs_file).read_text(encoding="utf-8").splitlines() if x.strip()]
+                lefts = []
+                for spec in specs:
+                    repo, path, first, last, text_lines = _spec(dirs, spec)
+                    src = extract.source_node(repo, dirs[repo], path)
+                    lefts.append((f"{repo}:{path}", _unread_ranges(first, last, _held_lines(store, src["id"], src["attrs"]["commit"]), text_lines)[1]))
+            for doc, left in lefts:
+                for l in left:
+                    if l.get("kind") == "short":
+                        for x in l["lines"]:
+                            n_short += 1
+                            print(f"KEPT ON RECORD {doc} L{x['line']}: \"{x['words']}\"  ({x['count']} word(s); the stretch L{l['first']}-L{l['last']} holds {l['words']}): {l['reason']}")
+                    else:
+                        n_blank += 1
+                        print(f"LEFT OUT {doc} L{l['first']}-L{l['last']}: {l['reason']}")
+            print(f"{n_short} line(s) kept on record for holding fewer than six words in an uncited stretch; {n_blank} stretch(es) of blank or rule lines left out")
         elif a.verb == "take-all":
             res = take_all(Path(a.dir), a.transcripts, Path(a.out))
             for x in res:
