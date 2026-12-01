@@ -6,7 +6,7 @@ on its side), the 60-second dipole's and the 20-second exhaustion line's side re
 values), and what the quote did next from that tick (the stored `after.` columns, known only afterwards; the best bid for a buy fire, the best ask for a sell fire, with the
 fire or against it). Then, each trade day its own and side by side, counts only: by rule, the quote's next change with or against the fire; the same inside dipole with
 and inside dipole against; and how many fires are followed by a historic trade on their side (the next trade of the stretch's end).
-The `lean` file lays the larger word of each day beside its counts; `too few to say` stands where any trade day's cell holds fewer than five fires for each of its values (the floor of five is a choice of ours, not a figure of Greg's).
+The `lean` file lays the larger word of each day beside its counts; `too few to say` stands where any trade day's cell holds fewer fires in all than five times the number of values (the floor of five is a choice of ours, not a figure of Greg's).
 Research only; PROVISIONAL AND GROSS; nothing is coded as a rule or option from it.
 
     python3 -m tools.decider.research_uncovered_fires --rows-root /home/user/out/rows --out <a folder>
@@ -44,7 +44,7 @@ BASE_HEAD = ("THE BASE (P13). `most rules lean with` is NOT a finding until it i
              "that side; (c) is each rule's own fires with a historic trade open (the fires this program leaves out of its lines), with and against. Nothing is averaged: each is its own count. "
              "`research-uncovered-fires-lean-against-base.csv` writes, for each rule, side and trade day, the four counts (the rule's with / against, the base's with / against) and says above the base, "
              "below it, or the same share, by cross-multiplying those counts (the rule's with times the base's total against the base's with times the rule's total); no band is chosen, so `the same share` "
-             "means exactly equal. A fire whose word is `buy+sell` is one fire on both sides: it has ONE line (side `buy+sell`), is counted in its own column (`fires_on_both_sides_<day>`) and is in no with / against cell and in no base. `too few to say` stands where the rule's cell or the base's cell holds fewer than five trades for each of its two values (ten; the floor of five is a choice of ours, not a figure of Greg's). `the same side of the base on all three trade days` is `yes` only "
+             "means exactly equal. A fire whose word is `buy+sell` is one fire on both sides: it has ONE line (side `buy+sell`), is counted in its own column (`fires_on_both_sides_<day>`) and is in no with / against cell and in no base. `too few to say` stands where the rule's cell or the base's cell holds fewer trades in all than five times the number of values (ten for two values; the floor of five is a choice of ours, not a figure of Greg's). `the same side of the base on all three trade days` is `yes` only "
              "where all three trade days stand on the same side of their own trade day's base (a).\n")
 
 

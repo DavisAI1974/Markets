@@ -19,7 +19,7 @@ from tools.decider import research_rules_pieces as rp
 
 QUOTE_WORDS = ("with", "against", "none")
 FLOOR = 5
-FLOOR_NOTE = ("`too few to say` stands where any trade day's cell holds fewer than the floor of five trades for each of its values (a cell of two values needs ten trades, of three values fifteen): "
+FLOOR_NOTE = ("`too few to say` stands where any trade day's cell holds fewer trades than the floor of five times the number of values in all (five times the number of values in all: two values need ten trades in all, three fifteen; one value may hold none of them; this is what the code compares): "
               "the floor is a choice of ours (reviewer 471), not a figure of Greg's, and is written here so it can be changed in one place")
 
 

@@ -45,6 +45,7 @@ import pyarrow.parquet as pq
 from root import checks
 from tools.decider import research_rules_pieces as rp
 from tools.decider import research_tail_reads as trd
+from tools.decider import research_tick_reads as tr
 
 DAYS = ("20231002", "20231003", "20231017")
 MOMENTS = ("tick before the start", "start of the hump it began in", "start of the hump before that", "end of the trade before")
@@ -52,9 +53,7 @@ LINES = (("dipole 60s", "lean-60s", "flow"), ("exhaustion 20s", "line-20s", "flo
          ("20s flow sum", "line-20s", "sum"))
 AGAINST = (("direction", "direction"), ("third by ticks", "third_by_ticks"), ("kind of ending", "kind_of_ending"))
 AMOUNT_WORDS = ("low", "middle", "high")
-FLOOR = 5
-FLOOR_NOTE = ("the floor of five: `too few to say` stands where any trade day's cell holds fewer than five trades for each of its values (two values need ten trades, three fifteen); "
-              "the floor is a choice of ours (reviewer 471), not a figure of Greg's")
+FLOOR, FLOOR_NOTE = tr.FLOOR, tr.FLOOR_NOTE        # one floor, one note, in research_tick_reads
 AM_DAY = "amount placed among the day's trades, known only afterwards"          # placed among every trade of the trade day, later ones included
 AM_BEFORE = "amount placed among the trades before this one"    # placed among the trades of the direction that came before this one only
 AM_ITSELF = "amount itself"

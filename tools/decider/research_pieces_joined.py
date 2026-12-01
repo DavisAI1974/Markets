@@ -49,7 +49,7 @@ HEAD = ("READ FIRST\n"
         "How a close's side is decided: the union of that rule's fires since its previous close; a close with nothing fired before it has no side; a `buy+sell` word counts on both sides.\n"
         "'" + WENT_ON + "' is, by construction, the first part plus the middle part of where the first exit piece spoke (so 1,375 + 202 and the like): it is not a second finding. "
         "The count that is not by construction is the ticks after the first exit piece, in thirds of that count (what `" + TICKS_AFTER + "` holds).\n"
-        "A `yes` or `no` for the larger third being the same is written only where every trade day's cell holds at least five trades for each of its three values (fifteen trades; "
+        "A `yes` or `no` for the larger third being the same is written only where every trade day's cell holds at least five times the number of values in all (fifteen trades for three values; "
         "the floor of five is a choice of ours, not a figure of Greg's); else `too few to say`. Counts only.\n")
 
 
