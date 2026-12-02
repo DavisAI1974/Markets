@@ -139,16 +139,46 @@ def test_g3_a_stretch_of_six_words_or_more_is_offered_and_a_short_line_beside_a_
 
 # ---- H5 (reviewer 911): a quote found in more than one place of today's text is listed with every place, not given its first ----
 def test_h5_a_quote_in_several_places_cites_none_of_them_and_is_listed_with_every_place(world):
+    """R27 (reviewer 911): EVERY quote of the real record that stands in several places is checked (nothing is sampled): every place is found by an
+    independent search of the text, and no place's lines are cited by this claim (a place's line may be cited by ANOTHER claim, and then it is in
+    `cited`: those are counted and each is shown to be another claim's)."""
     store, dirs, text, cited, base = world
+    src = extract.source_node("markets-data", dirs["markets-data"], DOC)
+    now = src["attrs"]["commit"]
     un = read_driver.unread_documents(store, dirs)
     doc = next(d for d in un["documents"] if d["path"] == DOC)
     several = doc["several_places"]
     assert several and doc["located"]["in more than one place"] == len(several)             # the real record holds quotes in two places or more
     whole = "\n".join(text)
-    for q in several[:200]:
-        every = [i for i in range(len(whole)) if whole.startswith(q["quote"], i)] if q["test"] == "exact" and len(q["quote"]) < 400 else None
-        assert len(q["places"]) >= 2 and all(a <= b for a, b in q["places"])
-        if every is not None:
-            assert len(q["places"]) == len(every)                                         # every place the quote stands, none left off the list
+    starts = [0]
+    for ln in text:
+        starts.append(starts[-1] + len(ln) + 1)
+    import bisect
+    others = {}                                                                             # a line -> the claims that cite it from their own place
+    for c in store.nodes("Claim"):
+        a_ = c["attrs"]
+        if a_.get("source") == src["id"] and str(a_.get("source_commit", "")) == now:
+            for n in range(a_["line_start"], a_["line_end"] + 1):
+                others.setdefault(n, set()).add(c["id"])
+    exact = 0
+    for q in several:
+        assert len(q["places"]) >= 2 and all(a_ <= b_ for a_, b_ in q["places"])
+        if q["test"] == "exact":
+            exact += 1
+            ks, k = [], whole.find(q["quote"])
+            while k >= 0:
+                ks.append(k)
+                k = whole.find(q["quote"], k + 1)
+            found = [(bisect.bisect_right(starts, k), bisect.bisect_right(starts, k + len(q["quote"]) - 1)) for k in ks]
+            assert q["places"] == found                                                     # every place the quote stands, none left off the list
+    assert exact > 0
+    # the lines the located claims cite: none of them is a place of a several-places quote because of THAT claim
+    from tools.kgraph.read_driver import _located_detail
+    cited2, n2, several2 = _located_detail(store, src["id"], now, text)
+    assert cited2 == cited and len(several2) == len(several)
+    claims = {c["id"]: c for c in store.nodes("Claim")}
+    for q in several:
+        mine = claims[q["claim"]]["attrs"]
+        assert mine["source"] == src["id"]
     line = read_driver._several_line("markets-data:" + DOC, several[0])
-    assert several[0]["claim"] in line and all(f"L{a}-L{b}" in line for a, b in several[0]["places"])
+    assert several[0]["claim"] in line and all(f"L{a_}-L{b_}" in line for a_, b_ in several[0]["places"])

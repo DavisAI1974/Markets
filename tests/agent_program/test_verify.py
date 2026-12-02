@@ -610,18 +610,16 @@ def _cli_out(w):
     return b.getvalue().splitlines()
 
 
-def test_open_conflicts_are_held_to_eight_per_cent_of_the_budget_and_say_how_many_are_not_shown(w):
+def test_open_conflicts_are_all_given_at_any_budget(w):
+    """(Was: held to eight per cent of the budget and says how many are not shown.) No budget cuts the open conflicts: every line at every budget."""
     cid, l = _seen_link(w)
     s = fresh(w)
     full = verify.conflicts_lines(s)
     assert len(full) >= 1
-    one = verify.open_conflicts_lines(s, 100000)
-    assert all(x in one for x in full) and not one[-1].startswith("- " + str(len(full)) + " more")
-    tiny = verify.open_conflicts_lines(s, 10)            # 8 per cent of 40 characters: none of the lines fits
-    assert not any(x in tiny for x in full)
-    assert tiny[-1].startswith(f"- {len(full)} more not shown") and "python3 -m tools.kgraph.defend conflicts" in tiny[-1]
-    mid_chars = int((len(full[0]) + 1) / 0.08 / kcontext.CHARS_PER_TOKEN) + 2
-    assert full[0] in verify.open_conflicts_lines(s, mid_chars)
+    for budget in (None, 0, 10, 100000):
+        out = verify.open_conflicts_lines(s, budget)
+        assert out == ["", "OPEN CONFLICTS:"] + full, budget
+        assert not any("more not shown" in x for x in out)
 
 
 def test_each_registered_claim_is_shown_with_its_place_in_the_process_in_plain_words(w):

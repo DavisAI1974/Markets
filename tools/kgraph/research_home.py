@@ -1,0 +1,273 @@
+"""The one research file in the graph (Greg, 2026-12-01: "whatever file they go into should be the only file that we use for the research results so we
+don't waste time and effort relitigating things"; "Do your graph plan.").
+
+`ALL_RESEARCH_IN_ONE_PLACE.md` is the only file used for research results. Nothing is deleted from the graph and no claim is set over another: a result has
+ONE home, and the older copies of it say where it went. A claim that is an older copy is MARKED: one MEMBER_OF link from the claim to the one file's
+document node (the Source node), with the reason in words and the entry id of the one file where its origin pointer names one. A marked claim stays in the
+graph, addressable by its id, and `grounding` still follows it to its file and line; the text built from the graph does not write it as a line and says at
+its foot how many it left out of each document.
+
+WHICH CLAIMS, decided from the files themselves (no list is typed here):
+  (a) every claim of a document that carries, at its head (its first 20 lines), the line `> RESEARCH RESULTS ARE KEPT IN ONE FILE`, the document as it
+      stands at its current commit (a claim read before the line was written is still a copy of what the line is about);
+  (b) every claim of the decisions file whose source lines fall inside one line range the one file names as an entry's origin (`Record: DEC L10396-10491,
+      L10500-10553` and the like: every `DEC L<a>-<b>` and `DEC L<a>`, and the `L<c>-<d>` after it in the same list), the lines read as they stood at the
+      commit the one file names for them (`line numbers as of markets-data <commit>`): a claim read at that commit uses its own lines; a claim read at
+      another is found there by its quote (whole, once); a claim not found once is listed, not marked.
+  NEVER MARKED (left, listed with the reason, and in every text as it is): a claim whose `said_by` names Greg in any form, or whose text or quote names him, or
+  whose kind is a decision; and every claim whose kind is not a RESULT: only `measurement` is taken as one.
+
+  python3 -m tools.kgraph.research_home mark [--data D] [--graph-dir G] [--list FOLDER]
+      refuses until the one file has been read into the graph at its current commit (so no result is ever without a home in the text); makes the marks;
+      prints how many it marked for each document; writes the list (one JSON line each) to FOLDER/research-home-marks-<n>.jsonl. Run again it writes no
+      link and no new list (the same marks, no doubles).
+  python3 -m tools.kgraph.research_home list [--data D] [--graph-dir G]     what would be marked, and what is left and why; writes nothing
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import json
+import re
+import sys
+from pathlib import Path
+
+from . import schema
+from .extract import git_text, repo_dirs, source_node
+from .sources import code_stamp, link
+from .store import GraphStore
+
+WORK = "tasks/family-research-20261022/research-union-current"
+HOME = f"{WORK}/ALL_RESEARCH_IN_ONE_PLACE.md"
+DEC = f"{WORK}/root-redesign-20261116/ROOT_GAMEPLAN_DECISIONS.md"
+HEAD_LINE = "> RESEARCH RESULTS ARE KEPT IN ONE FILE"
+HEAD_LINES = 20
+RULE = "research result, kept in ALL_RESEARCH_IN_ONE_PLACE.md since 2026-12-01, Greg's word"
+KEPT_IN = "ALL_RESEARCH_IN_ONE_PLACE.md"
+
+_DEC_LIST = re.compile(r"DEC\s+((?:L\d+(?:-\d+)?)(?:\s*,\s*L\d+(?:-\d+)?)*)")
+_RANGE = re.compile(r"L(\d+)(?:-(\d+))?")
+_ENTRY = re.compile(r"^- ([A-Z]+-\d+)\b")
+_AS_OF = re.compile(r"line numbers as of markets-data `([0-9a-f]{7,40})`")
+
+
+def dec_pointers(home_lines: list[str]) -> tuple[str | None, list[tuple[int, int, str | None, int]]]:
+    """(the commit the one file says its DEC line numbers are of, [(first, last, the entry id the pointer stands in, the line of the pointer)])."""
+    commit = None
+    for l in home_lines:
+        m = _AS_OF.search(l)
+        if m:
+            commit = m.group(1)
+            break
+    out = []
+    entry = None
+    for n, l in enumerate(home_lines, 1):
+        m = _ENTRY.match(l)
+        if m:
+            entry = m.group(1)
+        for lst in _DEC_LIST.finditer(l):
+            for r in _RANGE.finditer(lst.group(1)):
+                a = int(r.group(1))
+                b = int(r.group(2)) if r.group(2) else a
+                out.append((a, b, entry, n))
+    return commit, out
+
+
+def _head_of(repo_dir, commit: str, path: str) -> str:
+    """The first lines of a file as it stood at a commit (bytes read with replacement: a source that is not text has no head line)."""
+    import subprocess
+    r = subprocess.run(["git", "-C", str(repo_dir), "show", f"{commit}:{path}"], capture_output=True)
+    return r.stdout.decode("utf-8", errors="replace") if r.returncode == 0 else ""
+
+
+def _head_carries(text: str) -> bool:
+    return any(l.startswith(HEAD_LINE) for l in text.splitlines()[:HEAD_LINES])
+
+
+def _flat(text_lines: list[str]):
+    text = "\n".join(text_lines)
+    starts = [0]
+    for ln in text_lines:
+        starts.append(starts[-1] + len(ln) + 1)
+    return text, starts
+
+
+def _place_of(quote: str, text: str, starts: list[int]) -> tuple[int, int] | None:
+    """The lines a quote stands on in a text, found whole and ONCE (exact); None when it is found no time or more than once."""
+    if not quote:
+        return None
+    k = text.find(quote)
+    if k < 0 or text.find(quote, k + 1) >= 0:
+        return None
+    return bisect.bisect_right(starts, k), bisect.bisect_right(starts, k + len(quote) - 1)
+
+
+RESULT_KINDS = ("measurement",)     # a counted or measured figure, with its units and what it was measured on: a RESULT. Every other kind is left (below).
+_GREG = re.compile(r"\bGreg\b")
+
+
+def left_reason(a: dict) -> tuple[str, str] | None:
+    """None when a claim may be marked; else (why code, the reason in words). A claim is LEFT, never marked, where (1) its `said_by` names Greg in any form
+    ("Greg", "Greg Davis, 2026-11-29, as recorded ...", "Markets CLAUDE.md ... quotes Greg ..."), or (2) its text or quote names him, or (3) its kind is a
+    decision, or (4) its kind is not a kind of result: only `measurement` is taken as a result; a rule, a statement of state, a plan, a question, a slip
+    and a definition are left, and so is any kind this code does not know. A claim left stays in every text as it is."""
+    if _GREG.search(a.get("said_by") or ""):
+        return "said_by_greg", "said_by names Greg: his words are never marked"
+    if _GREG.search((a.get("text") or "") + " " + (a.get("quote") or "")):
+        return "names_greg", "its text or quote names Greg (it may restate his words): left"
+    kind = a.get("statement_kind")
+    if kind == "decision":
+        return "decision", "a decision (it may be his, and it stands beside the result): left"
+    if kind not in RESULT_KINDS:
+        return "kind", f"its kind is {kind!r}, not a result (only a measurement is taken as a result): left"
+    return None
+
+
+def due(store: GraphStore, dirs: dict) -> dict:
+    """What would be marked and what is left: {"marks": [...], "greg": [...], "not_located": [...], "documents": {...}, "home": {...}}. Nothing is written."""
+    root = Path(dirs["markets-data"])
+    home = source_node("markets-data", root, HOME)
+    home_lines = (root / HOME).read_text(encoding="utf-8").splitlines()
+    dec_commit, pointers = dec_pointers(home_lines)
+    claims = store.nodes("Claim")
+    marks, left, not_located = [], [], []
+    # (a) the documents that carry the head line
+    heads, skipped = {}, []
+    for src in store.nodes("Source"):
+        a = src["attrs"]
+        parts = src["id"].split(":", 2)
+        repo, path = (parts[1], a.get("path")) if len(parts) == 3 else (None, None)
+        if not repo or not path or repo not in dirs or src["id"] == home["id"]:
+            continue
+        if not (Path(dirs[repo]) / path).exists():
+            continue
+        try:
+            cur = source_node(repo, dirs[repo], path)
+        except RuntimeError as e:
+            skipped.append({"document": path, "why": str(e)})
+            continue
+        if _head_carries(_head_of(dirs[repo], cur["attrs"]["commit"], path)):
+            heads[src["id"]] = path
+    # (b) the decisions file's claims inside a pointer's range
+    dec_src = source_node("markets-data", root, DEC)["id"]
+    dec_text = dec_flat = dec_starts = None
+    if dec_commit and pointers:
+        dec_text, dec_starts = _flat(git_text(root, dec_commit, DEC).splitlines())
+    per_doc: dict[str, int] = {}
+    for c in claims:
+        a = c["attrs"]
+        sid = a.get("source")
+        if sid in heads:
+            row = {"claim": c["id"], "document": heads[sid], "why": "its document carries the head line " + HEAD_LINE, "entries": []}
+        elif sid == dec_src and dec_text is not None:
+            if str(a.get("source_commit", "")).startswith(dec_commit[:7]):
+                place = (a["line_start"], a["line_end"])
+            else:
+                place = _place_of(a.get("quote") or "", dec_text, dec_starts)
+            if place is None:
+                q = a.get("quote") or ""
+                n_at = dec_text.count(q) if q else 0
+                not_located.append({"claim": c["id"], "document": DEC,
+                                    "why": (f"its quote stands in more than one place of the decisions file as it stood at {dec_commit}, so its place there is not told" if n_at > 1
+                                            else f"its quote is not in the decisions file as it stood at {dec_commit} (it was written after, so no pointer of the one file names it)")})
+                continue
+            inside = [p for p in pointers if p[0] <= place[0] and place[1] <= p[1]]
+            if not inside:
+                continue
+            row = {"claim": c["id"], "document": DEC, "why": f"its lines {place[0]}-{place[1]} (of {dec_commit}) fall inside a range the one file names as an entry's origin",
+                   "entries": sorted({p[2] for p in inside if p[2]})}
+        else:
+            continue
+        why = left_reason(a)
+        if why:
+            left.append({**row, "left_for": why[0], "why": why[1], "statement_kind": a.get("statement_kind")})
+            continue
+        marks.append(row)
+        per_doc[row["document"]] = per_doc.get(row["document"], 0) + 1
+    greg = [x for x in left if x["left_for"] in ("said_by_greg", "names_greg")]
+    return {"marks": marks, "left": left, "greg": greg, "not_located": not_located, "documents": per_doc, "skipped_documents": skipped,
+            "home": {"source": home["id"], "commit": home["attrs"]["commit"], "dec_commit": dec_commit, "pointers": len(pointers)}}
+
+
+def _home_read(store: GraphStore, home: dict) -> int:
+    return sum(1 for c in store.nodes("Claim")
+               if c["attrs"].get("source") == home["id"] and str(c["attrs"].get("source_commit", "")) == home["attrs"]["commit"])
+
+
+def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
+    """Mark every claim `due` names. Refused, with nothing written, until the one file is read into the graph at its current commit."""
+    root = Path(dirs["markets-data"])
+    home = source_node("markets-data", root, HOME)
+    n = _home_read(store, home)
+    if n == 0:
+        raise schema.Refused(f"{HOME} has not been read into the graph at its current commit ({home['attrs']['commit'][:10]}): no claim of the graph stands on it, "
+                             "so a result marked as kept there would have no home in the text. Read it first (read_driver plan-read, take-all, load-all).")
+    d = due(store, dirs)
+    edges = [link("MEMBER_OF", m["claim"], home["id"], rule=RULE, why=m["why"], kept_in=KEPT_IN, entries=m["entries"], document=m["document"])
+             for m in d["marks"]]
+    res = store.write([], edges, written_by=code_stamp("tools.kgraph.research_home"))
+    listed = None
+    if list_to is not None:
+        body = "".join(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n" for m in d["marks"] + [{**g, "left": True} for g in d["left"]]
+                       + [{**x, "left": True} for x in d["not_located"]])
+        folder = Path(list_to)
+        folder.mkdir(parents=True, exist_ok=True)
+        files = sorted(folder.glob("research-home-marks-*.jsonl"), key=lambda p: int(re.search(r"-(\d+)\.jsonl$", p.name).group(1)))
+        if files and files[-1].read_text(encoding="utf-8") == body:
+            listed = files[-1]
+        else:
+            listed = folder / f"research-home-marks-{(int(re.search(r'-(\d+)[.]jsonl$', files[-1].name).group(1)) + 1) if files else 1}.jsonl"
+            listed.write_text(body, encoding="utf-8")
+    return {"marked": len(edges), "by_document": d["documents"], "greg_left": len(d["greg"]), "left_by_reason": {k: sum(1 for x in d["left"] if x["left_for"] == k) for k in ("said_by_greg", "names_greg", "decision", "kind")},
+            "left_by_document": {doc: sum(1 for x in d["left"] if x["document"] == doc) for doc in {x["document"] for x in d["left"]}}, "not_located": len(d["not_located"]),
+            "written": res, "list": str(listed) if listed else None, "home_claims": n}
+
+
+def kept(store: GraphStore) -> dict[str, dict]:
+    """claim id -> the mark (its link's attrs) for every claim marked as an older copy of a result kept in the one file."""
+    def make():
+        return {e["src"]: dict(e["attrs"], home=e["dst"]) for e in store.edges("MEMBER_OF") if e["attrs"].get("kept_in")}
+    return store.memo("research_home: kept", make)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--data")
+    ap.add_argument("--markets")
+    ap.add_argument("--platform")
+    ap.add_argument("--graph-dir")
+    sub = ap.add_subparsers(dest="verb", required=True)
+    p = sub.add_parser("mark")
+    p.add_argument("--list", help="a folder: the list of marks is written there as research-home-marks-<n>.jsonl")
+    sub.add_parser("list")
+    a = ap.parse_args(argv)
+    store = GraphStore(a.data, graph_dir=a.graph_dir)
+    dirs = repo_dirs(store.data_root, a.markets, a.platform)
+    try:
+        if a.verb == "mark":
+            r = mark(store, dirs, Path(a.list) if a.list else None)
+            for doc, n in sorted(r["by_document"].items()):
+                print(f"{n:6d} claims marked  {doc}")
+            for doc, n in sorted(r["left_by_document"].items()):
+                print(f"{n:6d} claims left  {doc}")
+            print(f"{r['marked']} claims marked in all; left: {r['left_by_reason']['said_by_greg']} whose said_by names Greg, {r['left_by_reason']['names_greg']} whose text or quote names him, "
+                  f"{r['left_by_reason']['decision']} decisions, {r['left_by_reason']['kind']} of a kind that is not a result; {r['not_located']} not located and left; links written {r['written']}")
+            if r["list"]:
+                print(f"the list is in {r['list']}")
+        else:
+            d = due(store, dirs)
+            for doc, n in sorted(d["documents"].items()):
+                print(f"{n:6d} claims would be marked  {doc}")
+            by = {k: sum(1 for x in d["left"] if x["left_for"] == k) for k in ("said_by_greg", "names_greg", "decision", "kind")}
+            print(f"{len(d['marks'])} in all; left: {by['said_by_greg']} whose said_by names Greg, {by['names_greg']} whose text or quote names him, {by['decision']} decisions, "
+                  f"{by['kind']} of a kind that is not a result; {len(d['not_located'])} not located and left; the one file's origin pointers: {d['home']['pointers']} "
+                  f"(DEC lines of {d['home']['dec_commit']})")
+    except schema.Refused as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

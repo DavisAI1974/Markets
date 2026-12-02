@@ -791,9 +791,21 @@ def _challenge(store: GraphStore, claim_id: str, challenge_file, run: str, brief
     return res
 
 
+def evaluations_on(store: GraphStore, claim_id: str) -> list[dict]:
+    """Every Evaluation that EVALUATES a claim, in the links' own order. The EVALUATES links are read once for the links as they stand
+    (`GraphStore.memo`), not once for each claim asked about (a text that names a hundred registered claims read them a hundred times)."""
+    def make():
+        by: dict[str, list[dict]] = {}
+        for x in store.edges("EVALUATES"):
+            e = store.node(x["src"])
+            if e:
+                by.setdefault(x["dst"], []).append(e)
+        return by
+    return list(store.memo("defend: evaluations by claim", make).get(claim_id, []))
+
+
 def challenges_of(store: GraphStore, claim_id: str) -> list[dict]:
-    return [e for e in (store.node(x["src"]) for x in store.edges("EVALUATES") if x["dst"] == claim_id)
-            if e and e["attrs"].get("rubric") == RUBRIC]
+    return [e for e in evaluations_on(store, claim_id) if e["attrs"].get("rubric") == RUBRIC]
 
 
 def show(store: GraphStore, claim_id: str, run: str | None = None) -> str:

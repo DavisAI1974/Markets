@@ -178,3 +178,26 @@ def test_r22_a_count_is_not_given_to_two_pieces_of_a_deal_that_share_a_line_rang
 def test_ra_the_brief_says_a_line_number_is_the_number_printed_at_the_start_of_the_line_never_counted():
     head = " ".join(extract.BRIEF_HEAD.split())
     assert "the number printed at the start of that line" in head and "(the `<n>|` prefix)" in head and "never count lines yourself" in head
+
+
+# ---- X1: a malformed block BEFORE or BETWEEN whole blocks of one message ----
+def test_x1_a_malformed_block_before_a_whole_block_in_the_same_message_is_named_and_blocks_the_asked_piece(r621, tmp_path):
+    d, rows, texts, ids = r621
+    rr = clone(rows)
+    for k in texts[1:]:                                                                    # change: only the first real message (three whole blocks) is kept as an answer
+        rr[k[0]]["message"]["content"][k[1]]["text"] = "no claims here"
+    i, j = texts[0]
+    whole = rr[i]["message"]["content"][j]["text"]
+    bad = '{"pieces": [{"piece": "%s", "claims": [{"line_start": 1,},]}]}' % ids[1]
+    rr[i]["message"]["content"][j]["text"] = bad + "\n" + whole                            # change: a malformed block for the second piece written BEFORE the three whole blocks
+    f = write(tmp_path, rr, "before.jsonl")
+    with pytest.raises(schema.Refused) as e:
+        extract.take(f, pf(tmp_path, [ids[1]], "pb"), tmp_path / "ob.json")
+    assert "does not parse" in str(e.value) and "before the first whole block" in str(e.value)
+    got = extract.take(f, pf(tmp_path, [ids[0]], "pa"), tmp_path / "oa.json")           # the first piece's whole block is taken: the malformed block names another piece
+    assert got.unparsed and got.unparsed[0][1] == [ids[1].rsplit("#", 1)[-1]]
+    nameless = '{"pieces": [ ,]}'
+    rr[i]["message"]["content"][j]["text"] = whole.replace("}\n{", "}\n" + nameless + "\n{", 1) if "}\n{" in whole else nameless + whole    # change: a nameless malformed block between whole blocks
+    f2 = write(tmp_path, rr, "between.jsonl")
+    with pytest.raises(schema.Refused):
+        extract.take(f2, pf(tmp_path, [ids[0]], "pc"), tmp_path / "oc.json")

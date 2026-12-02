@@ -72,7 +72,21 @@ def _read_bytes(path: Path) -> bytes:
 
 
 def _lines(raw: bytes) -> list:
-    return [json.loads(x) for x in raw.decode("utf-8").splitlines() if x.strip()]
+    return _split(raw)[0]
+
+
+def _split(raw: bytes) -> tuple[list, list]:
+    """(the lines that parse as JSON, the lines that do not as (line number, the line as it is)). A line that does not parse is kept as it is (the
+    transcript's bytes are kept whole by `keep`), counted and said so, and the rest is read: it stops nothing."""
+    ok, bad = [], []
+    for n, x in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+        if not x.strip():
+            continue
+        try:
+            ok.append(json.loads(x))
+        except ValueError:
+            bad.append((n, x))
+    return ok, bad
 
 
 def _ts(s: str) -> datetime:
@@ -80,7 +94,7 @@ def _ts(s: str) -> datetime:
 
 
 def figures_of(raw: bytes) -> dict:
-    lines = _lines(raw)
+    lines, bad = _split(raw)
     brief = ""
     if lines:
         c = (lines[0].get("message") or {}).get("content")
@@ -147,8 +161,15 @@ def figures_of(raw: bytes) -> dict:
         "input_tokens": fresh + written + read, "model_replies": len(usage),
         "tool_calls": len(others), "hand_backs": len(hand_backs), "sub_agent_calls": len(subs),
         "first": iso(first), "last": iso(last), "wall_clock_ms": wall,
+        **({"unparsed_lines": len(bad), "unparsed_line_numbers": [n for n, _ in bad]} if bad else {}), "_unparsed": bad,
         "_sha256": hashlib.sha256(raw).hexdigest(), "_hand_backs": hand_backs, "_text_before_last_hand_back": text_before_hb, "_texts": texts, "_lines": lines,
     }
+
+
+def _say_unparsed(f: dict) -> None:
+    if f.get("_unparsed"):
+        print(f"NOTE: {len(f['_unparsed'])} line(s) of the transcript do not parse as JSON (line {', '.join(str(n) for n, _ in f['_unparsed'])}): "
+              "kept as they are in the kept bytes, counted, not read for figures; the rest was read")
 
 
 def _public(f: dict) -> dict:
@@ -256,13 +277,16 @@ def _records(base: Path) -> list:
 
 
 def cmd_figures(a):
-    print(json.dumps(_public(figures_of(_read_bytes(a.transcript))), indent=1))
+    f = figures_of(_read_bytes(a.transcript))
+    _say_unparsed(f)
+    print(json.dumps(_public(f), indent=1))
 
 
 def cmd_append(a):
     base = _paper(a.data)
     raw = _read_bytes(a.transcript)
     f = figures_of(raw)
+    _say_unparsed(f)
     later = _earlier_ids(a)
     tie_note = _tie(f, a.run, a.agent_id, base, later)
     if later is None:
@@ -373,7 +397,7 @@ def _append_later_start(a, base: Path, raw: bytes, f: dict, later: list, agent_t
     if plan_path.exists():
         line["plan"] = f"run-plans/run-{a.run:04d}.json"
     line.update({"why_kept": "said out loud with --later-start: the recorder ties one run to one agent id, and the run was started again",
-                 "transcript": f"transcripts/{gz.name}", "transcript_sha256": sha, "transcript_bytes": len(raw), "transcript_lines": len(f["_lines"]),
+                 "transcript": f"transcripts/{gz.name}", "transcript_sha256": sha, "transcript_bytes": len(raw), "transcript_lines": len(f["_lines"]) + len(f["_unparsed"]),
                  "tokens_reported": a.tokens_reported, "input_tokens": f["input_tokens"], "output_tokens": f["output_tokens"],
                  "model_replies": f["model_replies"], "tool_calls": f["tool_calls"], "wall_clock_ms": f["wall_clock_ms"],
                  "started_at": f["first"], "ended_at": f["last"], "hand_backs": f["hand_backs"], "agent_type": agent_type,
@@ -423,6 +447,7 @@ def cmd_keep(a):
     base = _paper(a.data)
     raw = _read_bytes(a.transcript)
     f = figures_of(raw)
+    _say_unparsed(f)
     later = _earlier_ids(a)
     tie_note = _tie(f, a.run, a.agent_id, base, later)
     if later is None:
@@ -477,7 +502,7 @@ def cmd_keep(a):
     plan_path = base / "run-plans" / f"run-{a.run:04d}.json"
     plan = json.loads(plan_path.read_text(encoding="utf-8")) if plan_path.exists() else {}
     meta = {"run": a.run, "agent_id": a.agent_id, "session": plan.get("session") or first.get("sessionId"),
-            "bytes": len(raw), "lines": len(f["_lines"]), "sha256": sha,
+            "bytes": len(raw), "lines": len(f["_lines"]) + len(f["_unparsed"]), "sha256": sha,**({"unparsed_lines": len(f["_unparsed"])} if f["_unparsed"] else {}),
             "kept_from": "the session's own sub-agent transcript folder; the gzip holds the file byte for byte"}
     if tie_note:
         meta["tie_note"] = tie_note
