@@ -194,7 +194,7 @@ class Day:
             else:
                 v = np.full(self.N, np.nan)
                 v[self.row_of] = col.to_numpy(float)
-                out[c] = ("amount", v)
+                out[c] = ("amount", _exact32(v))
         b = self.book
         rows = np.array([self.pos[int(t)] for t in b["trade"]])
         lv_all = b["level"].to_numpy()
@@ -217,7 +217,7 @@ class Day:
                     M[r, lv] = col.to_numpy(float)
                     kind = "amount"
                 for l in range(nl):
-                    out[f"book | {side} | level {l} | {field}"] = (kind, M[:, l].copy())
+                    out[f"book | {side} | level {l} | {field}"] = (kind, _exact32(M[:, l].copy()) if kind == "amount" else M[:, l].copy())
         m = self.mbo
         mrows = np.array([self.pos[int(t)] for t in m["trade"]]) if len(m) else np.array([], int)
         keys = m["span"] + " | " + m["action"] + " " + m["side"] + " " + m["where"] + " " + m["what_happened"]
@@ -227,8 +227,14 @@ class Day:
                 v = np.full(self.N, np.nan)
                 v[self.row_of] = 0.0
                 v[mrows[sel]] = m[f][sel].to_numpy(float)
-                out[f"mbo | {key} | {f}"] = ("amount", v)
+                out[f"mbo | {key} | {f}"] = ("amount", _exact32(v))
         return out, aside
+
+
+def _exact32(v):
+    """The same values in half the memory where that is EXACT: a float64 array whose every value (NaN included) is held without a change by float32 is kept as float32; any other is kept as it was. The only reader (Readings) puts it back into float64 columns, value for value."""
+    a = v.astype(np.float32)
+    return a if np.array_equal(a.astype(np.float64), v, equal_nan=True) else v
 
 
 class Readings:

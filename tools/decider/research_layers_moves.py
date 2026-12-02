@@ -541,6 +541,15 @@ def all_states():
     return [("all", "all")] + [(sk, v) for sk in STATES for v in STATE_VALUES[sk]]
 
 
+def read_of_kind(files, column, kind):
+    """The rows of one kind of move from the stored parts, one part in memory at a time (the whole day's book lines of all three kinds at once were 9 GB; used for the book and MBO lines, whose columns come out the same type; the moves' own table is small and is read whole, as a column with a gap in another kind would come out another type): each part is read with the filter, in the parts' order, then joined. The rows and their order are those of reading every part whole and keeping the kind."""
+    t = lay.pa.concat_tables([pq.read_table(f, filters=[(column, "==", kind)]) for f in files], promote_options="permissive")
+    out = t.to_pandas(self_destruct=True)
+    del t
+    lay.pa.default_memory_pool().release_unused()          # the table's memory is given back at once, not held by the reader
+    return out
+
+
 class MoveDay(lay.Day):
     """One kind of move on one trade day, from the lines of this module's run: the moves with a line, each with how it ended (the afterwards table) and its states at the tick before the first step."""
 
@@ -556,10 +565,8 @@ class MoveDay(lay.Day):
         self.has = np.ones(self.N, bool)
         self.row_of = np.arange(self.N)
         self.pos = {int(t): i for i, t in enumerate(self.trade)}
-        book = lay.pa.concat_tables([pq.read_table(f) for f in sorted(glob.glob(str(layers / f"research-layers-moves-{day}-book-part*.parquet")))], promote_options="permissive").to_pandas()
-        mbo = lay.pa.concat_tables([pq.read_table(f) for f in sorted(glob.glob(str(layers / f"research-layers-moves-{day}-mbo-part*.parquet")))], promote_options="permissive").to_pandas()
-        self.book = book[book.move == kind].reset_index(drop=True)
-        self.mbo = mbo[mbo.move == kind].reset_index(drop=True)
+        self.book = read_of_kind(sorted(glob.glob(str(layers / f"research-layers-moves-{day}-book-part*.parquet"))), "move", kind).reset_index(drop=True)
+        self.mbo = read_of_kind(sorted(glob.glob(str(layers / f"research-layers-moves-{day}-mbo-part*.parquet"))), "move", kind).reset_index(drop=True)
         steps = {r["move_number"]: r for r in pq.read_table(layers / AFTERWARDS / f"research-moves-steps-{day}.parquet").to_pylist()}
         self.steps = [steps[int(t)] for t in self.trade]
         b0 = self.book[self.book.level == 0].set_index(["trade", "side"])["size"]
@@ -806,21 +813,24 @@ def lay_merge(groups, out, kinds=KINDS, trade_days=None):
     groups, out = Path(groups) / AFTERWARDS / "groups", Path(out) / AFTERWARDS
     out.mkdir(parents=True, exist_ok=True)
     with _OneDay(trade_days):
-        laid, direction, log = [], [], []
+        log, n_laid, n_direction = [], 0, 0
+        w_laid = w_direction = None                      # the laid tables are written as they are made, a group at a time, not held (14.4 million lines held as tables peaked at 12.7 GB)
         for kind in kinds:
             stem = kind.replace(" ", "_")
-            day_tab = {d: pq.read_table(groups / f"{stem}-{d}.parquet").to_pydict() for d in trade_days}
+            day_tab = {d: pq.read_table(groups / f"{stem}-{d}.parquet") for d in trade_days}            # the columns are read as arrays, not as lists of Python numbers
             meta = {d: json.loads((groups / f"{stem}-{d}.json").read_text()) for d in trade_days}
             specs = [tuple(tuple(x) if isinstance(x, list) else x for x in m["spec"]) for m in meta[trade_days[0]]]
             first = {}
             for d in trade_days:
                 t = day_tab[d]
-                at0 = np.nonzero(np.array(t["spec_index"]) == 0)[0]
-                first[d] = {k: np.array(t[k], object)[at0] for k in ("reading", "kind", "value")}
+                sub = t.filter(pa.array(t.column("spec_index").to_numpy() == 0))
+                first[d] = {k: np.array(sub.column(k).to_pylist(), object) for k in ("reading", "kind", "value")}
             skel = lay.skeleton_of(first, trade_days)
             width = {d: len(first[d]["reading"]) for d in trade_days}
+            ncol = {d: (day_tab[d].column("n_a").to_numpy().astype(np.int32), day_tab[d].column("n_b").to_numpy().astype(np.int32)) for d in trade_days}
+            del day_tab
             for si, spec in enumerate(specs):
-                counts = {d: (np.array(day_tab[d]["n_a"], np.int32)[si * width[d]:(si + 1) * width[d]], np.array(day_tab[d]["n_b"], np.int32)[si * width[d]:(si + 1) * width[d]]) for d in trade_days}
+                counts = {d: (ncol[d][0][si * width[d]:(si + 1) * width[d]], ncol[d][1][si * width[d]:(si + 1) * width[d]]) for d in trade_days}
                 sizes = {d: (meta[d][si]["trades_a"], meta[d][si]["trades_b"]) for d in trade_days}
                 if spec[0] == "start":
                     _t, _k, dr, comp, state = spec
@@ -830,16 +840,20 @@ def lay_merge(groups, out, kinds=KINDS, trade_days=None):
                         extra.append((f"n_same_event_{d}", meta[d][si]["same_exchange_event"]))
                     for k, v in extra:
                         t = t.append_column(k, lay.pa.array([v] * t.num_rows))
-                    laid.append(t)
+                    w_laid = w_laid or pq.ParquetWriter(out / "research-layers-start-laid.parquet", t.schema, compression="zstd")
+                    w_laid.write_table(t)
+                    n_laid += t.num_rows
                     log.append((kind, dr, comp, state, {d: (sizes[d][0], sizes[d][1], meta[d][si]["same_exchange_event"]) for d in trade_days}))
                 else:
                     _t, _k, state = spec
                     t = lay.merge_counts(skel, counts, sizes, trade_days, "up", "down")
                     for k, v in (("move_kind", kind), ("state_kind", state[0]), ("state_value", state[1])):
                         t = t.append_column(k, lay.pa.array([v] * t.num_rows))
-                    direction.append(t)
-        pq.write_table(lay.pa.concat_tables(laid), out / "research-layers-start-laid.parquet", compression="zstd")
-        pq.write_table(lay.pa.concat_tables(direction), out / "research-layers-start-direction.parquet", compression="zstd")
+                    w_direction = w_direction or pq.ParquetWriter(out / "research-layers-start-direction.parquet", t.schema, compression="zstd")
+                    w_direction.write_table(t)
+                    n_direction += t.num_rows
+        w_laid.close()
+        w_direction.close()
         with open(out / "research-layers-start-groups.csv", "w", newline="") as fh:
             w = csv.writer(fh, lineterminator="\n")
             w.writerow(["move_kind", "move_direction", "took_step_number", "state_kind", "state_value"] + [f"{x}_{d}" for d in trade_days for x in ("went_on", "over", "same_exchange_event")])
@@ -855,7 +869,7 @@ def lay_merge(groups, out, kinds=KINDS, trade_days=None):
             w.writerows(own)
         (out / "research-layers-start-READ-FIRST.txt").write_text(START_READ_FIRST + "\n" + lay.DIRECTION_NOTE + "\nCODES: " + json.dumps(lay.CODES) + "\n")
         (out / "research-layers-start-direction-READ-FIRST.txt").write_text("READ FIRST (JOB DIRECTION, from the START readings)\n" + SHAPE_NOTE + "\n" + lay.DIRECTION_NOTE + "\n")
-    return {"research-layers-start-laid.parquet": sum(t.num_rows for t in laid), "research-layers-start-direction.parquet": sum(t.num_rows for t in direction),
+    return {"research-layers-start-laid.parquet": n_laid, "research-layers-start-direction.parquet": n_direction,
             "research-layers-start-own-facts.csv": len(own), "research-layers-start-groups.csv": len(log)}
 
 
