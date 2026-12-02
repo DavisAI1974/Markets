@@ -42,7 +42,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import platform_scope
+from . import platform_scope, research_home
 from .extract import repo_dirs
 from .ingest_artifacts import current_versions_lines
 from .resolve import canonical, clean
@@ -144,6 +144,11 @@ def build(store: GraphStore, task: str | None, budget_tokens: int | None = None,
         reached = sorted(set(hop1) | set(hop2))
     else:
         reached = sorted(claims)
+    # a claim that is an older copy of a research result kept in the one research file (marked by `research_home mark`) is not written as a line:
+    # it stays in the graph, addressable by its id, and the foot says how many of each document were left out and where the result is
+    homed = research_home.kept(store)
+    held_back = [c for c in reached if c in homed]
+    reached = [c for c in reached if c not in homed]
     in_text = set(reached)
     not_reached = sorted(set(claims) - in_text)
 
@@ -244,7 +249,7 @@ def build(store: GraphStore, task: str | None, budget_tokens: int | None = None,
     asks = [e for e in evaluations if e["attrs"].get("decision") == "revise"]
     docs = {c["attrs"].get("source") for c in claims.values() if c["attrs"].get("source")}
 
-    def head(part: str) -> list[str]:
+    def _head_for(part: str) -> list[str]:
         h = [
             "# Session context, built from the knowledge graph",
             f"Built by {code_stamp('tools.kgraph.context')} from {len(claims)} claims read out of {len(docs)} documents "
@@ -263,12 +268,28 @@ def build(store: GraphStore, task: str | None, budget_tokens: int | None = None,
         h += verify.open_conflicts_lines(store, NO_LIMIT) + verify.registered_lines(store)
         return h
 
+    _head_cache: dict = {}
+
+    def head(part: str) -> list[str]:
+        """The head, worked out ONCE for the build (the registered claims and the open conflicts it holds do not depend on the part) and given its part label."""
+        if "h" not in _head_cache:
+            _head_cache["h"] = _head_for("\0PART\0")
+        return [l.replace("\0PART\0", part) for l in _head_cache["h"]]
+
     foot = ["", "## NOT IN THIS TEXT"]
-    if not_reached:
-        foot.append(f"- {len(not_reached)} claims are about things the task does not name (not reached in {hops} hop(s)); "
+    n_other = len(not_reached) - len(held_back)
+    if n_other > 0:
+        foot.append(f"- {n_other} claims are about things the task does not name (not reached in {hops} hop(s)); "
                     "a task that names them, or no task, brings them.")
-    else:
+    elif not held_back:
         foot.append("- No claim of the graph is left out of this text.")
+    by_doc: dict[str, int] = {}
+    for c in held_back:
+        d_ = doc_of(c)
+        by_doc[d_] = by_doc.get(d_, 0) + 1
+    for d_, n_ in sorted(by_doc.items()):
+        foot.append(f"- {n_} claims of {d_} are research results kept in {research_home.KEPT_IN} and are not written here; each is addressable by its id "
+                    "(`python3 -m tools.kgraph.grounding claim claim:<id>` follows it to its file and line), and the result is read in the one file.")
     if not_read or changed:
         lines_left = sum(t.get("lines") or 0 for t in not_read)
         foot.append(f"- {len(not_read)} documents ({lines_left} lines) have not been read into claims; "
@@ -310,8 +331,9 @@ def build(store: GraphStore, task: str | None, budget_tokens: int | None = None,
 
     # the whole text, and the same body cut into parts of whole claims
     whole = "\n".join(head("one whole piece.") + body_lines(units) + foot) + "\n"
-    reserve = len("\n".join(head("part 9999 of 9999 (whole claims only; every claim is in one part).")).encode()) + 1
-    room = max(1, part_bytes - reserve)
+    # a part holds `part_bytes` bytes of claims after its head (the head, with every registered claim and open conflict whole, is repeated in each part
+    # and can be larger than `part_bytes` by itself: a part is then the head and as many whole claims as `part_bytes` bytes hold, never one claim a part)
+    room = max(1, part_bytes)
     chunks: list[list[tuple[str, list[str]]]] = [[]]
     used = 0
     foot_size = len("\n".join(foot).encode()) + 1
@@ -334,7 +356,7 @@ def build(store: GraphStore, task: str | None, budget_tokens: int | None = None,
         parts = [whole]
     return {"text": whole, "parts": parts, "tokens_estimated": estimate_tokens(whole), "budget_tokens": budget_tokens,
             "task": task, "hops": hops, "entities": entities, "reached": sorted(reached),
-            "included": written, "folded": [], "cut": [], "by_words": [],
+            "included": written, "folded": [], "cut": [], "by_words": [], "kept_in_the_one_file": held_back,
             "cut_by_kind": {}, "not_reached": not_reached, "called_last": [], "marks": marks,
             "documents_not_read": len(not_read), "claims_in_graph": len(claims)}
 
