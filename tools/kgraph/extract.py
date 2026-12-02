@@ -137,6 +137,14 @@ answer, hand back.
 """
 
 
+_RULE_ROW = re.compile(r"\|[\s:\-|]+")
+
+
+def _is_row(line: str) -> bool:
+    """A table row that can begin a piece: a line that begins `|` and is not the rule under the column heads (`|---|---:|`), which stays with its heads."""
+    return line.startswith("|") and not _RULE_ROW.fullmatch(line)
+
+
 def _entry_starts(lines: list[str]) -> list[int]:
     return [i for i, l in enumerate(lines, 1) if i == 1 or l.startswith("#") or l.startswith("- ")]
 
@@ -145,7 +153,14 @@ def cuts_by_bytes(lines: list[str], first: int, last: int, max_bytes: int) -> li
     """Runs of whole entries (first, last), 1-based, each of at most `max_bytes` bytes of the document's own text (every line
     with its newline); an entry that is longer than that stays whole, alone in its piece. Lines first..last must already begin
     and end at entry boundaries."""
-    starts = [x for x in _entry_starts(lines) if first <= x <= last]
+    entries = [x for x in _entry_starts(lines) if first <= x <= last]
+    starts = []
+    for a, b in zip(entries, entries[1:] + [last + 1]):
+        starts.append(a)
+        if sum(len(lines[i - 1].encode("utf-8")) + 1 for i in range(a, b)) > max_bytes:
+            # an entry over the size by itself (a table of hundreds of rows): it is cut between its TABLE ROWS (a line that begins `|`), so that no
+            # piece is too large to be answered whole and every row is in exactly one piece
+            starts += [i for i in range(a + 1, b) if _is_row(lines[i - 1])]
     out, cur, size = [], first, 0
     for a, b in zip(starts, starts[1:] + [last + 1]):
         sz = sum(len(lines[i - 1].encode("utf-8")) + 1 for i in range(a, b))
@@ -160,11 +175,33 @@ def cuts_by_bytes(lines: list[str], first: int, last: int, max_bytes: int) -> li
 def _widened(lines: list[str], only: tuple[int, int]) -> tuple[int, int]:
     """whole entries only: the range is widened to the entry boundaries it falls in"""
     starts = _entry_starts(lines)
+    if (lines[only[0] - 1].startswith("|") or lines[only[1] - 1].startswith("|")
+            or (only[1] < len(lines) and lines[only[1]].startswith("|"))):
+        # a range that begins or ends at a table row, or ends just before one: a piece cut between table rows (see `cuts_by_bytes`) is whole entries as
+        # it stands
+        starts = sorted(set(starts) | {i for i, l in enumerate(lines, 1) if _is_row(l)})
     return max(x for x in starts if x <= only[0]), min([x - 1 for x in starts if x > only[1]] + [len(lines)])
 
 
 SHOWN_NOTE = ("(lines marked [shown] are here only so the entry is whole: they are already read, or were not asked for. "
               "Write NO claim from a line marked [shown].)")
+
+
+TABLE_NOTE = ("(this piece begins inside a table: the lines above its own, marked [shown], are the table's caption and column heads, here only so a row can be "
+              "read. Write NO claim from a line marked [shown]; the claims of this piece stand on its own lines.)")
+
+
+def _table_context(lines: list[str], a: int) -> list[int]:
+    """The lines (not of the piece) that a piece beginning inside a table needs to be read: the table's first two lines (the column heads and the rule
+    under them) and the caption lines above the table (up to two non-blank lines). [] when the piece does not begin inside a table."""
+    if a < 2 or not lines[a - 1].startswith("|") or not lines[a - 2].startswith("|"):
+        return []
+    t = a - 1
+    while t > 1 and lines[t - 2].startswith("|"):
+        t -= 1
+    out = [n for n in range(t, min(t + 2, a))]
+    cap = [n for n in range(max(1, t - 2), t) if lines[n - 1].strip()]
+    return cap + out
 
 
 def build_brief(store: GraphStore, dirs: dict[str, Path], docs: list[str],
@@ -194,7 +231,10 @@ def build_brief(store: GraphStore, dirs: dict[str, Path], docs: list[str],
             listing.append({"piece": pid, "source": src, "repo": repo, "path": rel, "first": a, "last": b})
             sh = (shown or {}).get((repo, rel), ())
             has = any(n in sh for n in range(a, b + 1))
-            body.append(f"\n===== PIECE {pid} =====\n(document {rel}, lines {a} to {b})\n" + (SHOWN_NOTE + "\n" if has else ""))
+            ctx = _table_context(lines, a)
+            body.append(f"\n===== PIECE {pid} =====\n(document {rel}, lines {a} to {b})\n" + (SHOWN_NOTE + "\n" if has else "")
+                        + (TABLE_NOTE + "\n" if ctx else ""))
+            body.extend(f"{n}| [shown] {lines[n - 1]}" for n in ctx)
             body.extend(f"{n}| {'[shown] ' if n in sh else ''}{lines[n - 1]}" for n in range(a, b + 1))
     body.append("\n===== END =====\nReturn the JSON now.")
     return "\n".join(body), listing
@@ -451,11 +491,10 @@ def recheck(store: GraphStore, dirs: dict[str, Path]) -> dict:
     return rep
 
 
-def _claims_blocks_of(text: str) -> tuple[list[dict], str]:
-    """EVERY whole claims JSON ({"pieces": [...]}, bare or in a code fence, with or without words around it) a reader's plain message
-    holds, in the order written, and the text after the last whole one (what a message cut off at the output limit leaves of a block)."""
+def _claims_blocks_spans(text: str) -> tuple[list[dict], list[tuple[int, int]], str]:
+    """The whole claims JSON blocks of a message, where each stands (start, end in the stripped text), and the stripped text."""
     t = text.strip()
-    blocks, i, end = [], 0, 0
+    blocks, spans, i = [], [], 0
     dec = json.JSONDecoder()
     while (i := t.find("{", i)) >= 0:
         try:
@@ -465,10 +504,34 @@ def _claims_blocks_of(text: str) -> tuple[list[dict], str]:
             continue
         if isinstance(d, dict) and isinstance(d.get("pieces"), list):
             blocks.append(d)
-            i, end = i + e, i + e
+            spans.append((i, i + e))
+            i += e
         else:
             i += 1
-    return blocks, t[end:]
+    return blocks, spans, t
+
+
+def _claims_blocks_of(text: str) -> tuple[list[dict], str]:
+    """EVERY whole claims JSON ({"pieces": [...]}, bare or in a code fence, with or without words around it) a reader's plain message
+    holds, in the order written, and the text after the last whole one (what a message cut off at the output limit leaves of a block)."""
+    blocks, spans, t = _claims_blocks_spans(text)
+    return blocks, t[spans[-1][1]:] if spans else t
+
+
+def _stretches(text: str) -> list[tuple[str, str]]:
+    """The stretches of a message outside its whole blocks that hold `"piece` text (a block no parse takes, or one cut): [(where it stands, its text)].
+    Before the first whole block, between two, and after the last."""
+    blocks, spans, t = _claims_blocks_spans(text)
+    cuts = [0] + [x for sp in spans for x in sp] + [len(t)]
+    out = []
+    for k in range(0, len(cuts), 2):
+        seg = t[cuts[k]:cuts[k + 1]]
+        if '"piece' in seg:
+            n = k // 2
+            where = ("before the first whole block" if n == 0 else f"after whole block {n}" if n == len(spans) else f"between whole blocks {n} and {n + 1}") if spans \
+                else "in a message with no whole block"
+            out.append((where, seg))
+    return out
 
 
 def _claims_json_of(text: str) -> dict | None:
@@ -561,11 +624,16 @@ def take(transcript, pieces_file, out, deal: list[str] | None = None) -> Taken:
                     continue
                 pos += 1
                 blocks, rest = _claims_blocks_of(it["text"])
-                cut = None
+                cut, stretches = None, _stretches(it["text"])
+                names = [x for _, seg in stretches for x in re.findall(r'"piece"\s*:\s*"([^"]+)"', seg)]
+                tail = f"after whole block {len(blocks)}" if blocks else "in a message with no whole block"
+                inner = [w for w, _ in stretches if w != tail]           # before or between whole blocks: a malformed block that is not the cut one
                 if msg.get("stop_reason") == "max_tokens":              # EVERY message that ended at the output limit is cut, whatever it holds
-                    cut = {"names": re.findall(r'"piece"\s*:\s*"([^"]+)"', rest), "why": "was cut off at the output limit"}
-                elif '"piece' in rest:                                  # not cut, and JSON that no parse takes
-                    cut = {"names": re.findall(r'"piece"\s*:\s*"([^"]+)"', rest), "why": "holds claims JSON that does not parse (it may hold an answer)"}
+                    cut = {"names": names, "why": "was cut off at the output limit" + (f" and holds claims JSON that does not parse ({'; '.join(inner)})" if inner else ""),
+                           "where": [w for w, _ in stretches] or ["at its end"]}
+                elif stretches:                                         # not cut, and JSON that no parse takes, wherever it stands in the message
+                    cut = {"names": names, "why": "holds claims JSON that does not parse (" + "; ".join(w for w, _ in stretches) + "; it may hold an answer)",
+                           "where": [w for w, _ in stretches]}
                 if blocks or cut is not None:
                     found.append((pos, blocks, cut))
     if not found:

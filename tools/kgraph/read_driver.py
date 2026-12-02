@@ -378,7 +378,7 @@ def _write_log(d: Path, kind: str, rows: list[dict]) -> Path:
     return f
 
 
-def take_all(d: Path, transcripts: list[str], reads: Path) -> list[dict]:
+def take_all(d: Path, transcripts: list[str], reads: Path, log_to: list | None = None) -> list[dict]:
     dealt = _dealt(d)
     tr = _transcripts(transcripts, sorted({r for r, _ in dealt}))
     reads = Path(reads)
@@ -404,7 +404,9 @@ def take_all(d: Path, transcripts: list[str], reads: Path) -> list[dict]:
             lines.append({"piece": p["name"], "run": run, "state": "refused", "reason": str(e)})
         except Exception as e:           # any other fault (a transcript that cannot be read, an entry of a shape not met): this piece is refused with the words, the next is tried
             lines.append({"piece": p["name"], "run": run, "state": "refused", "reason": f"{type(e).__name__}: {e}"})
-    _write_log(d, "take-all", lines)
+    f = _write_log(d, "take-all", lines)
+    if log_to is not None:
+        log_to.append(f)
     return lines
 
 
@@ -429,7 +431,7 @@ def _write_thrown(f: Path, run: int, piece_id: str, details: list) -> bool:
     return True
 
 
-def load_all(store: GraphStore, dirs: dict, d: Path, reads: Path, retry_thrown_out: bool = False) -> list[dict]:
+def load_all(store: GraphStore, dirs: dict, d: Path, reads: Path, retry_thrown_out: bool = False, log_to: list | None = None) -> list[dict]:
     reads = Path(reads)
     lines = []
     for run, p in _dealt(d):
@@ -445,7 +447,9 @@ def load_all(store: GraphStore, dirs: dict, d: Path, reads: Path, retry_thrown_o
                           "admitted": rep["admitted"]})
         except Exception as e:           # a refusal or any other fault (a malformed reads file): this piece is not loaded, the next one is tried
             lines.append({"piece": p["name"], "run": run, "state": "not loaded", "reason": f"{type(e).__name__}: {e}"})
-    _write_log(d, "load-all", lines)
+    f = _write_log(d, "load-all", lines)
+    if log_to is not None:
+        log_to.append(f)
     return lines
 
 
@@ -652,7 +656,8 @@ def main(argv=None) -> int:
                 docs_ += [{"repo": doc.split(":", 1)[0], "path": doc.split(":", 1)[1], "left_out": [], "several_places": [q]} for doc, q in severals]
                 print(f"also written to {_write_log(Path(a.out), 'left-out', _disposition_rows(docs_, [], []))}")
         elif a.verb == "take-all":
-            res = take_all(Path(a.dir), a.transcripts, Path(a.out))
+            logged: list = []
+            res = take_all(Path(a.dir), a.transcripts, Path(a.out), logged)
             for x in res:
                 if x["state"] == "taken":
                     print(f"TAKEN    run {x['run']:04d} {x['piece']}  claims {x['claims']}  hand-back states {x['stated']}"
@@ -663,7 +668,7 @@ def main(argv=None) -> int:
             for x in res:
                 if x["state"] == "taken" and x.get("unparsed_for_other_pieces"):
                     print(f"NOTE     run {x['run']:04d} {x['piece']}  a message of this reader holds JSON that does not parse, for {x['unparsed_for_other_pieces']}")
-            print(f"every line above is also written to {sorted(Path(a.dir).glob('take-all-*.jsonl'))[-1]}")
+            print(f"every line above is also written to {logged[-1]}")
             again = [x["piece"] for x in res if x["state"] != "taken"]
             print(f"{len(res) - len(again)} taken, {len(again)} refused" + (": to be read again: " + ", ".join(again) if again else ""))
         elif a.verb == "thrown-out":
@@ -701,13 +706,14 @@ def main(argv=None) -> int:
                 for x in retry_thrown_out(store, dirs, recs, reads):
                     print(f"RETRIED  run {x['run']} {x['piece'].rsplit('#', 1)[-1]}  " + (f"admitted {x['admitted']}, written {x['claims_written']}" if x["state"] == "loaded" else x["reason"]))
         else:
-            res = load_all(store, dirs, Path(a.dir), Path(a.reads), a.retry_thrown_out)
+            logged = []
+            res = load_all(store, dirs, Path(a.dir), Path(a.reads), a.retry_thrown_out, logged)
             for x in res:
                 print((f"LOADED   run {x['run']:04d} {x['piece']}  claims written {x['claims_written']}, thrown out {x['thrown_out']}"
                        + (f", admitted again by a named test {len(x['admitted'])}" if x["admitted"] else "")
                        if x["state"] == "loaded" else f"NOT LOADED run {x['run']:04d} {x['piece']}  {x['reason']}"))
             left = [x["piece"] for x in res if x["state"] != "loaded"]
-            print(f"every line above is also written to {sorted(Path(a.dir).glob('load-all-*.jsonl'))[-1]}")
+            print(f"every line above is also written to {logged[-1]}")
             print("still not loaded: " + (", ".join(left) if left else "none"))
     except schema.Refused as e:
         print(f"REFUSED: {e}", file=sys.stderr)

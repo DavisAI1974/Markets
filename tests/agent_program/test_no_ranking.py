@@ -89,5 +89,5 @@ def test_no_file_of_the_graph_tools_speaks_of_calling_a_claim_first_or_last_sche
     for f in sorted(KGRAPH.glob("*.py")):
         for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             if words.search(line) and not line.lstrip().startswith("#") and "no claim is set over another" not in line and "none of these sets a claim over another" not in line.lower():
-                bad.append(f"{f.name}:{n}: {line.strip()[:120]}")
+                bad.append(f"{f.name}:{n}: {line.strip()}")
     assert bad == [], bad
