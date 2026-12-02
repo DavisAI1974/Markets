@@ -23,13 +23,19 @@ WHAT I CHANGED FROM THE KEPT DEFINITIONS, AND WHY (said before anything is leane
   5. A MOVE WHOSE SECOND OR THIRD STEP WAS IN THE SAME EXCHANGE EVENT as the step before is in neither result (as in the laying: its own group, listed in `stack-left-out`); a move open at the end of the trade day has no result and is listed.
 THE BASES. Named from the one research file (ALL_RESEARCH_IN_ONE_PLACE.md): the other quote running the same way (S-06), the larger size at the best quote (D-01, S-10), the 20-second line's side (D-03), the 60-second dipole's side
 (D-04), the hump under way and its side (the shape columns), each READ AT THE TICK BEFORE THE FIRST STEP (Y1); AND, as a second command, every reading the laying shows moving the split the same way on all six pairs (the
-reading-level `qualifies` above) is a base of its own, and the THIRD PIECE is laid on a base joined with each second piece that qualifies (`--bases file:` with the joint specs the merge writes). A base that is not in a
+reading-level `qualifies` above) is a base of its own, and the THIRD PIECE is laid on a base joined with each second piece that qualifies (`--bases file:`). NO GATE: the merge lists EVERY joint base (a base with a second piece that has exceptions left, `stack-third-bases-facts`, with how it carries on the trade days written beside it as a fact) and the file
+`stack-third-bases-<kind>-<job>.json` holds all of them in the form `--bases file:` takes; WHICH are laid as third-piece bases is the file the main session names, and the merge (`--laid file:<that file>`) marks the others `not yet laid`
+with their counts, so none is dropped and none is ranked. A base that is not in a
 trade day's lines is listed (`stack-readings-*.json`, `bases_not_present`), never dropped without a line.
 THE READINGS AND THEIR CLASSES. Every reading carries its class from the columns table (`research_layers_moves.class_of`): the at-the-tick columns (Y1) are what a decider could be handed; the just-before columns (Y2) and the
-afterwards columns (the whole life of the hump under way, `afterwards | hump whole life | ...`) are research readings of their own beside them: every reading line carries its class (`reading_class`) and the base's class is
-written beside the base (`base_class`), so a stack that uses a reading that is not known at the tick says so in its own line. Research knows what came after; a test does not (rule 0c).
-THE GUARDS (process step 12), as the kept programs have them: THE SLID RESULTS (the same laying with the results moved along the moves in time order, `--slides`, each slide its own count: the number of exceptions each reading moves
-in each slide, beside the real one); a column that names the time of day, a place or an identifier, or does not recur on another trade day, is SET ASIDE BY NAME and listed; a constant reading is listed and counts as moving
+afterwards columns (the whole life of the hump under way, `afterwards | hump whole life | ...`) are research readings of their own beside them: every reading line carries its class (`reading_class`), and an amount, which the stacking lays as its THIRD AMONG THE TRADE DAY'S MOVES (the thirds placed with later moves included), is `the reading known at <its raw class>; its third of the trade day
+known only afterwards`; the BASE'S class (`base_class`) is on every cell line and every exception line, so a stack that uses anything known later says so in its own line. Research knows what came after; a test does not (rule 0c).
+THE GUARDS (process step 12), as the kept programs have them: THE SLID RESULTS (the same laying with the results moved along the tape, `--slides`, each slide its own count). THE STORED MOVES ARE IN THE ORDER OF THEIR FIRST STEPS
+(shown on the files by the main session, the one research file M-07), so a slide, which moves the results by a share of the moves, moves them ALONG THE TAPE. A slide is given the same movement words and the same six pair words as the real
+results, per cell and per reading, and a mark on each cell line where the slide's counts ARE the real ones on every trade day (`slide<k>_counts_equal_the_real_ones_on_every_trade_day`), so a reader sees at once whether a reading
+moves the real results more than the slid ones; the number of exceptions each reading moves in each slide stays beside the real one (`stack-slid`). A reading is SET ASIDE ONLY BY A RULE THAT SAYS WHY (`SET_ASIDE_RULES`: a moment of the
+clock; the time of day or the calendar; a place on the tape; a key or an identifier), the count set aside by each rule is printed and written; AN AGE OR A DURATION (the book's ages in nanoseconds, the nanoseconds since a run's start) IS LAID,
+and a reading no rule names is laid; a constant reading is listed and counts as moving
 nothing; a reading that is the BASE'S OWN FACT AGAIN (one value inside each value of the base) is named in the merge and not counted as moving anything (its rows are written). THE FLOOR: `FLOOR` = five, a choice of ours, not a figure
 of Greg's, in research_layers_laid.py.
 NOTHING IS CUT AND NOTHING IS ORDERED: every reading is laid on every base's exceptions; every cell and every exception is a line; the tables are not sorted by how much a piece moves (the reader sorts them).
@@ -67,8 +73,17 @@ KINDS = lm.KINDS
 FLOOR = lay.FLOOR
 RESULT_WORDS = {"start": ("went on", "over"), "direction": ("up", "down")}
 STACK = "stack"
-SET_ASIDE_PREFIXES = ("clock_", "calendar_", "tick_", "onset_", "move_number", "move_kind", "move_direction", "move |", "line_is_keyed_at", "trade_day")
-SET_ASIDE_CONTAINS = ("read moment ns", "read place on the tape", "known_from_ns", "_ns", "position_on_tape", "hump number", "read number", "received_ns")
+# A reading is set aside ONLY by a rule that says why. An AGE or a DURATION (in nanoseconds, in ticks, in seconds) is NOT a moment of the clock: it recurs on every trade day and is laid. A reading no rule names is laid.
+# Each rule: (its name, why, the parts of a name it takes, the beginnings of a name it takes).
+SET_ASIDE_RULES = (
+    ("a moment of the clock", "names a moment of the clock (a received, exchange or known-from time): it does not recur on another trade day (process step 12)",
+     ("known_from_ns", "received_ns", "received_time_ns", "exchange_time_ns", "read moment ns"), ("tick_",)),
+    ("the time of day or the calendar", "names the time of day or the calendar: it does not recur on another trade day (process step 12)", (), ("clock_", "calendar_")),
+    ("a place on the tape", "names a place on the tape (or the first step's own place): it does not recur on another trade day (process step 12)", ("read place on the tape", "position_on_tape"), ("onset_",)),
+    ("a key or an identifier", "is a key or an identifier of the move or the read, not a reading of it (process step 12)", ("hump number", "read number"),
+     ("move_number", "move_kind", "move_direction", "move |", "line_is_keyed_at", "trade_day")),
+)
+DIRECTION_RULE = "the direction job leaves out a reading said own or other against the move's direction"
 BASE_SPECS = (("the larger size at the best quote at the tick before the first step", "@size_state"),
               ("the 20-second line's side at the tick before the first step", f"prebirth | exhaustion 20s | {lm.TICK_LABEL} | side"),
               ("the 60-second dipole's side at the tick before the first step", f"prebirth | dipole 60s | {lm.TICK_LABEL} | side"),
@@ -84,10 +99,17 @@ def named_bases(kind):
     return list(BASE_SPECS) + list(OTHER_QUOTE.get(kind, ()))
 
 
-def set_aside_reason(name):
-    if name.startswith(SET_ASIDE_PREFIXES) or any(x in name for x in SET_ASIDE_CONTAINS):
-        return "names the time of day, a place, a key or an identifier: it does not recur on another trade day (process step 12)"
+def set_aside_rule(name):
+    """(the rule's name, why) when a rule names this reading, else None: the reading is laid."""
+    for rule, why, parts, starts in SET_ASIDE_RULES:
+        if name.startswith(starts) or any(x in name for x in parts):
+            return rule, why
     return None
+
+
+def set_aside_reason(name):
+    r = set_aside_rule(name)
+    return None if r is None else f"{r[0]}: {r[1]}"
 
 
 # ---------------------------------------------------------------------------------------------------------------- the kept formulas, on codes
@@ -159,6 +181,16 @@ def reading_class(name, tape):
         return "no rule names it", "a reading that no rule of the columns table names (listed)"
 
 
+def full_class(name, tape, amounts):
+    """(class, note) of a reading AS THE STACKING LAYS IT: a word is laid as it stands, so it has its own class; an AMOUNT is laid as its third among the trade day's moves (placed with later moves included), so it is
+    `the reading <its raw class>; its third of the trade day known only afterwards` (S4). The raw class is kept in the readings file beside it."""
+    c, note = reading_class(name, tape)
+    if name in amounts:
+        return (f"the reading {c}; its third of the trade day known only afterwards",
+                f"{note}; laid as its third among the trade day's moves of the direction (among both directions for the DIRECTION job), the thirds placed with later moves included")
+    return c, note
+
+
 def labels_of(R, D, name, job="start"):
     """The label of every move for a reading (or the named state)."""
     day = D.day
@@ -188,7 +220,9 @@ def results(D, job, comparison, direction):
         return np.arange(D.N), (D.direction == "up").astype(np.int64), {}
     a, b, c = lm.groups_of(D, comparison, direction, None)
     left = {"same exchange event as the step before": [int(D.trade[i]) for i in c],
-            "open at the end of the trade day": [int(D.trade[i]) for i, r in enumerate(D.steps) if D.direction[i] == direction and r["steps_in_all"] is None]}
+            "open at the end of the trade day": [int(D.trade[i]) for i, r in enumerate(D.steps) if D.direction[i] == direction and r["steps_in_all"] is None],
+            "stopped before the step this comparison asks about (took fewer steps than the comparison's own step before): in neither the went-on nor the over group by the comparison's definition":
+                [int(D.trade[i]) for i, r in enumerate(D.steps) if D.direction[i] == direction and r["steps_in_all"] is not None and r["steps_in_all"] < comparison - 1]}
     idx = np.concatenate([a, b]).astype(int)
     y = np.concatenate([np.ones(len(a), np.int64), np.zeros(len(b), np.int64)])
     order = np.argsort(idx, kind="stable")
@@ -233,11 +267,16 @@ def stack_heavy(layers, out, day, kind, job="start", bases="named", slides=3, pa
     D, R = load(layers, day, kind)
     tape = dict(lm.own_other_columns(list(D.wide.columns)))
     C, names, ks = code_matrix(R, D, job)
-    cls = {n: reading_class(n, tape) for n in names}
-    aside = {n: set_aside_reason(n) for n in names}
+    amounts = set(R.amount)
+    raw_cls = {n: reading_class(n, tape) for n in names}
+    cls = {n: full_class(n, tape, amounts) for n in names}
+    rules = {n: set_aside_rule(n) for n in names}
+    aside = {n: (None if rules[n] is None else f"{rules[n][0]}: {rules[n][1]}") for n in names}
+    rule_of = {n: (None if rules[n] is None else rules[n][0]) for n in names}
     for n in names:
-        if aside[n] is None and job == "direction" and cls[n][0].startswith("needs the move's direction"):
+        if aside[n] is None and job == "direction" and raw_cls[n][0].startswith("needs the move's direction"):
             aside[n] = "said own or other against the move's direction: the result of the DIRECTION job is that direction (its tape-words column is read instead)"
+            rule_of[n] = DIRECTION_RULE
     kept = [i for i, n in enumerate(names) if aside[n] is None]
     Ck = C[:, kept]
     del C
@@ -255,7 +294,8 @@ def stack_heavy(layers, out, day, kind, job="start", bases="named", slides=3, pa
         labdict += list(R.labels[n]) if n in word_set else list(lay.AMOUNT_LABELS)
     comps = [("direction", 0)] if job == "direction" else [(f"{w} against {o}", c) for w, o, c in lm.COMPARISONS]
     dirs = ["all"] if job == "direction" else ["up", "down"]
-    cols = {k: [] for k in ("g", "bv", "j", "li", "a", "b")}        # g: the group number
+    bclass = {bname: " + ".join(sorted({full_class(r, tape, amounts)[0] for r in rs})) for bname, rs in specs_mine}       # the base's class (S4): on every cell line and every exception line
+    cols = {k: [] for k in ["g", "bv", "j", "li", "a", "b"] + [f"s{s_}{x}" for s_ in range(1, slides + 1) for x in ("a", "b")]}        # g: the group number; s<k>a, s<k>b: the counts of slide k
     gnames, bvals, base_rows, exc_rows, slid_rows, left_rows = [], [], [], [], [], []
     n_cells = 0
     for comp_name, comp in comps:
@@ -270,12 +310,15 @@ def stack_heavy(layers, out, day, kind, job="start", bases="named", slides=3, pa
                 g = len(gnames)
                 gnames.append((comp_name, direction, bname, " & ".join(readings)))
                 bvals.append([str(v) for v in values])
+                base_at = len(base_rows)
                 for bi, v in enumerate(values):
-                    base_rows.append((comp_name, direction, bname, str(v), int(counts[bi, 1]), int(counts[bi, 0]), int(lean[bi])))
+                    base_rows.append([comp_name, direction, bname, bclass[bname], str(v), int(counts[bi, 1]), int(counts[bi, 0]), int(lean[bi])])
                 cells, moved, ex = lay_pieces(bcode, len(values), y, exc, Cs, kk)
+                nzs = []
                 for j, cnt in enumerate(cells):
                     K = int(kk[j])
                     nz = np.nonzero(cnt.any(axis=1))[0]
+                    nzs.append(nz)
                     n_cells += len(nz)
                     cols["g"].append(np.full(len(nz), g, np.int32))
                     cols["bv"].append((nz // K).astype(np.int32))
@@ -285,12 +328,18 @@ def stack_heavy(layers, out, day, kind, job="start", bases="named", slides=3, pa
                     cols["b"].append(cnt[nz, 0].astype(np.int32))
                 packed = np.packbits(moved, axis=1) if len(ex) else np.zeros((0, 0), np.uint8)
                 for r, e in enumerate(ex):
-                    exc_rows.append((comp_name, direction, bname, str(values[bcode[e]]), int(D.trade[idx[e]]), int(y[e]), int(moved[r].sum()), packed[r].tobytes()))
+                    exc_rows.append((comp_name, direction, bname, bclass[bname], str(values[bcode[e]]), int(D.trade[idx[e]]), int(y[e]), int(moved[r].sum()), packed[r].tobytes()))
                 for s in range(slides):
                     ys = slid(y, (s + 1) / (slides + 1))
                     v2, b2, c2, l2, e2 = base_lean_and_exceptions(base, ys)
                     _c, mv, ex2 = lay_pieces(b2, len(v2), ys, e2, Cs, kk)
                     slid_rows.append((comp_name, direction, bname, s + 1, int(len(ex2)), mv.sum(axis=0).astype(np.int32).tolist()))
+                    for j, cnt2 in enumerate(_c):                   # the slid counts of the same cells (the same moves sit in the same cells; only the results moved)
+                        cols[f"s{s + 1}a"].append(cnt2[nzs[j], 1].astype(np.int32))
+                        cols[f"s{s + 1}b"].append(cnt2[nzs[j], 0].astype(np.int32))
+                    assert (v2 == values).all()
+                    for bi in range(len(values)):
+                        base_rows[base_at + bi] += [int(c2[bi, 1]), int(c2[bi, 0])]
                     del _c, mv
                 del cells, moved
             del Cs
@@ -308,22 +357,24 @@ def stack_heavy(layers, out, day, kind, job="start", bases="named", slides=3, pa
         "base_value": pa.DictionaryArray.from_arrays(pa.array((bv_off[gi] + cat["bv"]).astype(np.int32)), pa.array(bv_flat, pa.string())),
         "reading": pa.DictionaryArray.from_arrays(pa.array(cat["j"]), pa.array(nk, pa.string())),
         "reading_value": pa.DictionaryArray.from_arrays(pa.array(cat["li"]), pa.array(labdict, pa.string())),
-        "n_one": pa.array(cat["a"]), "n_other": pa.array(cat["b"])})
+        "n_one": pa.array(cat["a"]), "n_other": pa.array(cat["b"]),
+        **{f"slide{s_}_{x}": pa.array(cat[f"s{s_}{y_}"]) for s_ in range(1, slides + 1) for x, y_ in (("n_one", "a"), ("n_other", "b"))}})
     pq.write_table(second, out / f"stack-second-{tag}.parquet", compression="zstd")
-    _w_csv(out / f"stack-base-{tag}.csv", ("comparison", "direction", "base", "base_value", "n_one", "n_other", "lean"), base_rows)
-    schema = pa.schema([("comparison", pa.string()), ("direction", pa.string()), ("base", pa.string()), ("base_value", pa.string()), ("move_number", pa.int64()), ("result_one", pa.int64()),
-                        ("moved_by_count", pa.int64()), ("moved_bits", pa.binary())])
+    _w_csv(out / f"stack-base-{tag}.csv", ("comparison", "direction", "base", "base_class", "base_value", "n_one", "n_other", "lean") + tuple(f"slide{s_}_{x}" for s_ in range(1, slides + 1) for x in ("n_one", "n_other")), base_rows)
+    schema = pa.schema([("comparison", pa.string()), ("direction", pa.string()), ("base", pa.string()), ("base_class", pa.string()), ("base_value", pa.string()), ("move_number", pa.int64()), ("result_one", pa.int64()),
+                        ("how_many_readings_move_it", pa.int64()), ("moved_bits", pa.binary())])
     pq.write_table(pa.Table.from_pylist([dict(zip(schema.names, r)) for r in exc_rows], schema=schema), out / f"stack-exceptions-{tag}.parquet", compression="zstd")
     _w_csv(out / f"stack-slid-{tag}.csv", ("comparison", "direction", "base", "slide", "exceptions", "moved_by_each_reading"), [r[:5] + (json.dumps(r[5]),) for r in slid_rows])
     _w_csv(out / f"stack-left-out-{tag}.csv", ("comparison", "direction", "why", "moves", "count"), left_rows)
     meta = dict(trade_day=day, kind=kind, job=job, result_words=list(RESULT_WORDS[job]), floor=FLOOR, bases_laid=[dict(base=b[0], readings=b[1]) for b in specs_mine],
                 bases_not_present=[dict(base=b[0], readings=b[1]) for b in not_present],
-                base_class={b[0]: sorted({reading_class(r, tape)[0] for r in b[1]}) for b in specs_mine},
-                readings=[dict(number=i, reading=n, kind="word" if n in word_set else "amount", reading_class=cls[n][0], class_note=cls[n][1], constant_on_this_day=day in R.constant.get(n, [])) for i, n in enumerate(nk)],
-                set_aside=[dict(reading=n, why=aside[n]) for n in names if aside[n]],
+                base_class=bclass, slides=slides,
+                readings=[dict(number=i, reading=n, kind="word" if n in word_set else "amount", reading_class=cls[n][0], raw_class=raw_cls[n][0], class_note=cls[n][1], constant_on_this_day=day in R.constant.get(n, [])) for i, n in enumerate(nk)],
+                set_aside=[dict(reading=n, rule=rule_of[n], why=aside[n]) for n in names if aside[n]],
                 classes_of_readings_not_known_at_the_tick=sorted({c[0] for c in cls.values() if c[0] != "known at the tick before the first step"}))
     (out / f"stack-readings-{tag}.json").write_text(json.dumps(meta))
-    lines = dict(cells=n_cells, exceptions=len(exc_rows), slid_counts=len(slid_rows), readings_laid=len(nk), readings_set_aside=sum(1 for n in names if aside[n]), moves=int(D.N))
+    by_rule = collections.Counter(rule_of[n] for n in names if aside[n])
+    lines = dict(cells=n_cells, exceptions=len(exc_rows), slid_counts=len(slid_rows), readings_laid=len(nk), readings_set_aside=sum(by_rule.values()), set_aside_by_rule=dict(by_rule), moves=int(D.N))
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     del D, R, Ck
     gc.collect()
@@ -352,60 +403,110 @@ def _day_frames(folder, k_, day, job):
         [pd.read_csv(f, dtype=str, keep_default_na=False) for f in sorted(Path(folder).glob(f"stack-base-{k_}-{day}-{job}-slice*.csv"))]
 
 
-def merge(out, kind, job="start", days=DAYS):
+def _dict_col(codes, words):
+    return pa.DictionaryArray.from_arrays(pa.array(np.asarray(codes, np.int8)), pa.array(list(words), pa.string()))
+
+
+def _moved_counts(folder, k_, d, job):
+    """From each exception's packed bits: per group (comparison, direction, base) the number of exceptions and, per reading NAME, how many of them the reading moves, on one trade day."""
+    out = {}
+    for f in sorted(Path(folder).glob(f"stack-exceptions-{k_}-{d}-{job}-slice*.parquet")):
+        names = [r["reading"] for r in json.loads(Path(str(f).replace("stack-exceptions-", "stack-readings-").replace(".parquet", ".json")).read_text())["readings"]]
+        n = len(names)
+        t = pq.read_table(f, columns=["comparison", "direction", "base", "moved_bits"]).to_pandas()
+        for key, g in t.groupby(["comparison", "direction", "base"], sort=True):
+            tot, cnt = out.get(key, (0, collections.Counter()))
+            bits = g.moved_bits.tolist()
+            for lo in range(0, len(bits), 2000):
+                chunk = bits[lo:lo + 2000]
+                if n:
+                    m = np.unpackbits(np.frombuffer(b"".join(chunk), np.uint8).reshape(len(chunk), -1), axis=1)[:, :n].sum(axis=0)
+                    for i in np.nonzero(m)[0]:
+                        cnt[names[i]] += int(m[i])
+            out[key] = (tot + len(g), cnt)
+    return out
+
+
+def merge(out, kind, job="start", days=DAYS, laid=None):
     """The six pairs, ONE LINE A CELL (the cell's counts on each trade day, the base alone's counts on each, each day's movement and the six pair words side by side; one line a cell and pair would be six times the lines and
-    filled the disk on the sample), a group (comparison, direction, base) at a time. Then which readings qualify, the base's own fact again, the constants, the exceptions' moved-by counts (the ones no reading moves listed move
-    by move). Everything is written, nothing sorted or cut."""
-    import pandas as pd
+    filled the disk on the sample), a group (comparison, direction, base) at a time; and for each slide the same movement and pair words, with a mark where the slide's counts are the real ones. Then which readings qualify
+    (a fact beside each reading, never a gate), the base's own fact again, the constants, EVERY joint base (a base with a second piece that has exceptions left) with how it carries beside it as a fact, which of them are laid
+    (the file `laid`, as the heavy step's `--bases file:`) and which are `not yet laid`, and each exception with the readings that move it. Everything is written, nothing sorted or cut."""
+    rl.refuse_unseen(list(days))
     folder = Path(out) / lm.AFTERWARDS / STACK
     k_ = kind.replace(" ", "_")
     pairs = [(a, b) for a in days for b in days if a != b]
     meta = {d: [json.loads(f.read_text()) for f in sorted(folder.glob(f"stack-readings-{k_}-{d}-{job}-slice*.json"))] for d in days}
-    classes = {}
+    classes, base_classes = {}, {}
     for d in days:
         for m in meta[d]:
+            base_classes.update(m["base_class"])
             for r in m["readings"]:
                 classes[r["reading"]] = r["reading_class"]
+    n_slides = min(m["slides"] for d in days for m in meta[d])
+    sl = range(1, n_slides + 1)
     frames = {d: _day_frames(folder, k_, d, job) for d in days}
     groups = sorted({(r["comparison"], r["direction"], r["base"]) for d in days for bf in frames[d][1] for r in bf.to_dict("records")})
-    cell_cols = ["comparison", "direction", "base", "base_value", "reading", "reading_value"] + [f"{d}_{x}" for d in days for x in ("n_one", "n_other", "base_n_one", "base_n_other", "movement")] + \
-        [f"pair_{a}_to_{b}" for a, b in pairs] + ["reading_class"]
-    writer, n_cells, qual_rows, joint, own_n, const_n = None, 0, [], {}, 0, 0
+    moved = {d: _moved_counts(folder, k_, d, job) for d in days}
+    laid_names = set()
+    if laid:
+        laid_names = {x[0] for x in json.loads(Path(laid[5:] if str(laid).startswith("file:") else laid).read_text()).get(kind, [])}
+    cell_cols = ["comparison", "direction", "base", "base_class", "base_value", "reading", "reading_value", "reading_class"] + [f"{d}_{x}" for d in days for x in ("n_one", "n_other", "base_n_one", "base_n_other")]
+    writer, n_cells, qual_rows, joint, joint_lines, own_n, const_n = None, 0, [], {}, [], 0, 0
     base_readings = {b["base"]: b["readings"] for d in days for m in meta[d] for b in m["bases_laid"]}
     for (comp, direction, base) in groups:
         M = None
         for d in days:
+            keep = ["base_value", "reading", "reading_value", "n_one", "n_other"] + [f"slide{s_}_{x}" for s_ in sl for x in ("n_one", "n_other")]
             parts = [f[(f.comparison.astype(str) == comp) & (f.direction.astype(str) == direction) & (f.base.astype(str) == base)] for f in frames[d][0]]
-            df = pd.concat([p[["base_value", "reading", "reading_value", "n_one", "n_other"]].astype({"base_value": str, "reading": str, "reading_value": str}) for p in parts], ignore_index=True) if parts \
-                else pd.DataFrame(columns=["base_value", "reading", "reading_value", "n_one", "n_other"])
-            df = df.rename(columns={"n_one": f"{d}_n_one", "n_other": f"{d}_n_other"})
+            df = pd.concat([p[keep].astype({"base_value": str, "reading": str, "reading_value": str}) for p in parts], ignore_index=True) if parts else pd.DataFrame(columns=keep)
+            df = df.rename(columns={c: f"{d}_{c}" for c in keep if c.endswith(("n_one", "n_other"))})
             M = df if M is None else M.merge(df, on=["base_value", "reading", "reading_value"], how="outer")
+        bmap, smap = {}, {}
         for d in days:
             bs = pd.concat([b[(b.comparison == comp) & (b.direction == direction) & (b.base == base)] for b in frames[d][1]], ignore_index=True)
-            bmap = {r.base_value: (int(r.n_one), int(r.n_other)) for r in bs.itertuples()}
-            M[f"{d}_n_one"] = M[f"{d}_n_one"].fillna(0).astype(np.int64)
-            M[f"{d}_n_other"] = M[f"{d}_n_other"].fillna(0).astype(np.int64)
-            M[f"{d}_base_n_one"] = M.base_value.map(lambda v: bmap.get(v, (0, 0))[0]).astype(np.int64)
-            M[f"{d}_base_n_other"] = M.base_value.map(lambda v: bmap.get(v, (0, 0))[1]).astype(np.int64)
+            bmap[d] = {r.base_value: (int(r.n_one), int(r.n_other)) for r in bs.itertuples()}
+            for s_ in sl:
+                smap[(d, s_)] = {r["base_value"]: (int(r[f"slide{s_}_n_one"]), int(r[f"slide{s_}_n_other"])) for r in bs.to_dict("records")}
+            for c in [f"{d}_n_one", f"{d}_n_other"] + [f"{d}_slide{s_}_{x}" for s_ in sl for x in ("n_one", "n_other")]:
+                M[c] = M[c].fillna(0).astype(np.int64)
+            M[f"{d}_base_n_one"] = M.base_value.map(lambda v: bmap[d].get(v, (0, 0))[0]).astype(np.int64)
+            M[f"{d}_base_n_other"] = M.base_value.map(lambda v: bmap[d].get(v, (0, 0))[1]).astype(np.int64)
             M[f"{d}_movement"] = move_codes(M[f"{d}_n_one"].to_numpy(), M[f"{d}_n_other"].to_numpy(), M[f"{d}_base_n_one"].to_numpy(), M[f"{d}_base_n_other"].to_numpy())
+            for s_ in sl:
+                M[f"{d}_slide{s_}_base_n_one"] = M.base_value.map(lambda v: smap[(d, s_)].get(v, (0, 0))[0]).astype(np.int64)
+                M[f"{d}_slide{s_}_base_n_other"] = M.base_value.map(lambda v: smap[(d, s_)].get(v, (0, 0))[1]).astype(np.int64)
+                M[f"{d}_slide{s_}_movement"] = move_codes(M[f"{d}_slide{s_}_n_one"].to_numpy(), M[f"{d}_slide{s_}_n_other"].to_numpy(), M[f"{d}_slide{s_}_base_n_one"].to_numpy(), M[f"{d}_slide{s_}_base_n_other"].to_numpy())
         for a, b in pairs:
             M[f"pair_{a}_to_{b}"] = pair_codes(M[f"{a}_movement"].to_numpy(), M[f"{b}_movement"].to_numpy())
-        M["comparison"], M["direction"], M["base"] = comp, direction, base
+            for s_ in sl:
+                M[f"slide{s_}_pair_{a}_to_{b}"] = pair_codes(M[f"{a}_slide{s_}_movement"].to_numpy(), M[f"{b}_slide{s_}_movement"].to_numpy())
+        M["comparison"], M["direction"], M["base"], M["base_class"] = comp, direction, base, base_classes.get(base, "")
         M["reading_class"] = M.reading.map(lambda r: classes.get(r, ""))
-        out_t = {c: (M[c].astype(str).tolist() if M[c].dtype == object else M[c].to_numpy()) for c in cell_cols}
+        out_t = {c: M[c].astype(str).tolist() if M[c].dtype == object else M[c].to_numpy() for c in cell_cols}
         for d in days:
-            out_t[f"{d}_movement"] = [MOVE_WORDS[c] for c in M[f"{d}_movement"].tolist()]
+            out_t[f"{d}_movement"] = _dict_col(M[f"{d}_movement"], MOVE_WORDS)
         for a, b in pairs:
-            out_t[f"pair_{a}_to_{b}"] = [PAIR_WORDS[c] for c in M[f"pair_{a}_to_{b}"].tolist()]
+            out_t[f"pair_{a}_to_{b}"] = _dict_col(M[f"pair_{a}_to_{b}"], PAIR_WORDS)
+        for s_ in sl:
+            for d in days:
+                out_t[f"slide{s_}_{d}_movement"] = _dict_col(M[f"{d}_slide{s_}_movement"], MOVE_WORDS)
+            for a, b in pairs:
+                out_t[f"slide{s_}_pair_{a}_to_{b}"] = _dict_col(M[f"slide{s_}_pair_{a}_to_{b}"], PAIR_WORDS)
+            out_t[f"slide{s_}_counts_equal_the_real_ones_on_every_trade_day"] = np.logical_and.reduce([(M[f"{d}_slide{s_}_n_one"] == M[f"{d}_n_one"]) & (M[f"{d}_slide{s_}_n_other"] == M[f"{d}_n_other"]) for d in days])
         t = pa.table(out_t)
         writer = writer or pq.ParquetWriter(folder / f"stack-cells-{k_}-{job}.parquet", t.schema, compression="zstd")
         writer.write_table(t)
         n_cells += len(M)
         rid, rnames = pd.factorize(M.reading)
-        same = np.stack([np.bincount(rid, weights=(M[f"pair_{a}_to_{b}"] == 2).to_numpy(), minlength=len(rnames)) for a, b in pairs], axis=1)
-        other = np.stack([np.bincount(rid, weights=(M[f"pair_{a}_to_{b}"] == 3).to_numpy(), minlength=len(rnames)) for a, b in pairs], axis=1)
+        def count(prefix, word):
+            return np.stack([np.bincount(rid, weights=(M[f"{prefix}pair_{a}_to_{b}"] == word).to_numpy(), minlength=len(rnames)) for a, b in pairs], axis=1)
+        same, other = count("", 2), count("", 3)
+        s_same = {s_: count(f"slide{s_}_", 2) for s_ in sl}
+        s_other = {s_: count(f"slide{s_}_", 3) for s_ in sl}
         overall = M.groupby("reading").reading_value.nunique()
         inside = M.groupby(["reading", "base_value"]).reading_value.nunique().groupby("reading").max()
+        n_exc = {d: moved[d].get((comp, direction, base), (0, collections.Counter()))[0] for d in days}
         for i, name in enumerate(rnames):
             const = overall[name] == 1
             own = overall[name] > 1 and inside[name] == 1
@@ -413,32 +514,65 @@ def merge(out, kind, job="start", days=DAYS):
             note = "constant: moves nothing" if const else "the base's own fact again: not counted as moving anything" if own else ""
             own_n += int(own)
             const_n += int(const)
-            qual_rows.append((comp, direction, base, name, classes.get(name, ""), bool(q and not note), note, json.dumps({f"{a}->{b}": int(same[i][j]) for j, (a, b) in enumerate(pairs)}),
-                              json.dumps({f"{a}->{b}": int(other[i][j]) for j, (a, b) in enumerate(pairs)})))
-            if q and not note:
-                joint[(base, name)] = base_readings.get(base, []) + [name]
+            row = [comp, direction, base, base_classes.get(base, ""), name, classes.get(name, ""), bool(q and not note), note,
+                   json.dumps({f"{a}->{b}": int(same[i][j]) for j, (a, b) in enumerate(pairs)}), json.dumps({f"{a}->{b}": int(other[i][j]) for j, (a, b) in enumerate(pairs)})]
+            for s_ in sl:
+                row += [bool(((s_same[s_][i] > 0) & (s_other[s_][i] == 0)).all() and not note), json.dumps({f"{a}->{b}": int(s_same[s_][i][j]) for j, (a, b) in enumerate(pairs)}),
+                        json.dumps({f"{a}->{b}": int(s_other[s_][i][j]) for j, (a, b) in enumerate(pairs)})]
+            qual_rows.append(tuple(row))
+            mv = {d: moved[d].get((comp, direction, base), (0, collections.Counter()))[1].get(name, 0) for d in days}
+            left = {d: n_exc[d] - mv[d] for d in days}
+            if any(mv[d] > 0 for d in days) and any(left[d] > 0 for d in days):                     # a base with a second piece that has exceptions left: EVERY one is listed (no gate)
+                jname = f"{base} joined with {name}"
+                joint.setdefault((base, name), (jname, base_readings.get(base, []) + [name]))
+                joint_lines.append((comp, direction, base, base_classes.get(base, ""), name, classes.get(name, ""), "laid" if jname in laid_names else "not yet laid", note,
+                                    *[x for d in days for x in (n_exc[d], mv[d], left[d])], bool(q and not note)))
         del M, out_t, t
         gc.collect()
     if writer:
         writer.close()
-    _w_csv(folder / f"stack-readings-six-pairs-{k_}-{job}.csv", ("comparison", "direction", "base", "reading", "reading_class", "leans_the_same_way_on_all_pairs", "note", "cells_the_same_way_by_pair", "cells_the_other_way_by_pair"), qual_rows)
-    (folder / f"stack-third-bases-{k_}-{job}.json").write_text(json.dumps({kind: [[f"{b} joined with {r}", rs] for (b, r), rs in sorted(joint.items())]}))
-    exc_rows, unexplained = [], []
-    for d in days:
-        for f in sorted(folder.glob(f"stack-exceptions-{k_}-{d}-{job}-slice*.parquet")):
-            t = pq.read_table(f).to_pydict()
-            for i in range(len(t["move_number"])):
-                row = (d, t["comparison"][i], t["direction"][i], t["base"][i], t["base_value"][i], t["move_number"][i], t["result_one"][i], t["moved_by_count"][i])
-                exc_rows.append(row)
-                if t["moved_by_count"][i] == 0:
-                    unexplained.append(row)
-    fields = ("trade_day", "comparison", "direction", "base", "base_value", "move_number", "result_one", "readings_that_move_it")
-    _w_csv(folder / f"stack-exceptions-all-{k_}-{job}.csv", fields, exc_rows)
-    _w_csv(folder / f"stack-still-unexplained-{k_}-{job}.csv", fields, unexplained)
-    set_aside = sorted({(d, s["reading"], s["why"]) for d in days for m in meta[d] for s in m["set_aside"]})
-    _w_csv(folder / f"stack-set-aside-{k_}-{job}.csv", ("trade_day", "reading", "why"), set_aside)
-    return dict(cells=n_cells, readings=len(qual_rows), qualifying=sum(1 for r in qual_rows if r[5]), own_fact=own_n, constant=const_n, exceptions=len(exc_rows), unexplained=len(unexplained),
-                joint_bases=len(joint), set_aside=len(set_aside))
+    qfields = ["comparison", "direction", "base", "base_class", "reading", "reading_class", "leans_the_same_way_on_all_pairs", "note", "cells_the_same_way_by_pair", "cells_the_other_way_by_pair"]
+    for s_ in sl:
+        qfields += [f"slide{s_}_leans_the_same_way_on_all_pairs", f"slide{s_}_cells_the_same_way_by_pair", f"slide{s_}_cells_the_other_way_by_pair"]
+    _w_csv(folder / f"stack-readings-six-pairs-{k_}-{job}.csv", tuple(qfields), qual_rows)
+    _w_csv(folder / f"stack-third-bases-facts-{k_}-{job}.csv", ("comparison", "direction", "base", "base_class", "reading", "reading_class", "status", "note",
+                                                              *[f"{x}_{d}" for d in days for x in ("exceptions_of_the_base", "exceptions_this_reading_moves", "exceptions_left")], "this_reading_leans_the_same_way_on_all_pairs"), joint_lines)
+    (folder / f"stack-third-bases-{k_}-{job}.json").write_text(json.dumps({kind: [[v[0], v[1]] for _k, v in sorted(joint.items())]}))
+    # every exception, with how many readings move it, and (in the parquet) WHICH readings move it and each one's class
+    csv_fields = ("trade_day", "comparison", "direction", "base", "base_class", "base_value", "move_number", "result_one", "how_many_readings_move_it")
+    n_exc_all, unexplained = 0, []
+    sch = pa.schema([("trade_day", pa.string()), ("comparison", pa.string()), ("direction", pa.string()), ("base", pa.string()), ("base_class", pa.string()), ("base_value", pa.string()),
+                     ("move_number", pa.int64()), ("result_one", pa.int64()), ("how_many_readings_move_it", pa.int64()), ("readings_that_move_it", pa.list_(pa.string())), ("classes_of_the_readings_that_move_it", pa.list_(pa.string()))])
+    w_exc = pq.ParquetWriter(folder / f"stack-exceptions-moved-by-{k_}-{job}.parquet", sch, compression="zstd")
+    with open(folder / f"stack-exceptions-all-{k_}-{job}.csv", "w", newline="") as fh:
+        wc = csv.writer(fh, lineterminator="\n")
+        wc.writerow(csv_fields)
+        for d in days:
+            for f in sorted(folder.glob(f"stack-exceptions-{k_}-{d}-{job}-slice*.parquet")):
+                rd = json.loads(Path(str(f).replace("stack-exceptions-", "stack-readings-").replace(".parquet", ".json")).read_text())["readings"]
+                names = [r["reading"] for r in rd]
+                rcls = [r["reading_class"] for r in rd]
+                pf = pq.ParquetFile(f)
+                for batch in pf.iter_batches(batch_size=2000):
+                    t = batch.to_pydict()
+                    cols_ = {k: [] for k in sch.names}
+                    for i in range(len(t["move_number"])):
+                        row = (d, t["comparison"][i], t["direction"][i], t["base"][i], t["base_class"][i], t["base_value"][i], t["move_number"][i], t["result_one"][i], t["how_many_readings_move_it"][i])
+                        wc.writerow(row)
+                        n_exc_all += 1
+                        if row[-1] == 0:
+                            unexplained.append(row)
+                        idx = np.nonzero(np.unpackbits(np.frombuffer(t["moved_bits"][i], np.uint8))[:len(names)])[0] if len(names) else []
+                        for k, v in zip(sch.names, row + ([names[j] for j in idx], [rcls[j] for j in idx])):
+                            cols_[k].append(v)
+                    w_exc.write_table(pa.table(cols_, schema=sch))
+    w_exc.close()
+    _w_csv(folder / f"stack-still-unexplained-{k_}-{job}.csv", csv_fields, unexplained)
+    set_aside = sorted({(d, s["reading"], s.get("rule", ""), s["why"]) for d in days for m in meta[d] for s in m["set_aside"]})
+    _w_csv(folder / f"stack-set-aside-{k_}-{job}.csv", ("trade_day", "reading", "rule", "why"), set_aside)
+    by_rule = {d: dict(collections.Counter(x[2] for x in set_aside if x[0] == d)) for d in days}
+    return dict(cells=n_cells, readings=len(qual_rows), qualifying=sum(1 for r in qual_rows if r[6]), own_fact=own_n, constant=const_n, exceptions=n_exc_all, unexplained=len(unexplained),
+                joint_bases=len(joint), joint_base_lines=len(joint_lines), set_aside=len(set_aside), set_aside_by_rule=by_rule)
 
 
 def main(argv=None):
@@ -453,6 +587,7 @@ def main(argv=None):
     ap.add_argument("--bases", default="named")
     ap.add_argument("--slides", type=int, default=3)
     ap.add_argument("--slice", default="0/1")
+    ap.add_argument("--laid", default=None, help="the merge: the file (`file:<json>`, the same file given to the heavy step as --bases) naming the joint bases that are laid; the others are listed `not yet laid`")
     a = ap.parse_args(argv)
     began = time.time()
     if a.stack_heavy:
@@ -467,7 +602,7 @@ def main(argv=None):
             ap.error("--stack-merge needs ONE kind")
         days = tuple(a.days) if a.days else tuple(DAYS)
         rl.refuse_unseen(list(days))
-        r = merge(a.out, a.kinds[0], a.job, days)
+        r = merge(a.out, a.kinds[0], a.job, days, a.laid)
         print(a.kinds[0], r, "| wall clock", round(time.time() - began, 1), "s | peak memory", round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1), "MB")
         return
     ap.error("--stack-heavy or --stack-merge")
