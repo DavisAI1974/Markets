@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from tools.kgraph import run_record
 from tools.kgraph.run_record import main
 
 from .realrecords import PAPER, data_root
@@ -997,3 +998,25 @@ def test_t8_the_auditor_check_goes_on_seeing_run_484_as_one_run():
     rep = ac.analyse(data_root(), at=LATER_AT)          # at that commit later-starts.jsonl holds run 484's second start
     assert [x["agent_id"] for x in rep.lines[484]] == [FIRST_ID]
     assert LATER_ID not in json.dumps(rep.lines[484])
+
+
+# ==== a transcript line that does not parse as JSON is kept as it is, counted, said, and the rest is read (builder 916's live transcript holds one, line 1,066) ====
+def test_a_transcript_line_that_does_not_parse_is_kept_counted_and_said_and_the_rest_is_read(later, capsys, tmp_path):
+    data, d, second, _ = later
+    real = gzip.decompress(second.read_bytes())
+    plain = run_record.figures_of(real)
+    assert "unparsed_lines" not in plain and plain["_unparsed"] == []
+    # change: the real transcript with one line that is not JSON (a line cut in half) written after its 5th line
+    rows = real.decode("utf-8").splitlines()
+    bad = rows[10][: len(rows[10]) // 2]
+    changed = "\n".join(rows[:5] + [bad] + rows[5:]).encode("utf-8") + b"\n"
+    f = run_record.figures_of(changed)
+    assert f["unparsed_lines"] == 1 and f["unparsed_line_numbers"] == [6] and f["_unparsed"] == [(6, bad)]       # the line as it is, its number
+    assert {k: v for k, v in f.items() if not k.startswith("_") and not k.startswith("unparsed")} == {k: v for k, v in plain.items() if not k.startswith("_")}
+    t = tmp_path / "with-bad-line.jsonl.gz"
+    t.write_bytes(gzip.compress(changed))
+    assert main(["keep", "--data", str(data), "--run", "484", "--transcript", str(t), "--agent-id", LATER_ID, "--later-start", FIRST_ID]) == 0
+    said = capsys.readouterr().out
+    assert "1 line(s) of the transcript do not parse as JSON (line 6)" in said
+    kept = d / "transcripts" / f"run-0484.later-start-{LATER_ID}.jsonl.gz"
+    assert gzip.decompress(kept.read_bytes()) == changed                                                            # kept as it is: every byte
