@@ -6,6 +6,7 @@ import collections
 import csv
 import json
 import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +36,10 @@ def stacked(tmp_path_factory):
             ran[(job, d)] = st.stack_heavy(layers, out, d, KIND, job, "named", 2)
         ran[(job, "merge")] = st.merge(out, KIND, job, DAYS)
     return layers, out, ran
+
+
+PLACE_OR_IDENTIFIER = re.compile(r"_position( \||$)|position_on_tape|place_used|order_number|exchange_event$|sequence_number|_id$|__first_trade_leg|__last_trade_leg|hump number|read number|move_number|oldest_temperature_reading")
+NOT_SET_ASIDE = re.compile(r"age_ns|since_|still_to_run|(^|\| )size|messages|orders|(^|\| )side|lines in |length_seconds|trades_inside|trade_legs_under_way|furthest_flow|price")
 
 
 def _readings_json(out, job, d):
@@ -286,3 +291,32 @@ def test_the_read_first_says_what_was_changed_from_the_kept_definitions_and_why(
     for word in ("TWO-VALUED", "numpy.bincount", "FLOOR", "OWN OR OTHER", "SAME EXCHANGE EVENT", "SLID", "BASE'S OWN FACT", "a test does not", "NOTHING IS CUT AND NOTHING IS ORDERED"):
         assert word in st.__doc__, word
     assert not any(w in Path(st.__file__).read_text().lower() for w in ("boto3", "slippage"))
+
+
+def test_a_place_or_an_identifier_is_set_aside_and_an_age_a_duration_a_size_a_count_or_a_side_is_laid_on_the_real_T1_schema_and_the_real_readings(stacked):
+    layers, out, ran = stacked
+    # the readings of the real files: what is laid is no place on the tape and no identifier; what a rule set aside (but the time of day and the calendar) is no age, duration, size, count or side
+    for job in ("start", "direction"):
+        for d in DAYS:
+            meta = _readings_json(out, job, d)
+            assert not [r["reading"] for r in meta["readings"] if PLACE_OR_IDENTIFIER.search(r["reading"])]
+            assert not [s["reading"] for s in meta["set_aside"] if s["rule"] != "the time of day or the calendar" and NOT_SET_ASIDE.search(s["reading"]) and not s["rule"].startswith("the direction job")]
+    # the real T1 schema (the stored files of this machine, if there): the moves' own columns, the book's fields and the MBO's
+    t1 = Path("/home/user/out/start/T1")
+    files = sorted(t1.glob("research-layers-moves-20231002-part*.parquet"))
+    if not files:
+        pytest.skip("the real T1 files are not on this machine")
+    wide = pq.read_schema(files[0]).names
+    assert len(wide) > 1000
+    for c in wide:
+        if c in lay.KEYS:
+            continue
+        if PLACE_OR_IDENTIFIER.search(c):
+            assert st.set_aside_rule(c), c
+        if NOT_SET_ASIDE.search(c) and not c.startswith(("clock_", "calendar_")):
+            assert not st.set_aside_rule(c), c
+    book = pq.read_schema(next(t1.glob("research-layers-moves-20231002-book-part*.parquet"))).names
+    for f in book:
+        if PLACE_OR_IDENTIFIER.search(f) and f not in lay.KEYS + ("tick_position_on_tape", "onset_position_on_tape"):
+            assert f in lay.NOT_FIGURES, f                                   # the laying's own list of identifiers: front_order_number
+    assert st.set_aside_rule("tick_is_trade_day_row") is None and "tick_is_trade_day_row" in wide     # a flag: laid (constant on the trade days, so the constant-reading guard names it)

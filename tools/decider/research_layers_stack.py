@@ -53,6 +53,7 @@ import collections
 import csv
 import gc
 import json
+import re
 import resource
 import time
 from pathlib import Path
@@ -73,15 +74,16 @@ KINDS = lm.KINDS
 FLOOR = lay.FLOOR
 RESULT_WORDS = {"start": ("went on", "over"), "direction": ("up", "down")}
 STACK = "stack"
-# A reading is set aside ONLY by a rule that says why. An AGE or a DURATION (in nanoseconds, in ticks, in seconds) is NOT a moment of the clock: it recurs on every trade day and is laid. A reading no rule names is laid.
-# Each rule: (its name, why, the parts of a name it takes, the beginnings of a name it takes).
+# A reading is set aside ONLY by a rule that says why. An AGE or a DURATION (in nanoseconds, in ticks, in seconds), a SIZE, a COUNT or a SIDE is NOT a moment, a place or an identifier: it recurs on every trade day and is laid. A reading no rule names is laid.
+# Each rule: (its name, why, the parts of a name it takes, the beginnings of a name it takes, the ends of a name it takes, a pattern it takes).
 SET_ASIDE_RULES = (
-    ("a moment of the clock", "names a moment of the clock (a received, exchange or known-from time): it does not recur on another trade day (process step 12)",
-     ("known_from_ns", "received_ns", "received_time_ns", "exchange_time_ns", "read moment ns"), ("tick_",)),
-    ("the time of day or the calendar", "names the time of day or the calendar: it does not recur on another trade day (process step 12)", (), ("clock_", "calendar_")),
-    ("a place on the tape", "names a place on the tape (or the first step's own place): it does not recur on another trade day (process step 12)", ("read place on the tape", "position_on_tape"), ("onset_",)),
-    ("a key or an identifier", "is a key or an identifier of the move or the read, not a reading of it (process step 12)", ("hump number", "read number"),
-     ("move_number", "move_kind", "move_direction", "move |", "line_is_keyed_at", "trade_day")),
+    ("a moment of the clock", "names a moment of the clock (a received, exchange or known-from time, a time stamp): it does not recur on another trade day (process step 12)",
+     ("known_from_ns", "received_ns", "received_time_ns", "exchange_time_ns", "read moment ns", "tick_exchange_ns", "oldest_temperature_reading"), (), (), None),
+    ("the time of day or the calendar", "names the time of day or the calendar: it does not recur on another trade day (process step 12)", (), ("clock_", "calendar_"), (), None),
+    ("a place on the tape", "names a place (a position) on the tape, not an amount: laid as its third of the trade day it would be the time of day by another name (process step 12)",
+     ("read place on the tape", "position_on_tape", "book_picture_place_used"), ("onset_",), (), r"_position( \||$)"),
+    ("a key or an identifier", "is a key or an identifier of the move, the read, the hump or the leg, not a reading of it (process step 12)", ("hump number", "read number"),
+     ("move_number", "move_kind", "move_direction", "move |", "line_is_keyed_at", "trade_day"), ("__first_trade_leg", "__last_trade_leg"), None),
 )
 DIRECTION_RULE = "the direction job leaves out a reading said own or other against the move's direction"
 BASE_SPECS = (("the larger size at the best quote at the tick before the first step", "@size_state"),
@@ -101,8 +103,8 @@ def named_bases(kind):
 
 def set_aside_rule(name):
     """(the rule's name, why) when a rule names this reading, else None: the reading is laid."""
-    for rule, why, parts, starts in SET_ASIDE_RULES:
-        if name.startswith(starts) or any(x in name for x in parts):
+    for rule, why, parts, starts, ends, pattern in SET_ASIDE_RULES:
+        if (starts and name.startswith(starts)) or any(x in name for x in parts) or (ends and name.endswith(ends)) or (pattern and re.search(pattern, name)):
             return rule, why
     return None
 
