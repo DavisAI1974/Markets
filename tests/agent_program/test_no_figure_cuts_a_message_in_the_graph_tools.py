@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 KGRAPH = Path(__file__).resolve().parents[2] / "tools" / "kgraph"
-ABBREVIATION = re.compile(r"commit|\bsha\b|sha\(|\bhead\b|head_date|\['head'\]|\['version'\]|read_at|full\[|key\[2\]|_doc_date|hexdigest|m\.group\(1\)|source_commit|\bdate\b")
+_UNUSED_ABBREVIATION = re.compile(r"commit|\bsha\b|sha\(|\bhead\b|head_date|\['head'\]|\['version'\]|read_at|full\[|key\[2\]|_doc_date|hexdigest|m\.group\(1\)|source_commit|\bdate\b")
 
 
 def _int(x):
@@ -31,21 +31,109 @@ def figure_slices():
     return out
 
 
-def test_h13_every_slice_by_a_figure_is_an_abbreviation_a_parse_of_a_fixed_prefix_or_the_one_named_window():
-    found = figure_slices()
-    assert len(found) > 40                                                       # the tools hold many; each is classified, none is skipped
-    bad = []
-    for name, line, seg, rest_of in found:
-        if ABBREVIATION.search(seg):
-            continue                                                             # (a)
-        if rest_of or seg.endswith("[0::2]") or seg.endswith("[1::2]") or re.search(r"\[(0|1)::2\]", seg):
-            continue                                                             # (b)
-        if name == "run_record.py" and seg == "brief[:200]":
-            continue                                                             # (c)
-        if name == "manifest_check.py" and seg == "rec[:2]" or name == "run_record.py" and seg == "raw[:2]" or name == "verify.py" and seg == "raw[:2]":
-            continue                                                             # the two bytes of a gzip or git status code that are read as such
-        bad.append(f"{name}:{line} {seg}")
-    assert bad == [], bad
+CLASSES = {
+    "abbrev": "an abbreviated commit id, hash or date: the whole stands in the node or file it names",
+    "date": "the parts of a date written YYYYMMDD, read one by one",
+    "bytes": "the first two bytes of a gzip or the status code of a git line, read as such",
+    "window": "the one named window: the rule that ties a transcript to a run reads the OPENING of its brief",
+    "parse": "the rest of a list or text after a fixed prefix that is handled (argv[1:], a pair's tail, a line after its marker): parsing, nothing dropped",
+}
+# EVERY slice with a figure in it, by file and exact text (R30, reviewer 911: a rule by pattern let `lines[5:]` and `m.group(1)[:200]` through): a new one fails
+# here until it is named with its class; a name no slice carries any more fails too.
+ALLOWED = {
+    ('context.py', '(clock.commit_date(src) if src else "")[:10]'): "abbrev",
+    ('context.py', '_doc_date(src)[:10]'): "abbrev",
+    ('context.py', 'm.group(1)[6:]'): "date",
+    ('context.py', 'm.group(1)[4:6]'): "date",
+    ('context.py', 'm.group(1)[:4]'): "date",
+    ('defend.py', 'commit[:10]'): "abbrev",
+    ('defend.py', "g['commit'][:7]"): "abbrev",
+    ('extract.py', 'starts[1:]'): "parse",
+    ('extract.py', 'entries[1:]'): "parse",
+    ('extract.py', 'sha([l["repo"], l["path"]])[:6]'): "abbrev",
+    ('extract.py', 'read_at[:10]'): "abbrev",
+    ('extract.py', "src['attrs']['commit'][:10]"): "abbrev",
+    ('extract.py', "at['source_commit'][:10]"): "abbrev",
+    ('extract.py', 'key[2][:10]'): "abbrev",
+    ('extract.py', 'same[1:]'): "parse",
+    ('ingest_artifacts.py', 'sha[:7]'): "abbrev",
+    ('ingest_artifacts.py', 'sha[:10]'): "abbrev",
+    ('ingest_artifacts.py', "t['head'][:7]"): "abbrev",
+    ('ingest_artifacts.py', "str(t.get('head_date'))[:10]"): "abbrev",
+    ('ingest_artifacts.py', "t['version'][:7]"): "abbrev",
+    ('ingest_det.py', 'wanted[1:]'): "parse",
+    ('ingest_platform.py', 'commit[:10]'): "abbrev",
+    ('live.py', 'commit[:10]'): "abbrev",
+    ('manifest_check.py', 'raw[2:]'): "parse",
+    ('manifest_check.py', 'argv[1:]'): "parse",
+    ('manifest_check.py', 'rec[:2]'): "bytes",
+    ('manifest_check.py', 'rec[3:]'): "parse",
+    ('manifest_check.py', 'sys.argv[1:]'): "parse",
+    ('manifest_check.py', 'spell[1:]'): "parse",
+    ('research_home.py', 'dec_commit[:7]'): "abbrev",
+    ('research_home.py', "home['attrs']['commit'][:10]"): "abbrev",
+    ('resolve.py', 'links[1:]'): "parse",
+    ('rule_ties.py', "doc['commit'][:8]"): "abbrev",
+    ('rule_ties.py', "p['document']['commit'][:8]"): "abbrev",
+    ('rule_ties.py', 'found[1:]'): "parse",
+    ('rule_ties.py', "str(x['read_at'])[:10]"): "abbrev",
+    ('run_plan.py', 'x.split()[1:]'): "parse",
+    ('run_record.py', 'raw[:2]'): "bytes",
+    ('run_record.py', 'brief[:200]'): "window",
+    ('short_page.py', 'l[3:]'): "parse",
+    ('short_page.py', 'head[:7]'): "abbrev",
+    ('short_page.py', 'lines[start][3:]'): "parse",
+    ('short_page.py', 'lines[n][2:]'): "parse",
+    ('short_page.py', 'line[3:]'): "parse",
+    ('short_page.py', 'line[4:]'): "parse",
+    ('signal_packet.py', 'commit[:10]'): "abbrev",
+    ('signal_packet.py', 'id_[6:]'): "parse",
+    ('signal_packet.py', 'm[1:]'): "parse",
+    ('signal_packet.py', 'd[0::2]'): "parse",
+    ('signal_packet.py', 'd[1::2]'): "parse",
+    ('signal_packet.py', 'name[5:]'): "parse",
+    ('sources.py', 'full[:10]'): "abbrev",
+    ('verify.py', 'raw[:2]'): "bytes",
+}
+
+
+def test_h13_every_slice_by_a_figure_is_named_here_with_its_class_and_none_that_is_not_named_stands():
+    found = {(name, seg.replace("\n", " ")) for name, line, seg, rest_of in figure_slices()}
+    assert len(found) > 40
+    assert sorted(found - set(ALLOWED)) == [], "a slice by a figure that is not named (lift it, or name it with its class)"
+    assert sorted(set(ALLOWED) - found) == [], "a name no slice carries any more"
+    assert set(ALLOWED.values()) <= set(CLASSES)
+
+
+BREAKS = {          # a loop that stops early, by file and function: why it cuts no data
+    ("extract.py", "load_result"): "the ladder of ids for one claim: the first free id is taken, or the same return twice is counted once",
+    ("research_home.py", "dec_pointers"): "the first line of the one file that names the commit its DEC line numbers are of: found once, nothing after it is dropped",
+    ("ingest_artifacts.py", "authorship"): "the first field of a run's line that names the commit; the run is listed once",
+    ("packet.py", "build_packet"): "THE DECIDER PACKET'S OWN fill to a budget (named in the hand-back, not lifted)",
+    ("signal_packet.py", "fill"): "THE DECIDER PACKET'S OWN fill to a budget: signal_packet.py `fill` shares and the foot's 'the oldest first' (named, not lifted)",
+    ("signal_packet.py", "fill_state_layers"): "THE DECIDER PACKET'S OWN fill of the state layers to a share (named, not lifted)",
+}
+
+
+def test_r30_every_loop_that_stops_early_is_named_with_why_it_cuts_no_data():
+    found = set()
+    for f in sorted(KGRAPH.glob("*.py")):
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+
+        class V(ast.NodeVisitor):
+            def __init__(s):
+                s.fn = []
+
+            def visit_FunctionDef(s, n):
+                s.fn.append(n.name)
+                s.generic_visit(n)
+                s.fn.pop()
+
+            def visit_Break(s, n):
+                found.add((f.name, s.fn[-1] if s.fn else "-"))
+        V().visit(tree)
+    assert sorted(found - set(BREAKS)) == [], "a loop that stops early and is not named: does it cut data? (verify.open_conflicts_lines' budget break was lifted: R29)"
+    assert sorted(set(BREAKS) - found) == []
 
 
 def test_h13_the_non_literal_cuts_that_remain_are_the_decider_packets_own_and_named():
@@ -59,6 +147,7 @@ def test_h13_the_non_literal_cuts_that_remain_are_the_decider_packets_own_and_na
             if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Slice) and n.slice.upper is not None and isinstance(n.slice.upper, ast.Name) and n.slice.lower is None:
                 hits.append(f"{f.name}:{ast.get_source_segment(src, n)}")
     # cands[:top]: a count a caller may ask for (none by default: every candidate is given); hexdigest()[:n]: a hash's length; parts[:i]: a path
-    # walked up one folder at a time; the two ROW_CHARS cuts: the decider packet's own (named above)
-    assert sorted(hits) == sorted(["grounding.py:cands[:top]", "signal_packet.py:t[:ROW_CHARS]", "signal_packet.py:t[:PLANE_ROW_CHARS]",
+    # walked up one folder at a time; text.splitlines()[:HEAD_LINES]: the head of a document, where the line `> RESEARCH RESULTS ARE KEPT IN ONE FILE` must stand
+    # (a window of the rule, not a cut of data); the two ROW_CHARS cuts: the decider packet's own (named above)
+    assert sorted(hits) == sorted(["grounding.py:cands[:top]", "research_home.py:text.splitlines()[:HEAD_LINES]", "signal_packet.py:t[:ROW_CHARS]", "signal_packet.py:t[:PLANE_ROW_CHARS]",
                                    "store.py:hashlib.sha256(canonical(obj).encode()).hexdigest()[:n]", "verify.py:parts[:i]"]), hits

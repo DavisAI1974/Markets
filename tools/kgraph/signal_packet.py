@@ -477,7 +477,8 @@ def planes_named(store, day, platform_dir):
         for f in sorted(Path(platform_dir).glob("paper_platform/rules/*.json")):
             try:
                 spec = json.loads(f.read_text(encoding="utf-8")).get("specification", "")
-            except (OSError, ValueError):
+            except (OSError, ValueError) as e:
+                out.append((f"rule file {f.name}", None, f"could not be read ({type(e).__name__}: {e}): the names its READS line gives are not listed"))
                 continue
             for line in spec.split("\n"):
                 if line.lstrip().startswith("- READS"):
@@ -871,18 +872,19 @@ def reads_unmatched(platform_dir, ps):
     if not platform_dir:
         return []
     have = set(ps["layers"]) | {k for k, _, _ in ps["not_placed"]}
-    reads = set()
+    reads, unreadable = set(), []
     for f in sorted(Path(platform_dir).glob("paper_platform/rules/*.json")):
         try:
             spec = json.loads(f.read_text(encoding="utf-8")).get("specification", "")
-        except (OSError, ValueError):
+        except (OSError, ValueError) as e:
+            unreadable.append((f"rule file {f.name}", None, f"could not be read ({type(e).__name__}: {e}): the names its READS line gives are not listed"))
             continue
         for line in spec.split("\n"):
             if line.lstrip().startswith("- READS"):
                 reads |= set(re.findall(r"`([^`]+)`", line))
-    return [(n, None, "named in a rule text's READS and not a layer of the trade day's record branch (a column of a "
-                      "layer, or a name with no file of its own): nothing to place")
-            for n in sorted(reads) if n not in have]
+    return unreadable + [(n, None, "named in a rule text's READS and not a layer of the trade day's record branch (a column of a "
+                                   "layer, or a name with no file of its own): nothing to place")
+                         for n in sorted(reads) if n not in have]
 
 
 def plane_id(key, n):
@@ -1141,9 +1143,11 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
     if rl:
         lines["rule"].append(rl)
 
-    known, later_known = [], []
+    known, later_known, other_kinds = [], [], {}
     for r in prior:
         if r["kind"] not in ROW_FIELDS:
+            if r["kind"] != "question":                       # question rows have their own section (earlier_q); any other kind is counted in the foot
+                other_kinds[r["kind"]] = other_kinds.get(r["kind"], 0) + 1
             continue
         k = known_at(r)
         (known if k is not None and k <= moment else later_known).append(r)
@@ -1316,6 +1320,8 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
         out.append(f"- open_profit and highest_open_profit: on {open_profit_rows} earlier rows and shown on none; "
                    "later rows are not read.")
         out.append(f"- rows of lower sequence known after the moment: {len(later_known)}.")
+        if other_kinds:
+            out.append("- earlier rows of a kind the packet carries no fields for, not shown: " + ", ".join(f"{n} of kind {k}" for k, n in sorted(other_kinds.items())) + ".")
         out.append(f"- dipole events made known at or after the moment: {n_later_dipoles}.")
         out.append("- held back until Greg says which reading governs: " + ", ".join(held) + ".")
         out.append("- what happened afterwards, the answer key: " + ", ".join(after) + ".")

@@ -39,8 +39,7 @@ def _rev_line(store: GraphStore, claim_id: str, rev: int) -> dict:
 
 
 def checks_of(store: GraphStore, claim_id: str) -> list[dict]:
-    return [e for e in (store.node(x["src"]) for x in store.edges("EVALUATES") if x["dst"] == claim_id)
-            if e and e["attrs"].get("rubric") == FALSIFIER_RUBRIC]
+    return [e for e in defend.evaluations_on(store, claim_id) if e["attrs"].get("rubric") == FALSIFIER_RUBRIC]
 
 
 def _holds_afterwards_header(raw: bytes) -> bool:
@@ -329,7 +328,6 @@ def withdraw_link(store: GraphStore, edge_id: str, reason: str | None, run: str 
 
 
 # ---- ticket 06: open conflicts and where each registered claim stands ----------------------------------------------
-CONFLICT_SHARE = 0.08           # of the session text's budget (tickets 06 and 26)
 CONFLICTS_CMD = "python3 -m tools.kgraph.defend conflicts"
 
 
@@ -357,22 +355,14 @@ def conflicts_lines(store: GraphStore) -> list[str]:
     return out
 
 
-def open_conflicts_lines(store: GraphStore, budget_tokens: int) -> list[str]:
-    from .context import CHARS_PER_TOKEN
+def open_conflicts_lines(store: GraphStore, budget_tokens: int | None = None) -> list[str]:
+    """Every open conflict, each its own line. No budget cuts it (`budget_tokens` is accepted and ignored: Greg, 2026-12-01, "Limits should be
+    lifted if it cuts off messages or drops data")."""
     lines = conflicts_lines(store)
     out = ["", "OPEN CONFLICTS:"]
     if not lines:
         return out + ["- No open conflict is on record."]
-    room, shown = int(budget_tokens * CHARS_PER_TOKEN * CONFLICT_SHARE), 0
-    for l in lines:
-        if shown + len(l) + 1 > room:
-            break
-        out.append(l)
-        shown += len(l) + 1
-    left = len(lines) - (len(out) - 2)
-    if left:
-        out.append(f"- {left} more not shown ({len(lines)} on record); `{CONFLICTS_CMD}` lists them all.")
-    return out
+    return out + lines
 
 
 def place(store: GraphStore, c: dict) -> str:
@@ -407,16 +397,8 @@ DISPOSITION_RUBRIC = ("human-reviewed disposition v1: a person's own words on on
 
 
 def dispositions_of(store: GraphStore, claim_id: str) -> list[dict]:
-    """The dispositions on record for a claim, in the links' own order. The EVALUATES links are read once for the links as they stand
-    (`GraphStore.memo`), not once for each claim asked about."""
-    def make():
-        by: dict[str, list[dict]] = {}
-        for x in store.edges("EVALUATES"):
-            e = store.node(x["src"])
-            if e and e["attrs"].get("rubric") == DISPOSITION_RUBRIC:
-                by.setdefault(x["dst"], []).append(e)
-        return by
-    return list(store.memo("verify: dispositions by claim", make).get(claim_id, []))
+    """The dispositions on record for a claim, in the links' own order (the links are read once: `defend.evaluations_on`)."""
+    return [e for e in defend.evaluations_on(store, claim_id) if e["attrs"].get("rubric") == DISPOSITION_RUBRIC]
 
 
 def newest_disposition(store: GraphStore, claim_id: str) -> dict | None:
