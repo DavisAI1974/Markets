@@ -14,7 +14,8 @@ WHICH CLAIMS, decided from the files themselves (no list is typed here):
       L10500-10553` and the like: every `DEC L<a>-<b>` and `DEC L<a>`, and the `L<c>-<d>` after it in the same list), the lines read as they stood at the
       commit the one file names for them (`line numbers as of markets-data <commit>`): a claim read at that commit uses its own lines; a claim read at
       another is found there by its quote (whole, once); a claim not found once is listed, not marked.
-  NEVER MARKED: a claim said by Greg. His words stay in every text as they are.
+  NEVER MARKED (left, listed with the reason, and in every text as it is): a claim whose `said_by` names Greg in any form, or whose text or quote names him, or
+  whose kind is a decision; and every claim whose kind is not a RESULT: only `measurement` is taken as one.
 
   python3 -m tools.kgraph.research_home mark [--data D] [--graph-dir G] [--list FOLDER]
       refuses until the one file has been read into the graph at its current commit (so no result is ever without a home in the text); makes the marks;
@@ -102,6 +103,27 @@ def _place_of(quote: str, text: str, starts: list[int]) -> tuple[int, int] | Non
     return bisect.bisect_right(starts, k), bisect.bisect_right(starts, k + len(quote) - 1)
 
 
+RESULT_KINDS = ("measurement",)     # a counted or measured figure, with its units and what it was measured on: a RESULT. Every other kind is left (below).
+_GREG = re.compile(r"\bGreg\b")
+
+
+def left_reason(a: dict) -> tuple[str, str] | None:
+    """None when a claim may be marked; else (why code, the reason in words). A claim is LEFT, never marked, where (1) its `said_by` names Greg in any form
+    ("Greg", "Greg Davis, 2026-11-29, as recorded ...", "Markets CLAUDE.md ... quotes Greg ..."), or (2) its text or quote names him, or (3) its kind is a
+    decision, or (4) its kind is not a kind of result: only `measurement` is taken as a result; a rule, a statement of state, a plan, a question, a slip
+    and a definition are left, and so is any kind this code does not know. A claim left stays in every text as it is."""
+    if _GREG.search(a.get("said_by") or ""):
+        return "said_by_greg", "said_by names Greg: his words are never marked"
+    if _GREG.search((a.get("text") or "") + " " + (a.get("quote") or "")):
+        return "names_greg", "its text or quote names Greg (it may restate his words): left"
+    kind = a.get("statement_kind")
+    if kind == "decision":
+        return "decision", "a decision (it may be his, and it stands beside the result): left"
+    if kind not in RESULT_KINDS:
+        return "kind", f"its kind is {kind!r}, not a result (only a measurement is taken as a result): left"
+    return None
+
+
 def due(store: GraphStore, dirs: dict) -> dict:
     """What would be marked and what is left: {"marks": [...], "greg": [...], "not_located": [...], "documents": {...}, "home": {...}}. Nothing is written."""
     root = Path(dirs["markets-data"])
@@ -109,7 +131,7 @@ def due(store: GraphStore, dirs: dict) -> dict:
     home_lines = (root / HOME).read_text(encoding="utf-8").splitlines()
     dec_commit, pointers = dec_pointers(home_lines)
     claims = store.nodes("Claim")
-    marks, greg, not_located = [], [], []
+    marks, left, not_located = [], [], []
     # (a) the documents that carry the head line
     heads, skipped = {}, []
     for src in store.nodes("Source"):
@@ -157,14 +179,14 @@ def due(store: GraphStore, dirs: dict) -> dict:
                    "entries": sorted({p[2] for p in inside if p[2]})}
         else:
             continue
-        if (a.get("said_by") or "") == "Greg":
-            greg.append({**row, "why": "said by Greg: his words are never marked"})
+        why = left_reason(a)
+        if why:
+            left.append({**row, "left_for": why[0], "why": why[1], "statement_kind": a.get("statement_kind")})
             continue
-        # not left, but shown to the reader of the list: a claim said by another that names Greg in its words (it may restate his)
-        row["names_greg"] = bool(re.search(r"\bGreg\b", (a.get("text") or "") + " " + (a.get("quote") or "")))
         marks.append(row)
         per_doc[row["document"]] = per_doc.get(row["document"], 0) + 1
-    return {"marks": marks, "greg": greg, "not_located": not_located, "documents": per_doc, "skipped_documents": skipped,
+    greg = [x for x in left if x["left_for"] in ("said_by_greg", "names_greg")]
+    return {"marks": marks, "left": left, "greg": greg, "not_located": not_located, "documents": per_doc, "skipped_documents": skipped,
             "home": {"source": home["id"], "commit": home["attrs"]["commit"], "dec_commit": dec_commit, "pointers": len(pointers)}}
 
 
@@ -187,7 +209,7 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
     res = store.write([], edges, written_by=code_stamp("tools.kgraph.research_home"))
     listed = None
     if list_to is not None:
-        body = "".join(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n" for m in d["marks"] + [{**g, "left": True} for g in d["greg"]]
+        body = "".join(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n" for m in d["marks"] + [{**g, "left": True} for g in d["left"]]
                        + [{**x, "left": True} for x in d["not_located"]])
         folder = Path(list_to)
         folder.mkdir(parents=True, exist_ok=True)
@@ -197,8 +219,9 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
         else:
             listed = folder / f"research-home-marks-{(int(re.search(r'-(\d+)[.]jsonl$', files[-1].name).group(1)) + 1) if files else 1}.jsonl"
             listed.write_text(body, encoding="utf-8")
-    return {"marked": len(edges), "by_document": d["documents"], "greg_left": len(d["greg"]), "not_located": len(d["not_located"]),
-            "written": res, "list": str(listed) if listed else None, "home_claims": n, "names_greg": sum(1 for m in d["marks"] if m.get("names_greg"))}
+    return {"marked": len(edges), "by_document": d["documents"], "greg_left": len(d["greg"]), "left_by_reason": {k: sum(1 for x in d["left"] if x["left_for"] == k) for k in ("said_by_greg", "names_greg", "decision", "kind")},
+            "left_by_document": {doc: sum(1 for x in d["left"] if x["document"] == doc) for doc in {x["document"] for x in d["left"]}}, "not_located": len(d["not_located"]),
+            "written": res, "list": str(listed) if listed else None, "home_claims": n}
 
 
 def kept(store: GraphStore) -> dict[str, dict]:
@@ -226,15 +249,19 @@ def main(argv=None) -> int:
             r = mark(store, dirs, Path(a.list) if a.list else None)
             for doc, n in sorted(r["by_document"].items()):
                 print(f"{n:6d} claims marked  {doc}")
-            print(f"{r['marked']} claims marked in all ({r['greg_left']} said by Greg and left, {r['not_located']} not located and left; {r['names_greg']} marked claims name Greg "
-                  f"in their words: flagged `names_greg` in the list); links written {r['written']}")
+            for doc, n in sorted(r["left_by_document"].items()):
+                print(f"{n:6d} claims left  {doc}")
+            print(f"{r['marked']} claims marked in all; left: {r['left_by_reason']['said_by_greg']} whose said_by names Greg, {r['left_by_reason']['names_greg']} whose text or quote names him, "
+                  f"{r['left_by_reason']['decision']} decisions, {r['left_by_reason']['kind']} of a kind that is not a result; {r['not_located']} not located and left; links written {r['written']}")
             if r["list"]:
                 print(f"the list is in {r['list']}")
         else:
             d = due(store, dirs)
             for doc, n in sorted(d["documents"].items()):
                 print(f"{n:6d} claims would be marked  {doc}")
-            print(f"{len(d['marks'])} in all; {len(d['greg'])} said by Greg and left; {len(d['not_located'])} not located and left; the one file's origin pointers: {d['home']['pointers']} "
+            by = {k: sum(1 for x in d["left"] if x["left_for"] == k) for k in ("said_by_greg", "names_greg", "decision", "kind")}
+            print(f"{len(d['marks'])} in all; left: {by['said_by_greg']} whose said_by names Greg, {by['names_greg']} whose text or quote names him, {by['decision']} decisions, "
+                  f"{by['kind']} of a kind that is not a result; {len(d['not_located'])} not located and left; the one file's origin pointers: {d['home']['pointers']} "
                   f"(DEC lines of {d['home']['dec_commit']})")
     except schema.Refused as e:
         print(f"REFUSED: {e}", file=sys.stderr)

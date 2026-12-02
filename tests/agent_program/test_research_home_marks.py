@@ -61,17 +61,61 @@ def test_g_one_the_counts_marked_and_left_by_document_and_nothing_of_greg_is_mar
     store, dirs, root = world
     d = research_home.due(store, dirs)
     docs = d["documents"]
-    assert docs[f"{WORK}/root-redesign-20261116/FURTHER_RESEARCH_LIST.md"] > 0 and docs[f"{WORK}/strategy-20261123-claude/EVIDENCE.md"] > 0
+    assert docs[f"{WORK}/strategy-20261123-claude/EVIDENCE.md"] > 0
+    assert docs.get(f"{WORK}/root-redesign-20261116/FURTHER_RESEARCH_LIST.md", 0) == 0      # M2: its claims are plans, questions and the like: none is a result
     assert docs[f"{WORK}/root-redesign-20261116/ROOT_GAMEPLAN_DECISIONS.md"] > 0
     claims = {c["id"]: c for c in store.nodes("Claim")}
-    assert d["marks"] and all((claims[m["claim"]]["attrs"].get("said_by") or "") != "Greg" for m in d["marks"])
-    assert d["greg"] and all(claims[g["claim"]]["attrs"].get("said_by") == "Greg" for g in d["greg"])        # his words: left, listed with the reason
-    assert not {m["claim"] for m in d["marks"]} & {g["claim"] for g in d["greg"]}
+    assert d["marks"] and all(research_home.left_reason(claims[m["claim"]]["attrs"]) is None for m in d["marks"])
+    assert d["left"] and d["greg"]
+    for g in d["greg"]:                                                                                                # his: left, each with its reason
+        at = claims[g["claim"]]["attrs"]
+        assert re.search(r"\bGreg\b", " ".join(str(at.get(k) or "") for k in ("said_by", "text", "quote"))) and g["why"]
+    assert not {m["claim"] for m in d["marks"]} & {g["claim"] for g in d["left"]}
     assert all(m["entries"] for m in d["marks"] if m["document"].endswith("ROOT_GAMEPLAN_DECISIONS.md"))   # each DEC mark names the entry its range stands in
     assert d["home"]["dec_commit"] == "81ea0221" and d["home"]["pointers"] >= 40
     assert {x["why"].split(" (")[0][:40] for x in d["not_located"]} <= {"its quote is not in the decisions file as it stood at 81ea0221"[:40],
                                                                        "its quote stands in more than one place of the decisions file as it stood at 81ea0221"[:40]}
-    print({k: v for k, v in docs.items()}, "greg left", len(d["greg"]), "not located", len(d["not_located"]))
+    print({k: v for k, v in docs.items()}, "left", len(d["left"]), "not located", len(d["not_located"]))
+
+
+def test_m1_his_words_are_never_marked_however_his_name_is_written():
+    """M1 (reviewer 911): the exemption was an exact match on said_by == "Greg" and missed said_by "Greg Davis, 2026-11-29, as recorded ..." and "Markets CLAUDE.md
+    ... quotes Greg ...". A claim is left where its said_by names him in any form, or its text or quote names him, or its kind is a decision. Real said_by
+    strings of the graph, each in a claim's attrs with exactly the one thing named changed (`# change:`)."""
+    base = {"statement_kind": "measurement", "text": "a count of 1,197 lines", "quote": "a count of 1,197 lines in all of them", "said_by": "Claude"}
+    assert research_home.left_reason(base) is None
+    for said in ("Greg", "Greg Davis, 2026-11-29, as recorded in the decisions file", "Markets CLAUDE.md (2026-11-30) quotes Greg"):
+        assert research_home.left_reason({**base, "said_by": said})[0] == "said_by_greg", said                       # change: said_by
+    assert research_home.left_reason({**base, "text": "Greg asked for a count of 1,197"})[0] == "names_greg"            # change: the text names him
+    assert research_home.left_reason({**base, "quote": 'Greg: "a count of 1,197 lines in all"'})[0] == "names_greg"      # change: the quote names him
+    assert research_home.left_reason({**base, "statement_kind": "decision"})[0] == "decision"                          # change: the kind
+    assert research_home.left_reason({**base, "said_by": None}) is None and research_home.left_reason({**base, "said_by": "Gregory"}) is None
+
+
+def test_m1_on_the_real_graph_no_claim_whose_said_by_names_greg_is_marked(world):
+    store, dirs, root = world
+    d = research_home.due(store, dirs)
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    marked = {m["claim"] for m in d["marks"]}
+    named = [c for c, a in claims.items() if re.search(r"\bGreg\b", a.get("said_by") or "")
+             and (a.get("source") or "").endswith(("ROOT_GAMEPLAN_DECISIONS.md", "EVIDENCE.md", "FURTHER_RESEARCH_LIST.md"))]
+    assert named and not marked & set(named)
+    odd = [c for c, a in claims.items() if (a.get("said_by") or "").startswith(("Greg Davis", "Markets CLAUDE.md")) and re.search(r"\bGreg\b", a.get("said_by"))]
+    assert not marked & set(odd)                                                                                        # the written-otherwise forms the reviewer named
+
+
+def test_m2_only_a_claim_of_a_result_kind_is_marked_and_every_kind_is_counted_with_its_reason(world):
+    store, dirs, root = world
+    d = research_home.due(store, dirs)
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    assert {claims[m["claim"]]["statement_kind"] for m in d["marks"]} == set(research_home.RESULT_KINDS)
+    kinds = {}
+    for x in d["left"]:
+        if x["left_for"] == "kind":
+            kinds[x["statement_kind"]] = kinds.get(x["statement_kind"], 0) + 1
+    assert set(kinds) <= {"state", "plan", "rule", "definition", "open_question", "slip"} and kinds       # each left for its kind, none unnamed
+    assert all(x["why"] and x["left_for"] in ("said_by_greg", "names_greg", "decision", "kind") for x in d["left"])
+    print("left for kind:", kinds, "marked:", len(d["marks"]), "left:", len(d["left"]))
 
 
 @pytest.fixture(scope="module")
