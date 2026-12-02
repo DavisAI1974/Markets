@@ -111,6 +111,8 @@ def slide_counts(eng, thirds, mask_a, mask_w):
 
 
 def run(rows_root, layers, out, slides=6, only_cells=None):
+    from tools.decider import research_layers as rl
+    rl.refuse_unseen(DAYS)
     rows_root, out = Path(rows_root).resolve(), Path(out).resolve()
     if rows_root in out.parents or out == rows_root:
         raise ValueError(f"--out {out} is inside --rows-root {rows_root}: nothing is written")

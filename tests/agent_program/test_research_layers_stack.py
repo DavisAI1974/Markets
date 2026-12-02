@@ -1,0 +1,209 @@
+"""Checks of T6, the stacking of the START and DIRECTION pieces (tools/decider/research_layers_stack.py), on the real stored files of the three trade days (50 moves of the kind on each, as the laying's checks do);
+no made-up number. Every check of this file is run in the research lane before a push."""
+from __future__ import annotations
+
+import collections
+import csv
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import pyarrow.parquet as pq
+import pytest
+
+from tools.decider import research_layers as rl
+from tools.decider import research_layers_laid as lay
+from tools.decider import research_layers_moves as lm
+from tools.decider import research_layers_stack as st
+
+ROWS = Path(os.environ.get("RESEARCH_OUT", "/home/user/out")) / "rows"
+DAYS = ("20231002", "20231003", "20231017")
+KIND = "trade leg"
+pytestmark = pytest.mark.skipif(not all((ROWS / d / "research-threads").exists() and (ROWS / d / "crypto-ng-tick").exists() for d in DAYS), reason="the stored files of the three trade days are not on this machine")
+
+
+@pytest.fixture(scope="module")
+def stacked(tmp_path_factory):
+    layers = tmp_path_factory.mktemp("stack50")
+    for d in DAYS:
+        lm.run_day(ROWS, layers, d, first_of_each_kind_n=50)
+    out = tmp_path_factory.mktemp("stackout")
+    ran = {}
+    for job in ("start", "direction"):
+        for d in DAYS:
+            ran[(job, d)] = st.stack_heavy(layers, out, d, KIND, job, "named", 2)
+        ran[(job, "merge")] = st.merge(out, KIND, job, DAYS)
+    return layers, out, ran
+
+
+def _readings_json(out, job, d):
+    return json.loads(next((Path(out) / "afterwards" / "stack").glob(f"stack-readings-trade_leg-{d}-{job}-slice0of1.json")).read_text())
+
+
+def _plain_moved(base, y, labels, exc):
+    """A plain read of research_combine.second_pieces for one reading: an exception is moved when among the OTHER moves with its base value and its reading value more share its result than the other result."""
+    out = []
+    for e in np.nonzero(exc)[0]:
+        same = [i for i in range(len(y)) if i != e and base[i] == base[e] and labels[i] == labels[e]]
+        mine = sum(1 for i in same if y[i] == y[e])
+        other = sum(1 for i in same if y[i] != y[e])
+        out.append(mine > other)
+    return out
+
+
+@pytest.mark.parametrize("job", ["start", "direction"])
+def test_the_exceptions_and_the_moved_ones_equal_a_plain_read_of_the_kept_formula_on_real_moves(stacked, job):
+    layers, out, ran = stacked
+    d = DAYS[0]
+    D, R = st.load(layers, d, KIND)
+    C, names, ks = st.code_matrix(R, D, job)
+    comp = lm.COMPARISONS[0][2]
+    idx, y, left = st.results(D, job, comp, "up" if job == "start" else "all")
+    assert len(idx) > 10
+    base = st.joint_labels(R, D, ["@size_state"], job)[idx]
+    values, bcode, counts, lean, exc = st.base_lean_and_exceptions(base, y)
+    # the base's counts against a plain count; a tie has no lean and no exception
+    for bi, v in enumerate(values):
+        assert counts[bi, 1] == sum(1 for i in range(len(y)) if base[i] == v and y[i] == 1) and counts[bi, 0] == sum(1 for i in range(len(y)) if base[i] == v and y[i] == 0)
+        if counts[bi, 1] == counts[bi, 0]:
+            assert lean[bi] == -1 and not any(exc[bcode == bi])
+        else:
+            assert lean[bi] == (1 if counts[bi, 1] > counts[bi, 0] else 0)
+    assert exc.sum() == sum(1 for i in range(len(y)) if lean[bcode[i]] >= 0 and lean[bcode[i]] != y[i])
+    cells, moved, ex = st.lay_pieces(bcode, len(values), y, exc, C[idx], ks)
+    assert len(cells) == len(names) and moved.shape == (int(exc.sum()), len(names))
+    picks = list(range(0, len(names), max(len(names) // 60, 1)))[:60] + [i for i, n in enumerate(names) if n.startswith("afterwards |")][:10]
+    for j in picks:
+        lab = st.labels_of(R, D, names[j], job)[idx]
+        assert list(moved[:, j]) == _plain_moved(base, y, lab, exc), names[j]
+    assert sum(len(x) for x in left.values()) >= 0
+
+
+def test_the_base_alone_and_the_left_out_moves_equal_the_laying_groups(stacked):
+    layers, out, ran = stacked
+    folder = Path(out) / "afterwards" / "stack"
+    for d in DAYS:
+        D = lm.MoveDay(layers, d, KIND)
+        rows = list(csv.DictReader(open(next(folder.glob(f"stack-base-trade_leg-{d}-start-slice0of1.csv")))))
+        for comp_name, (w, o, c) in ((f"{w} against {o}", (w, o, c)) for w, o, c in lm.COMPARISONS):
+            for direction in ("up", "down"):
+                a, b, same = lm.groups_of(D, c, direction, None)
+                sel = [r for r in rows if r["comparison"] == comp_name and r["direction"] == direction and r["base"].startswith("the larger size")]
+                assert sum(int(r["n_one"]) for r in sel) == len(a) and sum(int(r["n_other"]) for r in sel) == len(b)
+                left = [r for r in csv.DictReader(open(next(folder.glob(f"stack-left-out-trade_leg-{d}-start-slice0of1.csv")))) if r["comparison"] == comp_name and r["direction"] == direction
+                        and r["why"].startswith("same exchange")]
+                assert int(left[0]["count"]) == len(same)
+
+
+def test_every_exception_is_a_line_and_every_slide_is_its_own_count(stacked):
+    layers, out, ran = stacked
+    folder = Path(out) / "afterwards" / "stack"
+    for job in ("start", "direction"):
+        for d in DAYS:
+            meta = _readings_json(out, job, d)
+            n_read = len(meta["readings"])
+            exc = pq.read_table(next(folder.glob(f"stack-exceptions-trade_leg-{d}-{job}-slice0of1.parquet"))).to_pandas()
+            base = list(csv.DictReader(open(next(folder.glob(f"stack-base-trade_leg-{d}-{job}-slice0of1.csv")))))
+            slid = list(csv.DictReader(open(next(folder.glob(f"stack-slid-trade_leg-{d}-{job}-slice0of1.csv")))))
+            groups = {(r["comparison"], r["direction"], r["base"]) for r in base}
+            assert len(slid) == 2 * len(groups)                       # two slides each, each its own line
+            assert all(len(json.loads(r["moved_by_each_reading"])) == n_read for r in slid)
+            assert len(exc) == ran[(job, d)]["lines"]["exceptions"]
+            assert (exc.moved_by_count >= 0).all() and (exc.moved_by_count <= n_read).all()
+            assert len(meta["bases_laid"]) + len(meta["bases_not_present"]) == len(st.named_bases(KIND))
+
+
+def test_every_reading_carries_its_class_the_afterwards_ones_say_so_and_the_direction_job_leaves_out_what_needs_the_direction(stacked):
+    layers, out, ran = stacked
+    for d in DAYS:
+        ms, md = _readings_json(out, "start", d), _readings_json(out, "direction", d)
+        for meta in (ms, md):
+            assert all(r["reading_class"] and r["reading_class"] != "no rule names it" for r in meta["readings"])
+            late = [r for r in meta["readings"] if r["reading"].startswith("afterwards |")]
+            assert late and all(r["reading_class"] != "known at the tick before the first step" or r["reading"].split(" | ")[-1].split("__")[0] in ("tick", "just") for r in late)
+            assert any(c.startswith("known only afterwards") for c in meta["classes_of_readings_not_known_at_the_tick"])
+        assert not any(r["reading_class"].startswith("needs the move's direction") for r in md["readings"])
+        assert any(r["reading_class"].startswith("needs the move's direction") for r in ms["readings"])
+        assert any("the result of the DIRECTION job is that direction" in s["why"] for s in md["set_aside"])
+        assert not [s for s in ms["set_aside"] if "DIRECTION job" in s["why"]]
+        names = {s["reading"] for s in ms["set_aside"]}
+        assert all(any(x in n for x in st.SET_ASIDE_CONTAINS) or n.startswith(st.SET_ASIDE_PREFIXES) for n in names)
+
+
+def test_the_merge_words_equal_a_plain_reading_of_the_cells_and_the_unexplained_are_listed_move_by_move(stacked):
+    layers, out, ran = stacked
+    folder = Path(out) / "afterwards" / "stack"
+    pairs = [(a, b) for a in DAYS for b in DAYS if a != b]
+    for job in ("start", "direction"):
+        cells = pq.read_table(folder / f"stack-cells-trade_leg-{job}.parquet").to_pandas()
+        assert len(cells) == ran[(job, "merge")]["cells"]
+        assert not cells.duplicated(["comparison", "direction", "base", "base_value", "reading", "reading_value"]).any()          # every cell is one line
+        def plain(c, b):
+            if sum(c) < lay.FLOOR * 2:
+                return "too few to say"
+            return "toward the one result" if c[0] * b[1] > c[1] * b[0] else "toward the other result" if c[0] * b[1] < c[1] * b[0] else "no move"
+        for r in cells.iloc[:: max(len(cells) // 2000, 1)].to_dict("records"):
+            mv = {d: plain((r[f"{d}_n_one"], r[f"{d}_n_other"]), (r[f"{d}_base_n_one"], r[f"{d}_base_n_other"])) for d in DAYS}
+            assert all(r[f"{d}_movement"] == mv[d] for d in DAYS)
+            for a, b in pairs:
+                mf, mh = mv[a], mv[b]
+                want = (st.rpc.FEW if "too few to say" in (mf, mh) else st.rpc.NO_MOVE if "no move" in (mf, mh) else st.rpc.SAME if mf == mh else st.rpc.OTHER)
+                assert r[f"pair_{a}_to_{b}"] == want
+            assert r["reading_class"]
+        exc = list(csv.DictReader(open(folder / f"stack-exceptions-all-trade_leg-{job}.csv")))
+        un = list(csv.DictReader(open(folder / f"stack-still-unexplained-trade_leg-{job}.csv")))
+        assert len(exc) == ran[(job, "merge")]["exceptions"] and len(un) == sum(1 for r in exc if int(r["readings_that_move_it"]) == 0) == ran[(job, "merge")]["unexplained"]
+        q = list(csv.DictReader(open(folder / f"stack-readings-six-pairs-trade_leg-{job}.csv")))
+        assert all(r["reading_class"] for r in q)
+        # a reading qualifies when in every pair at least one cell is the same way and none the other: counted again from the cells
+        for r in q[:: max(len(q) // 200, 1)]:
+            sub = cells[(cells.comparison == r["comparison"]) & (cells.direction == r["direction"]) & (cells.base == r["base"]) & (cells.reading == r["reading"])]
+            ok = all((sub[f"pair_{a}_to_{b}"] == st.rpc.SAME).any() and not (sub[f"pair_{a}_to_{b}"] == st.rpc.OTHER).any() for a, b in pairs)
+            assert (r["leans_the_same_way_on_all_pairs"] == "True") == (ok and not r["note"])
+        third = json.loads((folder / f"stack-third-bases-trade_leg-{job}.json").read_text())
+        assert len(third[KIND]) == ran[(job, "merge")]["joint_bases"]
+        assert sum(1 for r in q if r["leans_the_same_way_on_all_pairs"] == "True") == ran[(job, "merge")]["qualifying"]
+
+
+def test_a_reading_that_is_the_bases_own_fact_or_constant_is_named_and_not_counted(stacked):
+    layers, out, ran = stacked
+    folder = Path(out) / "afterwards" / "stack"
+    q = list(csv.DictReader(open(folder / "stack-readings-six-pairs-trade_leg-start.csv")))
+    noted = [r for r in q if r["note"]]
+    assert noted and all(r["leans_the_same_way_on_all_pairs"] == "False" for r in noted)
+    assert {r["note"].split(":")[0] for r in noted} <= {"constant", "the base's own fact again"}
+    # the size state's own fact: the base's own reading is never counted as moving its own base
+    own = [r for r in q if r["base"].startswith("the larger size") and r["reading"].startswith("book | ") and r["note"].startswith("the base's own fact")]
+    assert all(r["leans_the_same_way_on_all_pairs"] == "False" for r in own)
+
+
+def test_the_third_piece_is_laid_on_a_joint_base_the_merge_wrote_and_nothing_is_dropped(stacked, tmp_path):
+    layers, out, ran = stacked
+    folder = Path(out) / "afterwards" / "stack"
+    third = json.loads((folder / "stack-third-bases-trade_leg-start.json").read_text())
+    if not third[KIND]:
+        pytest.skip("no reading of the 50-move sample leans the same way on all six pairs: the third piece has no joint base here (listed, not made up)")
+    spec = tmp_path / "third.json"
+    spec.write_text(json.dumps({KIND: third[KIND][:2]}))
+    got = st.stack_heavy(layers, tmp_path, DAYS[0], KIND, "start", f"file:{spec}", 1)
+    assert got["bases"] == [b[0] for b in third[KIND][:2]]
+
+
+def test_the_unseen_trade_day_is_refused_by_name_and_the_command_prints_lines_wall_clock_and_peak_memory(stacked, tmp_path, capsys):
+    layers, out, ran = stacked
+    with pytest.raises(Exception, match="2023-10-18 is refused by name"):
+        st.stack_heavy(layers, tmp_path, "20231018", KIND)
+    with pytest.raises(Exception, match="2023-10-18 is refused by name"):
+        st.main(["--stack-merge", "--out", str(tmp_path), "--kinds", KIND, "--days", "20231018"])
+    st.main(["--stack-heavy", "--t1", str(layers), "--out", str(tmp_path), "--days", DAYS[0], "--kinds", KIND, "--job", "start", "--slides", "1"])
+    text = capsys.readouterr().out
+    assert "wall clock" in text and "peak memory" in text and "cells" in text and "exceptions" in text
+    with pytest.raises(SystemExit):
+        st.main(["--stack-heavy", "--t1", str(layers), "--out", str(tmp_path), "--days", *DAYS, "--kinds", KIND])
+
+
+def test_the_read_first_says_what_was_changed_from_the_kept_definitions_and_why():
+    for word in ("TWO-VALUED", "numpy.bincount", "FLOOR", "OWN OR OTHER", "SAME EXCHANGE EVENT", "SLID", "BASE'S OWN FACT", "a test does not", "NOTHING IS CUT AND NOTHING IS ORDERED"):
+        assert word in st.__doc__, word
+    assert not any(w in Path(st.__file__).read_text().lower() for w in ("boto3", "slippage"))
