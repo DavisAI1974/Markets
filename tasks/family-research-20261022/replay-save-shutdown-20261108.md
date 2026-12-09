@@ -251,3 +251,44 @@ The remaining bulk archive destination and access to the preserved
 volume are still required for publication. RunPod's termination
 preceded completion of publication. The monitor remains active for
 the outstanding archive work.
+
+### Shared volume deletion confirmed — December 9, 2026
+
+At the December 9 check, `get-network-volume` returned 404 for
+`qu5lhaqqbx`. The complete `list-network-volumes` and `list-pods`
+responses both contained zero resources. A filtered RunPod audit read
+records deletion of this network volume at **2026-11-16T09:05:51Z**
+by the account user, with value `{"id":"qu5lhaqqbx","status":"deleted"}`.
+The audit attributes the operation to that account identity. This monitor
+performed read-only RunPod calls and did not delete the volume.
+
+The remaining ROOT and Native archive paths recorded above therefore
+cannot currently be accessed through the original shared volume. Their
+publication remains unconfirmed. The original three pods were already
+terminated by RunPod on November 9 as recorded above. Replay and actual
+standalone decision completion, the partial coverage of October 2 and 17,
+and the full-session coverage of October 3 retain their recorded evidence.
+
+The local directory `F:/MarketsReplayPublication`, its `Markets.git` bare
+repository, and all three `YYYYMMDD-remaining-staging.log` files still
+exist. This check established only those paths' presence. It did not scan
+or hash local archive parts, fetch missing blobs, rerun calculations, or
+establish a complete recoverable local archive. The staged tips recorded
+above remain the recovery references.
+
+The Markets shared branch was at `418462afeaf0f14aa8129f6f4d02c3867d772fd0`
+before this Markdown update. The current markets-data default branch was
+`80e90122571f1957945570d7fa2562820bb3d8ed`. Its complete Git tree contained
+no `root-native-remaining` path. Its manifest continues to carry external
+ROOT-frame archive references. The index states that preservation uploads
+and wider reconciliation are paused pending a later instruction to resume.
+No confirmed destination or preservation evidence for the remaining ROOT
+and Native archives was found in these checks.
+
+Completion remains blocked by the missing source volume and unconfirmed
+archive preservation. Recovery requires confirmation of any retained
+complete copy or RunPod recovery availability, followed by a confirmed
+publication destination and the user's current transfer instructions.
+The heartbeat remains active because the required archive publication is
+unfinished. No bulk data was added to Markets by this update.
+
