@@ -27,7 +27,8 @@ rule: a plan is written once under its own name and never moved.
 
 A plan counts as written before the run only if it is in git: `check` compares the file it reads with the file's
 bytes at the commit that added it, and a plan that is not in git, was changed after it was added, or was
-committed after the run's first line fails (exit 1).
+committed after the run's start fails (exit 1). The start of a transcript, and its end, are those `run_record.py` takes
+(`start_and_end`): the stamp of the run's own first message, not of a message carried into the run.
 
 A `--plan` file that does not exist is refused (exit 2) with a sentence that names the file and says it does not
 exist; that sentence says nothing about whether the run's limits were written.
@@ -58,6 +59,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from tools.kgraph.run_record import start_and_end
 from tools.swarm.plan import BUDGET_KEYS
 
 PAPER_REL = "tasks/family-research-20261022/research-union-current/paper-trading-20261123"
@@ -183,14 +185,13 @@ def _brief(a):
 # ---- check ------------------------------------------------------------------------------------------
 def _read_transcript(path):
     op = gzip.open if str(path).endswith(".gz") else open
-    ts, replies, tools, subs, usage = [], {}, {}, 0, {}
+    lines, replies, tools, subs, usage = [], {}, {}, 0, {}
     with op(path, "rt") as f:
         for l in f:
             if not l.strip():
                 continue
             d = json.loads(l)
-            if d.get("timestamp"):
-                ts.append(datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")))
+            lines.append(d)
             m = d.get("message") or {}
             if m.get("role") != "assistant":
                 continue
@@ -203,9 +204,11 @@ def _read_transcript(path):
                 if isinstance(it, dict) and it.get("type") == "tool_use":
                     tools[it.get("id") or f"{mid}:{len(tools)}"] = it.get("name")
     names = list(tools.values())
+    # the start and the end are run_record's, decided in one place: the run's own first message, not a carried one
+    _asked, first, _taken, last = start_and_end(lines)
     u = lambda k: sum(x.get(k) or 0 for x in usage.values())
-    return {"first": ts[0] if ts else None,
-            "wall": (ts[-1] - ts[0]).total_seconds() if len(ts) > 1 else None,
+    return {"first": first,
+            "wall": (last - first).total_seconds() if sum(1 for d in lines if d.get("timestamp")) > 1 else None,
             "replies": len(replies),
             "tools": sum(1 for n in names if n != "SubagentHandback"),
             "subs": sum(1 for n in names if n in ("Agent", "Task")),
@@ -414,7 +417,7 @@ def _check(a):
 
 
 def _start(tr, line):
-    """(start, message, note, date): the transcript's first line, else the line's started_at read as ISO time;
+    """(start, message, note, date): the transcript's start (`run_record.start_and_end`), else the line's started_at read as ISO time;
     `date` is False, or the date when started_at is a date with no time of day."""
     if tr and tr["first"]:
         return tr["first"], None, None, False

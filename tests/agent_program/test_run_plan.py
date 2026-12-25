@@ -675,3 +675,10 @@ def test_a_date_only_start_with_the_plan_added_inside_the_dates_span_is_not_meas
     assert "a date with no time of day (2026-11-24)" in out
     assert "AFTER the run began" not in out
     assert rc == 3
+
+
+# ---- check takes a transcript's start and end as run_record.py does (the run's own first message) ---------------
+@pytest.mark.parametrize("run,wall_ms", ((994, 307552), (996, 297105), (997, 311077), (999, 387014), (1000, 338808), (1001, 737569)))
+def test_checks_reading_of_a_transcript_starts_at_the_runs_own_first_message(run, wall_ms):
+    tr = run_plan._read_transcript(data_root() / PAPER / "transcripts" / f"run-{run:04d}.jsonl.gz")
+    assert round(tr["wall"] * 1000) == wall_ms
