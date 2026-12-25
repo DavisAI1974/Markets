@@ -129,6 +129,15 @@ unchanged.
   on what the stacks leave unexplained (N-17, N-16, the stacking made again) is SET DOWN WHERE IT STANDS and is taken up after, from the ledger. This comes before "RESEARCH FIRST" and
   "the order of the work" of the rules above where they differ. NOT TOUCHED: no run of any kind without his go; the guard against knowing ahead wherever trading is simulated or run;
   gross only; valid is not proven (provisional until live); trade day 2023-10-18 unseen until he says; his pauses; how the decider picks is his.
+- **NO HARDCODED TICK TIMES, AND NOTHING IS OBSERVATION (Greg, 2026-12-25, thirty-ninth session, on the price tables: "We don't want hardcoded tick times. The rule has always
+  been letting the data decide that. And nothing is observation. We test everything in papertrades and let that be the decider").** (1) NO FIXED COUNT OF TICKS, TAPE TRADES OR
+  SECONDS IS A START, A HOLD OR AN EXIT, in a plan, a piece or a table made for one (the 50th, 100th, 200th, 400th and 800th tick of the price tables of S-18 are not carried
+  into anything; a piece that reads "at the 200th tick" is read again where the data says): a trade starts, is held and is ended WHERE THE DATA SAYS (a state of the lines, the
+  end of a hump, the end of a move, a reading that changes), and a result is counted to such an end. (2) NOTHING IS "OBSERVATION ONLY": every piece, the stored program's own
+  starts and its own endings among them, whichever way a count leans, is a VALID PIECE offered to the deciders and TESTED IN PAPER TRADES; the paper trades decide, a count does
+  not gate. This AMENDS the rule of 2026-11-23 and its amendment of 2026-12-25 below where they say "observation" or make the program's starts wait on a count. NOT TOUCHED: no
+  fee, fill, slippage or other cost enters any figure (the program's fee marks and its cost settings stay out); nothing measured on a crypto market enters an analysis; no run
+  of any kind without his go; the guard against knowing ahead wherever trading is simulated or run; valid is not proven (provisional until live); trade day 2023-10-18 unseen.
 - **NOTHING IS DONE TWICE (Greg, 2026-12-25, thirty-ninth session: "Make a note of what we have done and make sure next sessions don't repeat the tests or readings unless
   something changes. We have to be efficient going forward").** THE LEDGER: markets-data `tasks/family-research-20261022/research-union-current/WHAT_IS_DONE_AND_IS_NOT_DONE_AGAIN.md`.
   IT IS READ FIRST BY A SESSION, before anything else. A check (a test), a reading (of a document, by the session or by a reader) and a run on stored files is done ONCE; its line
@@ -353,6 +362,8 @@ Team: **Greg Davis** (founder, sets direction, owns the weather forecaster spec)
   CONDITION: that the count of each start's result in price at the quote (gross, each trade day its own, a lean found on one
   trade day tried on the others, slid results beside it) shows they carry; where it does not, they stay observation. STILL
   OBSERVATION ONLY: the program's own endings as a plan's exit, its price and result figures, its fee marks.
+  AMENDED AGAIN THE SAME DAY (Greg: "nothing is observation. We test everything in papertrades and let that be the decider"): the condition is lifted. The program's starts AND
+  its endings are valid pieces tested in paper trades whatever the price count says (S-18 is kept beside them as their record); only its fee marks and cost settings stay out.
 
 - **EACH TRADE INDIVIDUALLY, never average.** No pooled hit-rate, no mean signed-bps, no averaged
   coefficient — every aggregate blurs away the per-trade fingerprint that IS the predictive content.
