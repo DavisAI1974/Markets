@@ -499,6 +499,14 @@ def test_c1_a_checks_go_is_held_to_50_rows_and_a_go_without_rows_at_most_is_the_
     assert whole["rows_at_most"] is None and whole["a_check"] is False
 
 
+@pytest.mark.parametrize("given_by", ["A check of test_feed_rows.py", " a check of test_feed_rows.py", "a  check of test_feed_rows.py"])
+def test_c1_a_checks_go_is_known_however_its_given_by_is_cased_or_spaced(given_by, tmp_path):
+    with pytest.raises(fr.GoRefused, match="rows_at_most"):
+        fr.read_go_for(PLATFORM, _go(tmp_path, given_by=given_by, rows_at_most=None), DAY, FROM_NS, TO_NS)
+    ok = fr.read_go_for(PLATFORM, _go(tmp_path, given_by=given_by, rows_at_most=7), DAY, FROM_NS, TO_NS)
+    assert ok["a_check"] is True and ok["rows_at_most"] == 7
+
+
 def test_c1_a_checks_go_stops_the_command_at_its_rows(folder, to_ns, tmp_path):
     go = str(_go(tmp_path, rows_at_most=4, stretch=dict(from_ns=FROM_NS, to_ns=to_ns)))
     for extra in ([], ["--first", "50"]):

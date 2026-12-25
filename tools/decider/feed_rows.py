@@ -626,13 +626,14 @@ NEEDS_GO = ("without a go file every row is refused: a go file of the main sessi
 
 def go_limits(path, go: dict) -> dict:
     """What a go file the platform's `read_go` took (`go`: go_id, sha256, file) holds the run to, read by this program:
-    `rows_at_most` (a whole number from 1, or None = the whole stretch) and `a_check` (its `given_by` begins "a check").
+    `rows_at_most` (a whole number from 1, or None = the whole stretch) and `a_check` (its `given_by`, stripped, case-folded
+    and its repeated spaces joined, begins "a check").
     A check's go is honoured only with `rows_at_most` of CHECK_ROWS or fewer. Raises GoRefused."""
     raw = Path(path).read_bytes()
     if hashlib.sha256(raw).hexdigest() != go["sha256"]:
         raise GoRefused(f"the go file {path} changed while it was read")
     doc = json.loads(raw)
-    a_check = doc["given_by"].startswith("a check")
+    a_check = " ".join(doc["given_by"].split()).casefold().startswith("a check")   # however it is cased or spaced
     rows = doc.get("rows_at_most")
     if "rows_at_most" in doc and (type(rows) is not int or rows < 1):
         raise GoRefused(f"the go {go['go_id']!r}: rows_at_most is a whole number from 1, not {rows!r}")
