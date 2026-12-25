@@ -609,6 +609,17 @@ class GoRefused(Exception):
     pass
 
 
+TEST_DAY = dt.date(2023, 10, 18)          # the test's trade day: unseen until Greg says
+
+
+def refuse_the_test_day(trade_day: dt.date) -> None:
+    """Trade day 2023-10-18 is refused by its PARSED date (WIRING_BUILD_PLAN C2), before the engine is loaded, a row is read,
+    a path is built or a folder made, with or without a go file."""
+    if trade_day == TEST_DAY:
+        raise SystemExit(f"refused: trade day {TEST_DAY.isoformat()} is the test and unseen until Greg says: nothing is read, "
+                         "loaded or made for it")
+
+
 CHECK_ROWS = 50            # the most rows a check's go file is honoured for (WIRING_BUILD_PLAN C1)
 NEEDS_GO = ("without a go file every row is refused: a go file of the main session, on Greg's word, is needed (--go)")
 
@@ -686,6 +697,7 @@ def main(argv=None) -> int:
     a.add_argument("--scratch", help="folder for the walk's scratch copy of the stretch's rows (default: the system temp)")
     args = a.parse_args(argv)
     day = dt.date.fromisoformat(args.trade_day)
+    refuse_the_test_day(day)
     if not args.go:
         a.error(NEEDS_GO)
     try:

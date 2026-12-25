@@ -639,3 +639,52 @@ def test_p0_the_same_file_at_the_top_or_in_any_other_folder_still_stops_the_feed
                 fr.layer_files(copy, DAY)
         finally:
             shutil.rmtree(copy, ignore_errors=True)
+
+
+# ------------------------------------------------------------------------------------------------ C2: the test trade day
+def _refused_by_its_date(call, tmp_path, monkeypatch):
+    """No file of that trade day is needed: every path named is absent, and what would load, read or make one is replaced by
+    a function that fails the check if it is reached."""
+    from tools.decider import row_feed as rf
+
+    def reached(*a, **k):
+        raise AssertionError("reached past the refusal of the trade day")
+    for where, name in ((fr, "load_engine"), (fr, "count_rows"), (fr, "end_of_first"), (fr, "Walk"), (fr, "Feeder"),
+                        (fr, "read_go_for"), (rf, "RowFeed"), (rf, "instrument_id_of")):
+        monkeypatch.setattr(where, name, reached)
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(SystemExit) as e:
+        call()
+    assert "2023-10-18" in str(e.value) and "refused" in str(e.value)
+    assert sorted(tmp_path.iterdir()) == before
+
+
+@pytest.mark.parametrize("day", ["2023-10-18", "20231018"])
+@pytest.mark.parametrize("with_go", [False, True])
+def test_c2_the_feeder_command_refuses_the_test_trade_day(day, with_go, tmp_path, monkeypatch):
+    go = ["--go", str(_go(tmp_path, trade_day="2023-10-18"))] if with_go else []
+    argv = ["--rows", str(tmp_path / "rows"), "--platform", str(tmp_path / "platform"), "--trade-day", day,
+            "--from-ns", str(FROM_NS), "--to-ns", str(TO_NS), "--out", str(tmp_path / "out"), "--first", "1", *go]
+    _refused_by_its_date(lambda: fr.main(argv), tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("day", ["2023-10-18", "20231018"])
+def test_c2_lay_cl_signals_refuses_the_test_trade_day(day, tmp_path, monkeypatch):
+    from tools.decider import lay_cl_signals as lay
+    argv = ["--rows", str(tmp_path / "rows"), "--platform", str(tmp_path / "platform"), "--journal", str(tmp_path / "j"),
+            "--out", str(tmp_path / "out"), "--trade-day", day, "--from-ns", str(FROM_NS), "--to-ns", str(TO_NS), "--first", "1"]
+    _refused_by_its_date(lambda: lay.main(argv), tmp_path, monkeypatch)
+    when = dt.datetime.strptime(day.replace("-", ""), "%Y%m%d").date()
+    _refused_by_its_date(lambda: lay.lay(tmp_path / "rows", tmp_path / "platform", when, FROM_NS, TO_NS, tmp_path / "j",
+                                         tmp_path / "out"), tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("day", ["2023-10-18", "20231018"])
+def test_c2_rules_say_refuses_the_test_trade_day(day, tmp_path, monkeypatch):
+    from tools.decider import rules_say
+    argv = [day, "--rows", str(tmp_path / "rows"), "--platform", str(tmp_path / "platform"), "--out", str(tmp_path / "out")]
+    _refused_by_its_date(lambda: rules_say.main(argv), tmp_path, monkeypatch)
+    when = dt.datetime.strptime(day.replace("-", ""), "%Y%m%d").date()
+    _refused_by_its_date(lambda: rules_say.write_table(tmp_path / "rows", when, tmp_path / "platform", 150611, tmp_path / "out"),
+                         tmp_path, monkeypatch)
+    _refused_by_its_date(lambda: rules_say.RulesSay(when, tmp_path / "platform"), tmp_path, monkeypatch)

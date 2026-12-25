@@ -610,3 +610,27 @@ def test_an_open_trade_has_a_row_each_tick_with_its_open_profit_against_the_pric
     for r in open_rows:
         assert (r["trade_id"], r["position"]) not in seen
         seen[(r["trade_id"], r["position"])] = r
+
+
+# ================================================================================ C2: the test trade day is refused by its date
+@pytest.mark.parametrize("day", ["2023-10-18", "20231018"])
+@pytest.mark.parametrize("with_go", [False, True])
+def test_c2_the_run_program_refuses_the_test_trade_day_before_anything_is_loaded_or_made(day, with_go, tmp_path, monkeypatch):
+    """No file of that trade day is needed: every path named here does not exist, and nothing that would read or make one is
+    reached (each is replaced by one that fails the check if it is called)."""
+    from tools.decider import feed_rows as fr, paper_from_rows as pr, row_feed as rf
+
+    def reached(*a, **k):
+        raise AssertionError("reached past the refusal of the trade day")
+    for where, name in ((fr, "load_engine"), (fr, "count_rows"), (fr, "end_of_first"), (rf, "RowFeed"), (rf, "gate_places"),
+                        (pr, "read_go"), (pr, "read_plan")):
+        monkeypatch.setattr(where, name, reached)
+    argv = ["--rows", str(tmp_path / "rows"), "--platform", str(tmp_path / "platform"), "--data", str(tmp_path / "data"),
+            "--trade-day", day, "--from-ns", str(FROM_NS), "--to-ns", str(TO_NS), "--expect-rows", "1", "--first", "1"]
+    if with_go:
+        argv += ["--go", str(_check_go(tmp_path, trade_day="2023-10-18"))]
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(SystemExit) as e:
+        pr.main(argv)
+    assert "2023-10-18" in str(e.value) and "refused" in str(e.value)
+    assert sorted(tmp_path.iterdir()) == before

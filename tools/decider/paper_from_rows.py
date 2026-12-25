@@ -216,6 +216,7 @@ def main(argv=None, _page=None) -> int:
 
 def run(args, parser, finish=None, _page=None) -> int:
     day = dt.date.fromisoformat(args.trade_day)
+    fr.refuse_the_test_day(day)
     if not args.go:
         parser.error(fr.NEEDS_GO)
     go = read_go(args.platform, args.go, day, args.from_ns, args.to_ns)
