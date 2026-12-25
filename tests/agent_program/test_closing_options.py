@@ -172,6 +172,19 @@ def test_a3_the_platforms_own_refusal_function_takes_a_hold_call_with_every_regi
     assert "close, stay or no reading" in refusal(dict(action=action, picked=picked, options=with_entry), offered)
 
 
+def test_a2_on_the_real_run_every_start_has_its_entry_readings_and_a_start_that_is_asked_carries_them_into_its_row(run):
+    folder_run, rows, _, _ = run
+    starts = [json.loads(l) for l in (folder_run / "starts.jsonl").read_text().splitlines()]
+    opens = [r for r in rows if r["kind"] == "signal" and r["action"] == "open"]
+    assert opens and [s["sequence"] for s in starts] == [r["sequence"] for r in opens]
+    by = {s["sequence"]: s for s in starts}
+    assert all(s["entry_readings"] and {e["said_as"] for e in s["entry_readings"]} == {"entry"} for s in starts)
+    asked = [r for r in rows if r["kind"] == "decider reading"]
+    assert asked and all(r["start_readings"] == by[r["signal_sequence"]]["entry_readings"] for r in asked)
+    signals = [json.loads(l) for l in (folder_run / "signals.jsonl").read_text().splitlines()]
+    assert [s["entry_readings"] for s in signals] == [by[s["sequence"]]["entry_readings"] for s in signals]
+
+
 def test_p3_every_call_is_journaled_a_stay_included_and_a_close_rests_on_the_give_back_alone(run):
     _, rows, holds, ticks = run
     calls = [r for r in rows if r["kind"] == "hold call"]

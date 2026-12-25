@@ -35,6 +35,12 @@ def real():
     d.walk.close()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def engine():
+    from tools.decider import feed_rows as fr
+    fr.load_engine(base.PLATFORM)
+
+
 def _fresh(walk_driver, ticks, upto):
     """A Driver that has been handed the ticks up to index `upto`, taken without a walk of its own."""
     from tools.decider import row_deciders as rd
@@ -144,3 +150,42 @@ def test_a1_the_guard_refuses_every_carried_field_holding_a_later_tick_and_any_c
             with pytest.raises(ValueError, match="no place"):
                 co.AtTick(**dict(kw, carried_at={}))
             co.AtTick(**dict(kw, carried_at={name: (now.received_ns, now.position)}))
+
+
+# ======================================================================================================================= A2
+def _entry_names():
+    from tools.decider import closing_pieces as cp
+    rules = cp.load_rules(base.PLATFORM)
+    return [n for reg in (cp.PIECES, rules) for n, o in reg.items() if "entry" in o.kind], rules
+
+
+def test_a2_every_entry_piece_is_read_at_a_starts_tick_by_the_driver_outside_the_question(real):
+    d0, ticks, by = real
+    names, rules = _entry_names()
+    rule = next(n.split("_")[1] for n, o in rules.items() if n.endswith("_opening") and o.kind == ("entry",))
+    k = by[HUMP_TICK] - 300
+    d = _fresh(d0, ticks, k)
+    d.on_event(_signal(ticks[k], 10, rule=rule, side="sell"))       # no session and no decider: a start that never reaches ask
+    sequence, readings = d._start
+    assert sequence == 10 and [e["name"] for e in readings] == names
+    assert all(e["said_as"] == "entry" and e["says"] in ("up", "down", "no reading") and e["reason"] for e in readings)
+    by_name = {e["name"]: e for e in readings}
+    assert by_name[f"rule_{rule}_opening"]["says"] == "down", "the start's own row is among the signals its reading holds"
+    assert d.start_readings(_signal(ticks[k], 10, rule=rule, side="sell"), ticks[k], ticks[k - 1]) is readings
+
+
+def test_a2_a_timer_starts_readings_are_made_at_the_row_before_and_hold_the_signals_of_that_tick_up_to_its_own(real):
+    d0, ticks, by = real
+    _, rules = _entry_names()
+    rule = next(n.split("_")[1] for n, o in rules.items() if n.endswith("_opening") and o.kind == ("entry",))
+    k = by[HUMP_TICK] - 300
+    d = _fresh(d0, ticks, k)
+    d.on_event(_signal(ticks[k], 10, rule=rule, side="buy", trade_id="a"))       # journaled at tick k by the engine
+    d.advance(ticks[k + 1])
+    # change: the second signal's received time is set between the two rows' own received times, as a timer's is
+    d.on_event(_signal(ticks[k], 11, rule="CL07", side="buy", trade_id="b", received=ticks[k + 1].received_ns - 1))
+    sequence, readings = d._start
+    mine = next(e for e in readings if e["name"] == f"rule_{rule}_opening")
+    assert sequence == 11 and mine["says"] == "up" and [s["trade_id"] for s in mine["reading"]["signals"]] == ["a"]
+    size = next(e for e in readings if e["name"] == "size_larger_at_the_best_quotes")
+    assert size["reading"] == dict(best_bid_size=ticks[k].row["best_bid_size"], best_ask_size=ticks[k].row["best_ask_size"])

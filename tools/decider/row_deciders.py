@@ -233,7 +233,8 @@ class Decider:
         d.decider_ns += ns
         # P7: the platform's answer row cannot hold the lines the answer rested on (its keys are fixed), so the page reads them
         # from this companion row, written between the question row and the answer row.
-        d.session.write("decider reading", signal_sequence=sequence, rule=question["rule"], trade_id=question["trade_id"],
+        start = d.start_readings(sig, tick, before)
+        d.session.write("decider reading", start_readings=start, signal_sequence=sequence, rule=question["rule"], trade_id=question["trade_id"],
                         answer=answer.get("action"), rests_on=[] if packet is None or problems else list(program["rests_on"]),
                         timer_signal=timer, marked=marked, row_named=None if tick is None else tick.position,
                         row_fingerprint=None if tick is None else fingerprint(tick.row), guard_problems=problems, by=BY)
@@ -245,7 +246,7 @@ class Decider:
             rests_on=None if packet is None or problems else program["rests_on"],
             counts=counts, question_bytes=size, lines=None if packet is None else
             [dict(source=l["source"], known_at_ns=l["known_at_ns"], row_kind=l.get("row_kind")) for l in packet["lines"]],
-            decider_ns=ns))
+            decider_ns=ns, entry_readings=start))
         return answer
 
 
@@ -283,6 +284,9 @@ class Driver:
         self.last_sign = {1: 0, -1: 0}  # the latest tick number at which the line's value at the tick had that sign
         self.last_hold = {"long": 0, "short": 0}   # the latest tick number at which the hold state held for that side
         self.waiting_origin: list = []  # openings whose own exchange event has not ended
+        self._start = None              # (the signal's sequence, its entry readings) of the start read last
+        self.files: dict = {}
+        self.start_ns = 0
         self.line_compared = self.line_differences = 0
         self.timings = dict(max_wall_ns=0, total_wall_ns=0, not_kept_up=0)
 
@@ -347,8 +351,16 @@ class Driver:
         if row.get("action") != "open" or row.get("trade_id") is None:
             return
         key = (row["rule"], row["trade_id"])
-        if key in self.trades:
-            return
+        if key not in self.trades:
+            self._open(key, row, tick, before, timer)
+        self.start_readings(row, tick, before)
+        line = dict(sequence=row["sequence"], rule=row["rule"], side=row.get("side"), trade_id=row["trade_id"],
+                    tape_received_ns=row.get("received"), timer_signal=timer, position=None if tick is None else tick.position,
+                    entry_readings=self._start[1])
+        if "starts" in self.files:
+            self.files["starts"].write(json.dumps(line, default=str) + "\n")
+
+    def _open(self, key, row, tick, before, timer):
         opening = None
         if tick is not None:
             snap = self.snaps[tick.position]
@@ -360,6 +372,37 @@ class Driver:
             else:
                 self.waiting_origin.append(opening)
         self.trades[key] = dict(opening=opening, cursor=len(self.signal_log), parent=None)
+
+    def start_readings(self, signal, tick, before):
+        """AT A START every entry piece and every rule entry of kind entry is read at the start's tick (a timer signal's: the row before
+        it), BEFORE ANY PICKING: a function of the driver, outside `Decider.ask`, because a rule whose orders are switched off never
+        reaches `ask`; `ask` calls it for the starts it is asked about. `signals_now` is the signal rows journaled at that tick up to and
+        including the start's own. None where there is no row to read. Kept for the start read last."""
+        if self._start is not None and self._start[0] == signal["sequence"]:
+            return self._start[1]
+        readings = None
+        if tick is not None:
+            began = time.perf_counter_ns()
+            record = self.trades.get((signal["rule"], signal.get("trade_id")))
+            opening = None if record is None else record["opening"]
+            kw = {}
+            if opening is not None and opening["tick"] is tick:
+                kw = self._carried(opening, tick, {"buy": "long", "sell": "short"}.get(signal.get("side")))
+            kw["signals_now"] = [r for r in self.at_rows if r.get("sequence") <= signal["sequence"]]
+            kw.setdefault("carried_at", {})["signals_now"] = _place(tick)
+            cp.load_rules()
+            state = co.AtTick(question=dict(rule=signal["rule"], trade_id=signal.get("trade_id")), tick=tick, before_tick=before,
+                              lines=None, rule_spec=self._rule_spec(signal["rule"]), stretch_end_ns=self.to_ns, **kw)
+            readings = cp.read_by_kind(state, "entry", rules=True, thirteen=False)
+            self.start_ns += time.perf_counter_ns() - began
+        self._start = (signal["sequence"], readings)
+        return readings
+
+    def _rule_spec(self, rule):
+        if self._catalogue is None:
+            from paper_platform.rulebook import catalogue
+            self._catalogue = catalogue()
+        return self._catalogue.get(rule)
 
     def _trade(self, rule, trade_id):
         """The carried record of an open trade. A MANAGER'S TRADE (`<parent's id>/<manager>`) has no opening signal line of its own: it is
@@ -421,7 +464,7 @@ class Driver:
     # --- the session side
     def attach(self, session):
         self.session = session
-        self.files = {n: (session.folder / f"{n}.jsonl").open("x", encoding="utf8", newline="\n") for n in ("ticks", "signals", "holds")}
+        self.files = {n: (session.folder / f"{n}.jsonl").open("x", encoding="utf8", newline="\n") for n in ("ticks", "signals", "holds", "starts")}
         self.pending = None
         for name in ("market",):
             setattr(session.execution, name, self._timed(getattr(session.execution, name), "venue_ns"))
@@ -456,13 +499,10 @@ class Driver:
         lines = None
         if tick is not None and sig is not None:
             lines = build_packet(sig, self.rows, sig["run"], tick, self.prev_tick, None)["lines"]
-        if self._catalogue is None:
-            from paper_platform.rulebook import catalogue
-            self._catalogue = catalogue()
         venue = ex.venues[rule]
         held = venue.inventory[tid]
         quote = question["best_bid"] if held > 0 else question["best_offer"]
-        state = self.hold_state(question, lines=lines, rule_spec=self._catalogue.get(rule),
+        state = self.hold_state(question, lines=lines, rule_spec=self._rule_spec(rule),
                                 also_before_profit=lambda: ex._give_back_state(venue, tid, held, quote, ex.decider_give_back, True))
         cp.load_rules()
         forms, entry_readings = cp.read_forms(state)
