@@ -696,3 +696,25 @@ def test_c2_rules_say_refuses_the_test_trade_day(day, tmp_path, monkeypatch):
     _refused_by_its_date(lambda: rules_say.write_table(tmp_path / "rows", when, tmp_path / "platform", 150611, tmp_path / "out"),
                          tmp_path, monkeypatch)
     _refused_by_its_date(lambda: rules_say.RulesSay(when, tmp_path / "platform"), tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("value", [dt.datetime(2023, 10, 18), dt.datetime(2023, 10, 18, 17, 0), "2023-10-18", "20231018",
+                                   None, "", "not a date", "18/10/2023", "2023-10-18 00:00", 20231018, b"2023-10-18"])
+def test_c2_anything_that_is_the_test_day_or_cannot_be_read_as_a_date_is_refused(value):
+    with pytest.raises(SystemExit, match="refused"):
+        fr.refuse_the_test_day(value)
+
+
+@pytest.mark.parametrize("value", [dt.date(2023, 10, 2), dt.datetime(2023, 10, 17, 23, 59), "2023-10-03", "20231017"])
+def test_c2_the_other_trade_days_pass_in_every_form(value):
+    assert fr.refuse_the_test_day(value) is None
+
+
+@pytest.mark.parametrize("when", [dt.datetime(2023, 10, 18), "2023-10-18", "20231018"])
+def test_c2_a_direct_call_with_the_day_as_a_datetime_or_as_text_is_refused(when, tmp_path, monkeypatch):
+    from tools.decider import lay_cl_signals as lay, rules_say
+    _refused_by_its_date(lambda: lay.lay(tmp_path / "rows", tmp_path / "platform", when, FROM_NS, TO_NS, tmp_path / "j",
+                                         tmp_path / "out"), tmp_path, monkeypatch)
+    _refused_by_its_date(lambda: rules_say.write_table(tmp_path / "rows", when, tmp_path / "platform", 150611, tmp_path / "out"),
+                         tmp_path, monkeypatch)
+    _refused_by_its_date(lambda: rules_say.RulesSay(when, tmp_path / "platform"), tmp_path, monkeypatch)
