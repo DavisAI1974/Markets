@@ -39,3 +39,7 @@ are handed, nothing wider.
 Fix it once. If the same test fails a second time, stop and hand back the failing output, the
 diff, and what you tried, so the reviewer can look for the root cause. Do not loosen a test to
 make it pass.
+
+A check that does not complete counts as a failure: one that runs past its timeout, or that you stop
+yourself, has failed once, whether the fault is in the program or in the check. Two such in a row is the
+second failure: stop and hand back (the auditor's run 965 on builder 919, 2026-12-25).
