@@ -333,7 +333,9 @@ def run(args, parser, finish=None, _page=None) -> int:
         program=PROGRAM, run=session.run,
         order_rules="every rule (no list given: answers_off is not touched, the managers as they are)" if order is None else order,
         answers_off=None if order is None else sorted(session.answers_off), decider_program=args.program,
-        picking=args.picking, picked_exit=args.picked_exit, trade_day=day.isoformat(), stretch=dict(from_ns=args.from_ns, to_ns=args.to_ns),
+        picking=args.picking, picked_exit=args.picked_exit,
+        size_among_starts="placed among the starts of the same kind and direction so far in this run (its warm-up rows' signals included where the "
+                          "driver sees them); for a run of a stretch this is not the count of the whole trade day", trade_day=day.isoformat(), stretch=dict(from_ns=args.from_ns, to_ns=args.to_ns),
         run_to_ns=to_bound, journal_folder=str(session.folder), execution_plan=args.plan, execution_plan_sha256=plan_sha,
         databento_instrument_id=feed.instrument_id, go=dict(go_id=go["go_id"], sha256=go["sha256"], rows_at_most=go["rows_at_most"]),
         count_proved_before_the_first_tick=counted, rows_fed_from_place_0=feed.rows_fed, rows_in_stretch_run=source.rows_in_stretch_run,

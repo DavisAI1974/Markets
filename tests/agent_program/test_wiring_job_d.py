@@ -191,3 +191,43 @@ def test_d2_a_list_given_sends_orders_for_its_rules_alone_managers_named_off_and
     assert {r["rule"] for r in rows if r["kind"] == "question"} == {one}
     starts = [json.loads(l) for l in (got["folder"] / "starts.jsonl").read_text().splitlines()]
     assert [s["rule"] for s in starts] == [s[0] for s in signals] and all(s["entry_readings"] for s in starts)
+
+
+# ====================================================================================== D3 the size among the kind's own starts so far
+def test_d3_the_words_are_the_thirds_of_research_combine_and_fewer_than_three_says_no_reading():
+    from tools.decider import research_combine as rcm
+    from tools.decider import row_deciders as rd
+    for held_n in range(0, 40):
+        held = list(range(0, held_n))
+        for value in (-1, held_n // 3, held_n // 2, held_n, held_n + 1):
+            got = rd.size_word(held, value)
+            if held_n + 1 < 3:
+                assert got is None
+            else:
+                place = sum(1 for v in held if v <= value) + 1
+                assert got == rcm.SPEED_WORDS[rcm.THIRDS.index(rcm.third_of(place, held_n + 1))], (held_n, value)
+
+
+def test_d3_every_start_is_placed_among_its_kinds_starts_so_far_from_the_stored_size_at_its_tick(default_run, folder):
+    import pyarrow.parquet as pq
+    from tools.decider import row_deciders as rd
+    starts = [json.loads(l) for l in (default_run["folder"] / "starts.jsonl").read_text().splitlines()]
+    stored = {}
+    for p in sorted(folder.glob("calc-flow_peak-2023*-part*.parquet")):
+        t = pq.read_table(p, columns=["position_on_tape", "flow_bought_20s", "flow_sold_20s"]).to_pylist()
+        stored.update({r["position_on_tape"]: None if r["flow_bought_20s"] is None or r["flow_sold_20s"] is None else r["flow_bought_20s"] + r["flow_sold_20s"] for r in t})
+    so_far, seen = {}, set()
+    for s in starts:
+        r = s["size_so_far"]
+        assert r["kind"] == f"rule-{s['rule']}" and r["direction"] == {"buy": "up", "sell": "down"}[s["side"]]
+        assert r["size_traded_20s"] == stored[s["position"]], "the size is calc-flow_peak's at the start's own tick"
+        held = so_far.setdefault((r["kind"], r["direction"]), [])
+        assert r["starts_so_far"] == len(held) + 1 and r["word"] == (rd.size_word(sorted(held), r["size_traded_20s"]) or "no reading")
+        assert "so far in this run" in r["text"]
+        held.append(r["size_traded_20s"])
+        seen.add(r["word"])
+    assert "no reading" in seen
+    readings = [r for r in default_run["rows"] if r["kind"] == "decider reading"]
+    by = {s["sequence"]: s["size_so_far"] for s in starts}
+    assert readings and all(r["size_so_far"] == by[r["signal_sequence"]] for r in readings)
+    print("D3:", len(starts), "starts;", {w: sum(1 for s in starts if s["size_so_far"]["word"] == w) for w in seen})

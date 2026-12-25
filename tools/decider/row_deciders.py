@@ -32,6 +32,7 @@ HIS "A": three counts are written beside every signal's answer, from what the pr
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import time
@@ -58,6 +59,9 @@ def program_named(name):
         raise ValueError(f"no decider program is named {name!r}: the programs are {', '.join(PROGRAMS)}")
     return PROGRAMS[name]
 RESEARCH = "calc-research_columns"
+FLOW = "calc-flow_peak"                       # the size bought and sold in the last 20 seconds at every tick (root/calcs/flow_peak.py:33-35)
+SIZE_COLUMNS = ("flow_bought_20s", "flow_sold_20s")
+WORDS = ("few", "middle", "many")             # by thirds of the starts of the kind and direction so far (research_combine.third_of's places)
 LINE_READS = "crypto-ng-tick-line-20s"      # the 20-second line's own reads (kind moment), handed at the tick by the walk
 ROWS_USED = ("best_bid", "best_ask", "best_bid_size", "best_bid_orders", "best_ask_size", "best_ask_orders", "price", "side", "action")
 
@@ -196,6 +200,17 @@ def _sign(v):
     return 0 if v is None or v == 0 else (1 if v > 0 else -1)
 
 
+def size_word(values, value):
+    """few | middle | many: `value` placed by thirds among the starts of its own kind and direction seen so far (`values`, in order), the
+    current one among them (its place is after the values not above it, as N-20 placed: research_combine.third_of). None where the starts so
+    far, this one included, cannot be cut in three."""
+    n = len(values) + 1
+    if n < len(WORDS):               # three groups cannot be made of fewer than three
+        return None
+    place, k = bisect.bisect_right(values, value) + 1, n // 3
+    return WORDS[0] if place <= k else WORDS[2] if place > n - k else WORDS[1]
+
+
 def _place(tick):
     return (tick.received_ns, tick.position)
 
@@ -249,7 +264,8 @@ class Decider:
         # P7: the platform's answer row cannot hold the lines the answer rested on (its keys are fixed), so the page reads them
         # from this companion row, written between the question row and the answer row.
         start = d.start_readings(sig, tick, before)
-        d.session.write("decider reading", start_readings=start, signal_sequence=sequence, rule=question["rule"], trade_id=question["trade_id"],
+        size_reading = d.size_readings.get(sequence)
+        d.session.write("decider reading", start_readings=start, size_so_far=size_reading, signal_sequence=sequence, rule=question["rule"], trade_id=question["trade_id"],
                         answer=answer.get("action"), rests_on=[] if packet is None or problems else list(program["rests_on"]),
                         timer_signal=timer, marked=marked, row_named=None if tick is None else tick.position,
                         row_fingerprint=None if tick is None else fingerprint(tick.row), guard_problems=problems, by=d.by,
@@ -262,7 +278,7 @@ class Decider:
             rests_on=None if packet is None or problems else program["rests_on"],
             counts=counts, question_bytes=size, lines=None if packet is None else
             [dict(source=l["source"], known_at_ns=l["known_at_ns"], row_kind=l.get("row_kind")) for l in packet["lines"]],
-            decider_ns=ns, entry_readings=start, **({} if conditions is None else dict(conditions=conditions))))
+            decider_ns=ns, entry_readings=start, size_so_far=size_reading, **({} if conditions is None else dict(conditions=conditions))))
         return answer
 
 
@@ -308,6 +324,8 @@ class Driver:
         self.last_hold = {"long": 0, "short": 0}   # the latest tick number at which the hold state held for that side
         self.waiting_origin: list = []  # openings whose own exchange event has not ended
         self._start = None              # (the signal's sequence, its entry readings) of the start read last
+        self.sizes: dict = {}           # (kind of start, "up" | "down") -> the sizes of the starts seen so far in this run, in order
+        self.size_readings: dict = {}   # a rule start's signal sequence -> its size reading
         self.files: dict = {}
         self.start_ns = 0
         self.line_compared = self.line_differences = 0
@@ -376,12 +394,34 @@ class Driver:
         key = (row["rule"], row["trade_id"])
         if key not in self.trades:
             self._open(key, row, tick, before, timer)
+        size = self.size_readings[row["sequence"]] = self.size_so_far(f"rule-{row['rule']}", {"buy": "up", "sell": "down"}.get(row.get("side")), tick)
         self.start_readings(row, tick, before)
         line = dict(sequence=row["sequence"], rule=row["rule"], side=row.get("side"), trade_id=row["trade_id"],
                     tape_received_ns=row.get("received"), timer_signal=timer, position=None if tick is None else tick.position,
-                    entry_readings=self._start[1])
+                    entry_readings=self._start[1], size_so_far=size)
         if "starts" in self.files:
             self.files["starts"].write(json.dumps(line, default=str) + "\n")
+
+    def size_so_far(self, kind, direction, tick):
+        """THE SIZE TRADED AT A START, PLACED AMONG THE STARTS OF ITS OWN KIND AND DIRECTION SO FAR IN THIS RUN (D3): known at the start's tick.
+        The size is flow_bought_20s + flow_sold_20s of calc-flow_peak at the tick. A start with no size there is not counted among the others;
+        it is said so. Every start the driver sees is counted, its warm-up rows' included."""
+        reading = dict(kind=kind, direction=direction, size_traded_20s=None, word="no reading", starts_so_far=None)
+        values = None if tick is None else (tick.per_tick.get(FLOW) or [{}])[0]
+        if tick is None or direction is None or any(values.get(c) is None for c in SIZE_COLUMNS):
+            why = "no tick of the rows gate" if tick is None else "no direction" if direction is None else f"no size of {FLOW} at this tick"
+            return dict(reading, text=f"no reading: {why}; not counted among the starts so far in this run")
+        columns_in_packet_kind(FLOW, SIZE_COLUMNS)
+        size = sum(values[c] for c in SIZE_COLUMNS)
+        held = self.sizes.setdefault((kind, direction), [])
+        word, n = size_word(held, size), len(held) + 1
+        bisect.insort(held, size)
+        reading.update(size_traded_20s=size, starts_so_far=n)
+        if word is None:
+            return dict(reading, text=f"no reading: {n} start{'s' if n != 1 else ''} of this kind and direction so far in this run, "
+                                     "too few to be cut in three")
+        return dict(reading, word=word, text=f"{word}: the size traded in the last 20 seconds ({size}) among the {n} starts of kind {kind} "
+                                             f"going {direction} so far in this run")
 
     def _open(self, key, row, tick, before, timer):
         opening = None
