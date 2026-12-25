@@ -347,6 +347,12 @@ Team: **Greg Davis** (founder, sets direction, owns the weather forecaster spec)
   fees), so they, its price and result figures and its fee marks stay observation and verification only and are
   not a strategy input unless he says. The leakage gate still comes before any backtest; both lines read only
   trades already received at each nanosecond.
+  AMENDED 2026-12-25 (Greg, thirty-ninth session, to the question "May the plan use the stored program's exhaustion starts as
+  its starts, if the price table shows they carry?": "Yes, use the exhaustion starts if the price table shows they carry"):
+  THE PROGRAM'S OWN STARTS (the tick it gets in at, on a turn of the 20-second line) MAY BE THE TRADING PLAN'S STARTS, ON ONE
+  CONDITION: that the count of each start's result in price at the quote (gross, each trade day its own, a lean found on one
+  trade day tried on the others, slid results beside it) shows they carry; where it does not, they stay observation. STILL
+  OBSERVATION ONLY: the program's own endings as a plan's exit, its price and result figures, its fee marks.
 
 - **EACH TRADE INDIVIDUALLY, never average.** No pooled hit-rate, no mean signed-bps, no averaged
   coefficient — every aggregate blurs away the per-trade fingerprint that IS the predictive content.
