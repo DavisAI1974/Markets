@@ -17,11 +17,15 @@ WHICH CLAIMS, decided from the files themselves (no list is typed here):
       on both sides one space (a quote that runs over a line end; "once" is said of the exact string where that is found, else of the collapsed one);
       a claim not found once is listed, not marked.
   NEVER MARKED (left, listed with the reason, and in every text as it is): a claim whose `said_by` names Greg in any form, or whose text or quote names him, or
-  whose kind is a decision; and every claim whose kind is not a RESULT: only `measurement` is taken as one.
+  whose kind is a decision; and every claim whose kind is not a RESULT: only `measurement` is taken as one (but see the test trade day below).
 
   MARKED ONLY WHERE THE ONE FILE HOLDS ITS FIGURES: every figure of two digits or more in the claim's text and quote (dates and rule names taken out, a
   thousands comma not counted) stands in the one file at its current commit; a claim with one that does not is left, with those figures (the list of such
   claims is the list of what is owed to the one file); a claim with no such figure cannot be compared and is left. This is a match of DIGITS, not of meaning.
+
+  TRADE DAY 2023-10-18, THE TEST: a claim the rules reach that names it, and is not his and not a decision, is marked whatever its kind and figures, with
+  its own reason (`kept_for`: test_day) so it is counted apart from the results read in the one file; with a figure not in the one file it is on the owed
+  list too, with no figure written (code cannot tell which figure is that trade day's).
 
   python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] mark [--list FOLDER]
       refuses until the one file has been read into the graph at its current commit (so no result is ever without a home in the text); makes the marks;
@@ -132,6 +136,13 @@ def _place_of(quote: str, exact, spaced) -> tuple[tuple[int, int] | None, int]:
     return (nums[first], nums[last]), 1
 
 
+# trade day 2023-10-18, the test, in the forms it is written in (with its list forms: "Oct 2, 3, 17 and 18", "2023-10-02, -03, -17, -18")
+TEST_DAY = re.compile(r"2023-10-18|20231018|\bOct(?:ober)?\.?[ -]*18\b|\b18[ -]+Oct(?:ober)?\b|(?<![\d-])10-18(?![\d-])|(?<![\d/])10/18(?![\d/])"
+                      r"|(?:\bOct(?:ober)?\.? +|\b2023-10-)\d\d?(?:\s*(?:,|/|and|&)\s*(?:and )?(?:-|10-)?\d\d?)*\s*(?:,|/|and|&)\s*(?:and )?(?:-|10-)?18\b", re.I)
+TEST_DAY_WHY = ("it carries a figure of trade day 2023-10-18, the test, which is not copied into the one file and stays unseen until Greg says; "
+                "reachable by its id")
+TEST_DAY_OWED_WHY = ("one or more of its figures is not in the one file; which of them is that trade day's cannot be told by code, so none is written: "
+                     "owed to the one file, or a figure about the build")
 LEFT_CODES = ("said_by_greg", "names_greg", "decision", "kind", "figures_owed", "no_figure")
 RESULT_KINDS = ("measurement",)     # a counted or measured figure, with its units and what it was measured on: a RESULT. Every other kind is left (below).
 _GREG = re.compile(r"\bGreg\b", re.I)     # in any case: the graph holds "GREG" and "greg" too
@@ -223,6 +234,7 @@ def due(store: GraphStore, dirs: dict) -> dict:
         exact = (*_flat(dec_lines), range(1, len(dec_lines) + 1))
         spaced = _spaced(dec_lines)
     per_doc: dict[str, int] = {}
+    owed_test_day = []     # marked for the test trade day AND with a figure not in the one file: on the owed list too, with no figure
     outside = 0     # claims of the decisions file that are located and lie in no range the one file names: not reached, and counted
     for c in claims:
         a = c["attrs"]
@@ -248,19 +260,27 @@ def due(store: GraphStore, dirs: dict) -> dict:
         else:
             continue
         why = left_reason(a)
+        # a claim that names the test trade day is kept out of a text whatever its kind and whether the one file holds its figures; his words and a decision are not
+        if (why is None or why[0] == "kind") and TEST_DAY.search((a.get("text") or "") + " \n " + (a.get("quote") or "")):
+            marks.append({**row, "kept_for": "test_day", "kept_why": TEST_DAY_WHY})
+            per_doc[row["document"]] = per_doc.get(row["document"], 0) + 1
+            not_held = held_reason(a, held)
+            if not_held and not_held[2]:
+                owed_test_day.append({"claim": c["id"], "document": row["document"], "kept_for": "test_day", "owed": True, "why": TEST_DAY_OWED_WHY})
+            continue
         if why:
             left.append({**row, "left_for": why[0], "left_why": why[1], "statement_kind": a.get("statement_kind")})   # `why` stays why it was reached
             continue
         not_held = held_reason(a, held)
         if not_held:
             left.append({**row, "left_for": not_held[0], "left_why": not_held[1], "statement_kind": a.get("statement_kind"),
-                         **({"figures_not_found": not_held[2]} if not_held[2] else {})})
+                         **({"figures_not_found": not_held[2], "owed": True} if not_held[2] else {})})
             continue
         marks.append(row)
         per_doc[row["document"]] = per_doc.get(row["document"], 0) + 1
     greg = [x for x in left if x["left_for"] in ("said_by_greg", "names_greg")]
     return {"marks": marks, "left": left, "greg": greg, "not_located": not_located, "documents": per_doc, "skipped_documents": skipped, "gone_documents": gone,
-            "outside_ranges": outside, "no_source": sum(1 for c in claims if not c["attrs"].get("source")),
+            "owed_test_day": owed_test_day, "outside_ranges": outside, "no_source": sum(1 for c in claims if not c["attrs"].get("source")),
             "unchecked_repositories": [{"passed_over": "repository not checked out", "repository": k, "sources": v[0], "claims": v[1],
                                         "why": "its documents are not read for the head line: the repository is not checked out here"}
                                        for k, v in sorted(unchecked.items())],
@@ -281,12 +301,13 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
         raise schema.Refused(f"{HOME} has not been read into the graph at its current commit ({home['attrs']['commit'][:10]}): no claim of the graph stands on it, "
                              "so a result marked as kept there would have no home in the text. Read it first (read_driver plan-read, take-all, load-all).")
     d = due(store, dirs)
-    edges = [link("MEMBER_OF", m["claim"], home["id"], rule=RULE, why=m["why"], kept_in=KEPT_IN, entries=m["entries"], document=m["document"])
+    edges = [link("MEMBER_OF", m["claim"], home["id"], rule=RULE, why=m["why"], kept_in=KEPT_IN, entries=m["entries"], document=m["document"],
+                  **{k: m[k] for k in ("kept_for", "kept_why") if k in m})
              for m in d["marks"]]
     res = store.write([], edges, written_by=code_stamp("tools.kgraph.research_home"))
     listed = None
     if list_to is not None:
-        body = "".join(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n" for m in d["marks"] + [{**g, "left": True} for g in d["left"]]
+        body = "".join(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n" for m in d["marks"] + d["owed_test_day"] + [{**g, "left": True} for g in d["left"]]
                        + [{**x, "left": True} for x in d["not_located"]] + d["skipped_documents"] + d["gone_documents"]
                        + [{"passed_over": "outside every range", "document": DEC, "claims": d["outside_ranges"], "why": _outside_why(d["home"]["dec_commit"])}]
                        + d["unchecked_repositories"] + [{"passed_over": "no source", "claims": d["no_source"], "why": NO_SOURCE_WHY}])
@@ -302,7 +323,8 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
             "left_by_document": {doc: sum(1 for x in d["left"] if x["document"] == doc) for doc in {x["document"] for x in d["left"]}}, "not_located": len(d["not_located"]),
             "written": res, "list": str(listed) if listed else None, "home_claims": n,
             "skipped_documents": d["skipped_documents"], "gone_documents": d["gone_documents"],
-            "outside_ranges": d["outside_ranges"], "home": d["home"], "unchecked_repositories": d["unchecked_repositories"], "no_source": d["no_source"]}
+            "outside_ranges": d["outside_ranges"], "home": d["home"], "unchecked_repositories": d["unchecked_repositories"], "no_source": d["no_source"],
+            "test_day": _test_day_count(d["marks"]), "owed_test_day": d["owed_test_day"]}
 
 
 NO_SOURCE_WHY = "a claim that names no document: neither rule can reach it"
@@ -310,6 +332,15 @@ NO_SOURCE_WHY = "a claim that names no document: neither rule can reach it"
 
 def _outside_why(dec_commit: str | None) -> str:
     return f"located in the decisions file as it stood at {dec_commit}, outside every range the one file names: the rule does not reach them"
+
+
+def _test_day_count(marks: list[dict]) -> int:
+    return sum(1 for m in marks if m.get("kept_for") == "test_day")
+
+
+def _print_test_day(n: int, owed: list[dict]) -> None:
+    print(f"trade day 2023-10-18  {n} of the marked claims name it and are kept out of a text under that reason; {len(owed)} of them have a figure that is not in "
+          "the one file (on the owed list, no figure written)")
 
 
 def _print_passed_over(d: dict) -> None:
@@ -349,6 +380,7 @@ def main(argv=None) -> int:
         if a.verb == "mark":
             r = mark(store, dirs, Path(a.list) if a.list else None)
             _print_passed_over(r)
+            _print_test_day(r["test_day"], r["owed_test_day"])
             for doc, n in sorted(r["by_document"].items()):
                 print(f"{n:6d} claims marked  {doc}")
             for doc, n in sorted(r["left_by_document"].items()):
@@ -361,6 +393,7 @@ def main(argv=None) -> int:
         else:
             d = due(store, dirs)
             _print_passed_over(d)
+            _print_test_day(_test_day_count(d["marks"]), d["owed_test_day"])
             for doc, n in sorted(d["documents"].items()):
                 print(f"{n:6d} claims would be marked  {doc}")
             by = {k: sum(1 for x in d["left"] if x["left_for"] == k) for k in LEFT_CODES}
