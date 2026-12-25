@@ -1,12 +1,14 @@
 """Checks of tools/decider/research_ends.py, on the real stored rows of the three research trade days only (no made-up number). The figures are reviewer 992's, counted from the stored rows with its own
 script (REVIEW_RUN_992_TICKET_48_THE_READ_OF_THE_PRICE_TABLES.md); each trade day its own, in the order 2023-10-02, 2023-10-03, 2023-10-17."""
 import collections
+import csv
 import inspect
 import os
 import re
 from pathlib import Path
 
 import numpy as np
+import pyarrow.parquet as pq
 import pytest
 
 from tools.decider import research_cases as cases
@@ -32,7 +34,8 @@ def built():
 def test_the_test_day_is_refused_before_a_path_is_built():
     D = E.Day.__new__(E.Day)
     openers = [lambda: E.Day(None, "20231018"), lambda: E.Day(None, "2023-10-18"), lambda: E.load(None, "20231018", None), lambda: E.run("starts", ("20231018",), None, None, None),
-               lambda: E.run("tables", ("20231002", "20231018"), None, None, None), lambda: E.run("guard", ("20231018",), None, None, None), lambda: E.main(["20231018", "--part", "starts", "--out", "/nowhere"])]
+               lambda: E.run("tables", ("20231002", "20231018"), None, None, None), lambda: E.run("guard", ("20231018",), None, None, None),
+               lambda: E.run("at-tick", ("20231018",), None, None, None), lambda: E.main(["20231018", "--part", "starts", "--out", "/nowhere"])]
     for opener in openers:                                      # no path can be built from None: only the refusal can come first
         with pytest.raises(Exception, match="2023-10-18 is the test and is refused"):
             opener()
@@ -260,3 +263,67 @@ def test_the_programs_tape_speed_stands_both_ways_each_labelled_truly(built):
         for kind, cols in lines.items():
             if kind != "program":
                 assert E.SPEED_STRICT not in cols and E.ST01_STRICT not in cols
+
+
+@pytest.fixture(scope="module")
+def at_tick(built, tmp_path_factory):
+    out = tmp_path_factory.mktemp("at-tick")
+    E.run("at-tick", E.DAYS, ROWS, E.T1, out)
+    return out
+
+
+def test_what_a_start_is_at_its_tick_is_what_the_rows_and_the_other_kinds_say(built, at_tick):
+    for day, (D, starts, lines) in built.items():
+        for kind in E.AT_TICK:
+            L = pq.read_table(at_tick / f"ends-at-tick-{kind}-{day}.parquet").to_pylist()
+            assert [r["start_position_on_tape"] for r in L] == [q["position"] for q in starts[kind]]
+            assert not [c for c in L[0] if re.search(r"\bMARKS?\b|mark_", c, re.I)]
+            where = {}
+            for other in E.BESIDE:
+                for q in starts.get(other, []):
+                    k = D.tick_of(q["position"])
+                    where.setdefault((other, "tick", k), set()).add(q["direction"])
+                    where.setdefault((other, "event", int(D.event[k])), set()).add(q["direction"])
+            held = {s: D.price[s] for s in cases.SIDES}
+            for r in L:
+                k = D.tick_of(r["start_position_on_tape"])
+                for other in E.BESIDE:
+                    if other != kind:
+                        assert r[f"also_{other}_same_tick"] == E.beside_word(where.get((other, "tick", k)), r["direction"])
+                        assert r[f"also_{other}_same_event"] == E.beside_word(where.get((other, "event", int(D.event[k]))), r["direction"])
+                me = 1 if r["direction"] == "up" else -1
+                for s, p in held.items():                       # the last step, found again by walking back from the tick
+                    n = r[f"{s}_ticks_since_last_step"]
+                    if n is None:
+                        assert len(set(p[:k + 1].tolist()) - {E.NO_PRICE}) <= 1
+                        continue
+                    j = k - n
+                    before = p[:j][p[:j] != E.NO_PRICE]
+                    assert p[j] != before[-1] and set(p[j:k + 1].tolist()) - {E.NO_PRICE} == {int(p[j])}
+                    assert r[f"{s}_way_of_last_step"] == ("with the trade" if (p[j] - before[-1]) * me > 0 else "against the trade")
+                    assert r[f"{s}_tape_trades_since_last_step"] == int(((D.tape > D.pos[j]) & (D.tape <= D.pos[k])).sum())
+                hit = r["quote_hit_by_the_rows_trade"]
+                assert (hit == "no trade on the row") == (r["start_row_action"] != "T")
+                if hit in cases.SIDES:
+                    assert r["hit_quote_ticks_since_last_step"] == r[f"{hit}_ticks_since_last_step"]
+                else:
+                    assert r["hit_quote_ticks_since_last_step"] is None and r["other_quote_ticks_since_last_step"] is None
+
+
+def test_the_split_groups_of_cl14_and_cl17_add_up_to_their_tables(built, at_tick):
+    for kind in E.SPLIT:
+        rows = list(csv.DictReader(open(at_tick / f"ends-at-tick-split-counts-{kind}.csv")))
+        for day, (D, starts, _lines) in built.items():
+            q = starts[kind]
+            R = E.read_ends(D, kind, [D.tick_of(x["position"]) for x in q], [x["direction"] for x in q], q)
+            whole, _long = E.table_rows(D, kind, R, E.ENDS)
+            for by in ("the same tick", "the same event"):
+                for r in whole:
+                    parts = [x for x in rows if (x["trade_day"], x["direction"], x["end"], x["quote"], x["split_by"]) == (day, r["direction"], r["end"], r["quote"], by)]
+                    assert [x["group"] for x in parts] == list(E.WITH_WORDS)
+                    for column in ("starts", "inside_settlement_window", "starts_outside_window") + E.OUTCOMES:
+                        assert sum(int(x[column]) for x in parts) == r[column], (day, kind, by, column)
+    together = list(csv.DictReader(open(at_tick / "ends-at-tick-together.csv")))
+    for r in together:
+        for by in ("tick", "event"):
+            assert sum(int(r[f"same_{by}_{w}"]) for w in ("same_direction", "both_directions", "other_direction", "no")) == int(r["starts_outside_window"])

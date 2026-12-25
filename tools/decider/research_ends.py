@@ -69,13 +69,13 @@ class Day(cases.DayTicks):
         from root import tape                                              # the one gate for stored rows
         self.day, self.rows_root, self.t1 = day, str(rows_root), Path(t1)
         folder = Path(rows_root) / day
-        gate = tape.rows_for_calculations(folder, cases.rc.parse_trade_day(day), ["exchange_event", "in_settlement_window", "action", "side"])
+        gate = tape.rows_for_calculations(folder, cases.rc.parse_trade_day(day), ["exchange_event", "in_settlement_window", "action", "side", "price"])
         codes, got = {}, []
-        for at, (event, settle, action, side) in gate:
-            got.append((at, event, bool(settle), codes.setdefault((action, side), len(codes))))
+        for at, (event, settle, action, side, price) in gate:
+            got.append((at, event, bool(settle), codes.setdefault((action, side), len(codes)), NO_PRICE if price is None else price))
         got = np.array(got, np.int64)
         checks.need(np.array_equal(got[:, 0], self.pos), f"{day}: the two passes of the rows gate did not give the same ticks")
-        self.event, self.settle, self.act = got[:, 1], got[:, 2].astype(bool), got[:, 3]
+        self.event, self.settle, self.act, self.row_price = got[:, 1], got[:, 2].astype(bool), got[:, 3], got[:, 4]
         self.act_words = {v: k for k, v in codes.items()}
         checks.need(bool((np.diff(self.event) >= 0).all()), f"{day}: the exchange events are not in tape order")
         self.event_end = np.searchsorted(self.event, self.event, "right") - 1     # the origin: the last row of the event the tick stands in
@@ -547,6 +547,145 @@ def moved_sets(D, kind, k, direction, codes):
     return out
 
 
+# ====================================================================================================================== WHAT A START IS AT ITS TICK (CL14, CL17, CL04, CL07, a trade leg's second step)
+AT_TICK = ("rule-CL14", "rule-CL17", "rule-CL04", "rule-CL07", "leg-second-step")
+SPLIT = ("rule-CL14", "rule-CL17")
+BESIDE = AT_TICK + ("program", "hump-on-trade", "hump-no-trade") + tuple(k for k in MOVE_KINDS_OF_START if k not in AT_TICK)
+WITH_WORDS = ("alone", "with the other, same direction", "with the other, opposite direction only")
+
+
+def last_steps(price):
+    """For every tick: the last tick at or before it at which this best price changed (-1: none yet on the trade day) and the sign of that change. An empty quote is no step."""
+    held = np.nonzero(price != NO_PRICE)[0]
+    moved = held[1:][price[held[1:]] != price[held[:-1]]]
+    sign = np.sign(price[moved] - price[held[:-1]][price[held[1:]] != price[held[:-1]]])
+    j = np.searchsorted(moved, np.arange(len(price)), "right") - 1
+    return np.where(j < 0, -1, moved[np.maximum(j, 0)] if len(moved) else -1), np.where(j < 0, 0, sign[np.maximum(j, 0)] if len(moved) else 0)
+
+
+def places_of(D, starts):
+    """({tick: directions}, {exchange event: directions}) of one kind's starts."""
+    tick, event = collections.defaultdict(set), collections.defaultdict(set)
+    for q in starts:
+        k = D.tick_of(q["position"])
+        tick[k].add(q["direction"])
+        event[int(D.event[k])].add(q["direction"])
+    return tick, event
+
+
+def beside_word(found, direction):
+    if not found:
+        return "no"
+    return "both directions" if len(found) == 2 else "same direction" if direction in found else "other direction"
+
+
+def at_tick_lines(D, kind, starts, places, steps):
+    """One line a start: what it is at its tick."""
+    k = np.array([D.tick_of(q["position"]) for q in starts], np.int64)
+    n = len(starts)
+    direction = [q["direction"] for q in starts]
+    me = [1 if d == "up" else -1 for d in direction]
+    bid, ask = D.price["bid"], D.price["ask"]
+    action, side = [D.act_words[int(a)][0] for a in D.act[k]], [D.act_words[int(a)][1] for a in D.act[k]]
+    cols = dict(trade_day=[D.day] * n, start_kind=[kind] * n, direction=direction, side=["buy" if m > 0 else "sell" for m in me], start_position_on_tape=[int(x) for x in D.pos[k]],
+                start_tick_in_settlement_window=["yes" if x else "no" for x in D.settle[k]], start_row_action=action, start_row_side=side,
+                best_bid_at_start_tick=[price_or_empty(x) for x in bid[k]], best_ask_at_start_tick=[price_or_empty(x) for x in ask[k]],
+                best_bid_size_at_start_tick=[price_or_empty(x) for x in D.size["bid"][k]], best_ask_size_at_start_tick=[price_or_empty(x) for x in D.size["ask"][k]],
+                size_at_start_tick=[cases.size_word("buy" if m > 0 else "sell", int(D.size["bid"][t]), int(D.size["ask"][t])) for t, m in zip(k, me)],
+                gap_in_price_steps_at_start_tick=["" if NO_PRICE in (b, a) else int((a - b) // D.step) for b, a in zip(bid[k], ask[k])])
+    hit = []
+    for t, act in zip(k.tolist(), action):
+        pr, b, a = int(D.row_price[t]), int(bid[t]), int(ask[t])
+        hit.append("no trade on the row" if act != "T" else "ask" if a != NO_PRICE and pr != NO_PRICE and pr >= a else "bid" if b != NO_PRICE and pr != NO_PRICE and pr <= b else "neither")
+    cols["quote_hit_by_the_rows_trade"] = hit
+    since = {}
+    for q in cases.SIDES:
+        at_step, sign = steps[q]
+        rows = []
+        for t, m in zip(k.tolist(), me):
+            j = int(at_step[t])
+            rows.append(("", "", "", "no step yet on the trade day") if j < 0 else
+                        (t - j, int(np.searchsorted(D.tape, D.pos[t], "right") - np.searchsorted(D.tape, D.pos[j], "right")), float(D.at[t] - D.at[j]) / 1e9,
+                         "with the trade" if sign[t] * m > 0 else "against the trade"))
+        since[q] = rows
+    for who in ("bid", "ask", "hit_quote", "other_quote"):
+        if who in cases.SIDES:
+            rows = since[who]
+        else:
+            rows = [since[h if who == "hit_quote" else "bid" if h == "ask" else "ask"][i] if h in cases.SIDES else ("", "", "", "") for i, h in enumerate(hit)]
+        for x, word in enumerate(("ticks_since_last_step", "tape_trades_since_last_step", "seconds_since_last_step", "way_of_last_step")):
+            cols[f"{who}_{word}"] = [r[x] for r in rows]
+    for other in BESIDE:
+        if other == kind:
+            continue
+        tick, event = places[other]
+        cols[f"also_{other}_same_tick"] = [beside_word(tick.get(int(t)), d) for t, d in zip(k, direction)]
+        cols[f"also_{other}_same_event"] = [beside_word(event.get(int(D.event[t])), d) for t, d in zip(k, direction)]
+    return cols
+
+
+def at_tick_columns(kind, names):
+    start, origin = "at the start tick", "at the end of the start's own event"
+    what = {
+        "trade_day": "the trade day", "start_kind": "the kind of start", "direction": "the plan's direction", "side": "the plan's own side: buy for up, sell for down",
+        "start_position_on_tape": "the start tick", "start_tick_in_settlement_window": "the row's own in_settlement_window", "start_row_action": "the start tick's row: action",
+        "start_row_side": "the start tick's row: side", "best_bid_at_start_tick": "as the row holds it: on a trade row before the trade's own effect", "best_ask_at_start_tick": "the same",
+        "best_bid_size_at_start_tick": "size at the best bid on the row", "best_ask_size_at_start_tick": "size at the best ask on the row", "size_at_start_tick": "the larger size at the best quote against the plan's side",
+        "gap_in_price_steps_at_start_tick": "best ask less best bid, price steps",
+        "quote_hit_by_the_rows_trade": "a trade row: ask where the trade's price is at or above the best ask, bid where at or below the best bid, neither between; no trade on the row otherwise",
+    }
+    out = []
+    for c in names:
+        when, text = start, what.get(c)
+        if c.startswith("also_"):
+            when = origin if c.endswith("_same_event") else start
+            text = "whether a start of that kind stands at the same " + ("exchange event" if c.endswith("_same_event") else "tick") + ": no | same direction | other direction | both directions"
+        elif text is None:
+            who = c.split("_ticks_since")[0].split("_tape_trades_since")[0].split("_seconds_since")[0].split("_way_of")[0]
+            text = {"bid": "the best bid", "ask": "the best ask", "hit_quote": "the quote the row's trade hit (empty where there is none)", "other_quote": "the other quote than the one the row's trade hit (empty where there is none)"}[who]
+            text += ": " + ("which way its last step at or before the start tick went, against the trade's direction" if c.endswith("way_of_last_step") else
+                            "since its last step at or before the start tick (0 where it stepped on the tick itself): a reading, not a rule; tape trades are those after the step's tick up to the start tick")
+        out.append(dict(file=f"ends-at-tick-{kind}-<trade day>.parquet", column=c, what=text, known=when))
+    return out
+
+
+def together_rows(kind, lines):
+    """How many starts of a kind (outside the settlement window) stand with each other kind at the same tick and in the same event."""
+    out = []
+    n = len(lines["direction"])
+    for d in ("up", "down"):
+        mine = [i for i in range(n) if lines["direction"][i] == d]
+        group = [i for i in mine if lines["start_tick_in_settlement_window"][i] == "no"]
+        for other in BESIDE:
+            if other == kind:
+                continue
+            row = dict(start_kind=kind, trade_day=lines["trade_day"][0], direction=d, other_kind=other, starts=len(mine), inside_settlement_window=len(mine) - len(group), starts_outside_window=len(group))
+            for by in ("tick", "event"):
+                c = collections.Counter(lines[f"also_{other}_same_{by}"][i] for i in group)
+                row.update({f"same_{by}_{w.replace(' ', '_')}": c[w] for w in ("same direction", "both directions", "other direction", "no")})
+            out.append(row)
+    return out
+
+
+def subset(R, mask):
+    """The read ends of some of the starts."""
+    return {key: ({name: v[mask] for name, v in value.items()} if isinstance(value, dict) else value[mask]) for key, value in R.items()}
+
+
+def split_tables(D, kind, R, lines):
+    """Point 2's tables of CL14 or CL17, split by whether the other of the two stands at the same tick (or in the same event): alone | with it the same way | with it the other way only.
+    Overlap is taken out within each group."""
+    other = SPLIT[1 - SPLIT.index(kind)]
+    counts, long = [], []
+    for by in ("tick", "event"):
+        words = np.array([WITH_WORDS[0] if w == "no" else WITH_WORDS[2] if w == "other direction" else WITH_WORDS[1] for w in lines[f"also_{other}_same_{by}"]], object)
+        for group in WITH_WORDS:
+            got = table_rows(D, kind, subset(R, words == group), ENDS, dict(split_by=f"the same {by}", group=group))
+            counts += got[0]
+            long += got[1]
+    return counts, long
+
+
 # ====================================================================================================================== THE PARTS
 def load(rows_root, day, t1):
     D = Day(rows_root, day, t1)
@@ -595,7 +734,43 @@ real start is, its origin the end of its own event. A moved tick is not a step o
 is the move's own (with the trade by construction) and the guard's is whatever is under way, so the two are not like for like there. The program's end has no guard. guard_ticks_on_the_real_tick:
 moved ticks that came out on the very tick of their real start (a code with few ticks).
 """,
+    "at-tick": """FILES. ends-at-tick-<kind>-<trade day>.parquet: one line a start of rule-CL14, rule-CL17, rule-CL04, rule-CL07 and leg-second-step, with what it is at its tick. ends-at-tick-columns-<kind>.csv: every
+column, what it is, when known (a same-event column is known only at the end of the start's own event). ends-at-tick-together.csv: of each kind's starts OUTSIDE the settlement window, how many also
+stand with a start of each other kind at the same tick and in the same exchange event. ends-at-tick-split-counts-<kind>.csv and -how-long-: the tables of the tables part for CL14 and CL17, split by
+whether the other of the two stands at the same tick / in the same event (alone | with it the same way | with it the other way only); overlap is taken out within each group.
+THE QUOTE HIT. Only a trade row hits a quote; a start whose row is no trade has no hit quote and its hit_quote_ and other_quote_ columns are empty. The bid_ and ask_ columns stand for every start.
+""",
 }
+
+
+def run_at_tick(days, rows_root, t1, out):
+    made, columns, together, counts, long = {}, {}, [], collections.defaultdict(list), collections.defaultdict(list)
+    for day in days:
+        D = load(rows_root, day, t1)
+        kinds = kinds_of(D, t1)
+        steps = {q: last_steps(D.price[q]) for q in cases.SIDES}
+        places = {kind: places_of(D, kinds.get(kind, [])) for kind in BESIDE}
+        for kind in AT_TICK:
+            starts = kinds[kind]
+            lines = at_tick_lines(D, kind, starts, places, steps)
+            write_parquet(out / f"ends-at-tick-{kind}-{day}.parquet", lines)
+            made[f"ends-at-tick-{kind}-{day}"] = len(starts)
+            columns.setdefault(kind, list(lines))
+            together += together_rows(kind, lines)
+            if kind in SPLIT:
+                R = read_ends(D, kind, [D.tick_of(q["position"]) for q in starts], [q["direction"] for q in starts], starts)
+                got = split_tables(D, kind, R, lines)
+                counts[kind] += got[0]
+                long[kind] += got[1]
+        del D
+    for kind, names in columns.items():
+        made[f"ends-at-tick-columns-{kind}.csv"] = cases._write(out / f"ends-at-tick-columns-{kind}.csv", at_tick_columns(kind, names))
+    made["ends-at-tick-together.csv"] = cases._write(out / "ends-at-tick-together.csv", together)
+    for kind in counts:
+        made[f"ends-at-tick-split-counts-{kind}.csv"] = cases._write(out / f"ends-at-tick-split-counts-{kind}.csv", counts[kind])
+        made[f"ends-at-tick-split-how-long-{kind}.csv"] = cases._write(out / f"ends-at-tick-split-how-long-{kind}.csv", long[kind])
+    (out / "ends-at-tick-READ-FIRST.txt").write_text(READ_FIRST.format(part="at-tick") + READ_FIRST_PART["at-tick"])
+    return made
 
 
 def run(part, days, rows_root, t1, out, wanted=KINDS):
@@ -604,6 +779,8 @@ def run(part, days, rows_root, t1, out, wanted=KINDS):
     rows_root, out = Path(rows_root).resolve(), Path(out).resolve()
     checks.need(rows_root not in out.parents and out != rows_root, f"--out {out} is inside --rows-root {rows_root}: nothing is written")
     out.mkdir(parents=True, exist_ok=True)
+    if part == "at-tick":
+        return run_at_tick(days, rows_root, t1, out)
     made, counts, long, columns = {}, collections.defaultdict(list), collections.defaultdict(list), {}
     for day in days:
         D = load(rows_root, day, t1)
