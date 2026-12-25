@@ -31,7 +31,8 @@ session passing the id it was given at launch; code cannot check that.
 
 WHICH RUN A BRIEF NAMES: the number in the brief's opening, "agent run N" (any letter case) within its first
 200 characters, where a brief that begins "You are the <agent>, agent run N" is run N's own even if it names
-another run after that. Otherwise two different numbers there, or none, mean it names no run and `append` and `keep` refuse it;
+another run after that; so is one that begins "You are <words> run N", the words up to 60 characters with no comma, full stop
+or line end. Otherwise two different numbers there, or none, mean it names no run and `append` and `keep` refuse it;
 a run named later in the brief does not count. `report` keeps every hand-back and drops nothing. `keep` never
 writes over a kept file. A correcting line keeps the earlier line's `tokens_reported` unless it is given again.
 
@@ -142,6 +143,8 @@ def figures_of(raw: bytes) -> dict:
     # a brief that begins "You are the <agent>, agent run N" is that run's own, even when its first 200
     # characters name another run after that (run 135's brief names runs 131 and 123 there)
     own = re.match(r"\s*You are the [^,.\n]{1,60}, agent run (\d+)", brief, re.I)
+    # and a brief that begins "You are <words> run N" (no comma, full stop or line end in the words) is run N's own
+    own = own or re.match(r"\s*You are [^,.\n]{1,60}? run (\d+)", brief, re.I)
     if own:
         opening = {int(own.group(1))}
     usage, models, texts, hand_backs, others, subs = {}, [], [], [], set(), set()

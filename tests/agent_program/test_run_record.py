@@ -317,27 +317,27 @@ def _show(commit, rel):
 def test_missing_with_live_counts_on_the_record_as_it_was_at_5af204d1(tmp_path, capsys):
     # The record, plans and kept transcripts as they were at markets-data commit 5af204d1 (2026-11-24T17:37:07Z).
     # The live folder holds two real transcripts, each a byte-for-byte copy:
-    #   run 157's, kept at 5af204d1 (its sidecar there carries tie_note "the brief names no run ...": its brief opens
-    #     "You are scout run 157", which the code's reading of a brief does not take for a run), and
+    #   run 107's, kept at 5af204d1 (its sidecar there carries tie_note "the brief names no run ...": its brief begins
+    #     "FIRST: read"; run 157's stood here while "You are scout run 157" was not read as naming a run), and
     #   run 162's, NOT kept at 5af204d1 (first kept by f350c321, 2026-11-24T17:40:13Z; its brief opens
     #     "You are the scout, agent run 162"), and run 162 has no line in the record at 5af204d1.
     # The expected figures are literals read with these commands (M=/home/user/markets-data, P=PAPER):
-    #   git -C $M show 5af204d1:$P/transcripts/run-0157.json | jq .tie_note        -> the "names no run" note
+    #   git -C $M show 5af204d1:$P/transcripts/run-0107.json | jq .tie_note        -> the "names no run" note
     #   git -C $M ls-tree --name-only 5af204d1 -- $P/transcripts/run-0162.jsonl.gz | wc -l           -> 0
     #   git -C $M show 5af204d1:$P/agent-runs.jsonl | jq -c 'select(.run==162)' | wc -l               -> 0
     #   git -C $M log --diff-filter=A --format=%h -- $P/transcripts/run-0162.jsonl.gz                  -> f350c321
     #   git -C $M show f350c321:$P/transcripts/run-0162.jsonl.gz | zcat | head -1 | jq -r .message.content
     #                                                                       -> "You are the scout, agent run 162 ..."
-    # so: 2 live transcripts, 1 names one run (162), 1 names none (157), 1 with no line (162), 1 not kept (162).
+    # so: 2 live transcripts, 1 names one run (162), 1 names none (107), 1 with no line (162), 1 not kept (162).
     data_root()
     commit, later = "5af204d1", "f350c321"
     d, live_dir = tmp_path / "d", tmp_path / "live"
     _record_as_of(commit, d, PAPER)
     live_dir.mkdir()
     rel = PAPER + "/transcripts/run-"
-    assert json.loads(_show(commit, rel + "0157.json"))["tie_note"].startswith("the brief names no run")
+    assert json.loads(_show(commit, rel + "0107.json"))["tie_note"].startswith("the brief names no run")
     assert not (d / PAPER / "transcripts" / "run-0162.jsonl.gz").exists()
-    (live_dir / "agent-a9e48461f5f4f0068.jsonl").write_bytes(gzip.decompress(_show(commit, rel + "0157.jsonl.gz")))
+    (live_dir / "agent-a374a5827c8bc7cc6.jsonl").write_bytes(gzip.decompress(_show(commit, rel + "0107.jsonl.gz")))
     (live_dir / "agent-run162.jsonl").write_bytes(gzip.decompress(_show(later, rel + "0162.jsonl.gz")))
     assert main(["missing", "--data", str(d), "--live", str(live_dir)]) == 0
     counts = [l for l in capsys.readouterr().out.splitlines() if l.startswith("COUNTS")][0]
@@ -554,6 +554,43 @@ def test_a_workflow_runs_brief_and_start_are_its_computed_tasks_not_the_relayed_
         assert f[k] == line[k], k
 
 
+# ---- the run a brief names: besides "agent run N", an opening "You are <words> run N" ----------------------------
+NAMED_AT_CODE = "dcad8aa"    # Markets: run_record.py before this change, the reading that named a run by "agent run N" alone
+
+
+@pytest.mark.parametrize("run", sorted(CARRIED))
+def test_an_opening_you_are_words_run_n_names_the_run(paper, run):
+    f = run_record.figures_of(run_record._read_bytes(paper / f"transcripts/run-{run:04d}.jsonl.gz"))
+    assert f["run_named_in_brief"] == run
+
+
+def test_over_every_kept_transcript_no_named_run_changes_and_a_newly_named_one_is_the_kept_files(paper):
+    r = subprocess.run(["git", "-C", str(Path(__file__).parents[2]), "show", f"{NAMED_AT_CODE}:tools/kgraph/run_record.py"],
+                       capture_output=True, text=True)
+    if r.returncode:
+        pytest.skip(f"Markets has no commit {NAMED_AT_CODE}")
+    before = {"__name__": "run_record_before"}
+    exec(compile(r.stdout, "run_record_before", "exec"), before)
+    files = same = newly = none = 0
+    other = []
+    for t in sorted((paper / "transcripts").glob("*.jsonl.gz")):       # parts and later starts included
+        raw = run_record._read_bytes(t)
+        old, new = before["figures_of"](raw)["run_named_in_brief"], run_record.figures_of(raw)["run_named_in_brief"]
+        files += 1
+        if old is not None and new == old:
+            same += 1
+        elif old is None and new is None:
+            none += 1
+        elif old is None and new == int(re.match(r"run-(\d+)", t.name).group(1)):
+            newly += 1
+        else:
+            other.append((t.name, old, new))
+    print(f"kept transcripts {files}: named before and the same now {same}, newly named as the kept file {newly}, "
+          f"named by neither {none}, any other case {len(other)}")
+    assert not other, other
+    assert same and newly
+
+
 # ---------------------------------------------------------------------------------------------------------
 # CASES THE REAL RECORD DOES NOT HOLD: each uses a real transcript or a real line of the record with exactly
 # the change named in the case's own comment
@@ -754,49 +791,49 @@ def test_trap_a_short_text_inside_the_hand_backs_own_message_does_not_displace_t
 
 
 def _agent_id_scratch(tmp_path, paper):
-    """The record at 04d8a0f (no line holds run 157's agent id), no plans, and run 157's real kept sidecar and bytes."""
+    """The record at 04d8a0f (no line holds run 107's agent id), no plans, and run 107's real kept sidecar and bytes."""
     d = tmp_path / "data"
     (d / PAPER / "transcripts").mkdir(parents=True)
     (d / PAPER / "agent-runs.jsonl").write_bytes(subprocess.run(
         ["git", "-C", str(data_root()), "show", f"04d8a0f:{PAPER}/agent-runs.jsonl"], capture_output=True, check=True).stdout)
-    side = json.loads((paper / "transcripts/run-0157.json").read_text())
+    side = json.loads((paper / "transcripts/run-0107.json").read_text())
     assert side["tie_note"] and not any(side["agent_id"] in l for l in (d / PAPER / "agent-runs.jsonl").read_text().splitlines())
     return d, side
 
 
 def test_trap_the_same_bytes_under_another_run_are_refused_on_the_sha_alone(tmp_path, paper, capsys):
-    # change: run 157's real kept sidecar (its brief names no run) has its agent_id removed, so the agent-id refusals do
+    # change: run 107's real kept sidecar (its brief names no run) has its agent_id removed, so the agent-id refusals do
     # not fire and the sha refusal is the only one left; the same real bytes are offered as run 9001, which has no line
     d, side = _agent_id_scratch(tmp_path, paper)
     del side["agent_id"]
-    (d / PAPER / "transcripts/run-0157.json").write_text(json.dumps(side))
-    t = paper / "transcripts/run-0157.jsonl.gz"
-    aid = json.loads((paper / "transcripts/run-0157.json").read_text())["agent_id"]
+    (d / PAPER / "transcripts/run-0107.json").write_text(json.dumps(side))
+    t = paper / "transcripts/run-0107.jsonl.gz"
+    aid = json.loads((paper / "transcripts/run-0107.json").read_text())["agent_id"]
     assert _keep(d, 9001, t, aid=aid) == 2
     err = capsys.readouterr().err
-    assert f"these bytes (sha256 {side['sha256']}) are already kept as run 157, not run 9001" in err
+    assert f"these bytes (sha256 {side['sha256']}) are already kept as run 107, not run 9001" in err
     assert not (d / PAPER / "transcripts/run-9001.jsonl.gz").exists()
 
 
 def test_the_same_agent_id_under_another_run_is_refused_on_its_kept_sidecar_alone(tmp_path, paper, capsys):
-    # real sidecar, no change: run 157's own kept sidecar holds the agent id; the bytes offered as run 9001
+    # real sidecar, no change: run 107's own kept sidecar holds the agent id; the bytes offered as run 9001
     d, side = _agent_id_scratch(tmp_path, paper)
-    shutil.copy(paper / "transcripts/run-0157.json", d / PAPER / "transcripts")
-    assert _keep(d, 9001, paper / "transcripts/run-0157.jsonl.gz", aid=side["agent_id"]) == 2
+    shutil.copy(paper / "transcripts/run-0107.json", d / PAPER / "transcripts")
+    assert _keep(d, 9001, paper / "transcripts/run-0107.jsonl.gz", aid=side["agent_id"]) == 2
     err = capsys.readouterr().err
-    assert f"agent id {side['agent_id']} is already on record for run 157 (its kept sidecar), not run 9001" in err
+    assert f"agent id {side['agent_id']} is already on record for run 107 (its kept sidecar), not run 9001" in err
     assert "these bytes" not in err
 
 
 def test_trap_the_same_agent_id_under_another_run_is_refused_on_its_line_alone(tmp_path, paper, capsys):
-    # change: run 116's real line in the record at 04d8a0f gains agent_id = run 157's real agent id; nothing else
+    # change: run 116's real line in the record at 04d8a0f gains agent_id = run 107's real agent id; nothing else
     d, side = _agent_id_scratch(tmp_path, paper)
     rec = d / PAPER / "agent-runs.jsonl"
     lines = [json.loads(l) for l in rec.read_text().splitlines() if l.strip()]
     mine = [x for x in lines if x["run"] == 116][-1]
     mine["agent_id"] = side["agent_id"]
     rec.write_text("".join(json.dumps(x) + "\n" for x in lines if x is not mine) + json.dumps(mine) + "\n")
-    assert _keep(d, 9001, paper / "transcripts/run-0157.jsonl.gz", aid=side["agent_id"]) == 2
+    assert _keep(d, 9001, paper / "transcripts/run-0107.jsonl.gz", aid=side["agent_id"]) == 2
     assert f"agent id {side['agent_id']} is already on record for run 116 (its line), not run 9001" in capsys.readouterr().err
 
 
@@ -1009,6 +1046,10 @@ def test_t8_the_flag_names_every_earlier_agent_id_of_the_run_and_only_those(late
     assert not list((d / "transcripts").glob("*later-start*"))
     capsys.readouterr()
     assert main(["keep", "--data", str(data), "--run", "9999", "--transcript", str(second), "--agent-id", LATER_ID, "--later-start", FIRST_ID]) == 2     # no such run
+    assert "names agent run 484, not run 9999" in capsys.readouterr().err
+    # run 107's kept transcript names no run, so the same offer as run 9999 reaches the refusal of a run with no agent id on record
+    none_named = data_root() / PAPER / "transcripts/run-0107.jsonl.gz"
+    assert main(["keep", "--data", str(data), "--run", "9999", "--transcript", str(none_named), "--agent-id", _aid(none_named), "--later-start", FIRST_ID]) == 2
     assert "run 9999 has no agent id on record" in capsys.readouterr().err and not list((d / "transcripts").glob("*later-start*"))
 
 
