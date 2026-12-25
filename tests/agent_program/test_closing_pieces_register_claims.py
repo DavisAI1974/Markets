@@ -23,20 +23,27 @@ GRAPH_AT = "c4495d2a"
 # scratch folder: the lines the claims cite are those of the file at this commit, and do not move when the file grows after it.
 DECISIONS_AT = "c342bed5"
 DECISIONS_PATH = "tasks/family-research-20261022/research-union-current/root-redesign-20261116/ROOT_GAMEPLAN_DECISIONS.md"
+# the research file the claims of job A's pieces cite, at the markets-data commit whose lines they quote
+RESEARCH_AT = "e8b56a23"
+RESEARCH_PATH = "tasks/family-research-20261022/research-union-current/ALL_RESEARCH_IN_ONE_PLACE.md"
 SCRATCH = Path("/home/user/tmp-pytest/b489w1")
 RUN = "run:0489"
 
 
 def _decisions_data():
-    """A scratch markets-data folder holding only the decisions file as it stands at DECISIONS_AT."""
-    r = subprocess.run(["git", "-C", str(DATA), "show", f"{DECISIONS_AT}:{DECISIONS_PATH}"], capture_output=True)
-    if r.returncode:
-        pytest.skip(f"markets-data at {DATA} has no commit {DECISIONS_AT}")
+    """A scratch markets-data folder holding only the two cited files, each as it stands at its own named commit."""
+    held = {}
+    for commit, path in ((DECISIONS_AT, DECISIONS_PATH), (RESEARCH_AT, RESEARCH_PATH)):
+        r = subprocess.run(["git", "-C", str(DATA), "show", f"{commit}:{path}"], capture_output=True)
+        if r.returncode:
+            pytest.skip(f"markets-data at {DATA} has no commit {commit}")
+        held[path] = r.stdout
     d = SCRATCH / "data-at-the-commit"
     if not (d / ".git").exists():       # the registration pins a cited file to a commit of its folder: the scratch folder commits the file, as it stands
-        (d / DECISIONS_PATH).parent.mkdir(parents=True, exist_ok=True)
-        (d / DECISIONS_PATH).write_bytes(r.stdout)
-        for a in (("init", "-q"), ("add", "."), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", f"{DECISIONS_PATH} as markets-data {DECISIONS_AT} holds it")):
+        for path, body in held.items():
+            (d / path).parent.mkdir(parents=True, exist_ok=True)
+            (d / path).write_bytes(body)
+        for a in (("init", "-q"), ("add", "."), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", f"the cited files as markets-data {DECISIONS_AT} and {RESEARCH_AT} hold them")):
             subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True)
     return d
 
@@ -82,7 +89,7 @@ def test_w1_a_run_that_is_not_in_the_graph_is_refused_with_nothing_written(graph
     assert _digest(graph) == before and not out.exists()
 
 
-def test_w1_the_command_registers_all_77_claims_and_a_second_run_registers_nothing_new(graph):
+def test_w1_the_command_registers_all_79_claims_and_a_second_run_registers_nothing_new(graph):
     from tools.kgraph.ingest_agent_runs import agent_runs
     from tools.kgraph.store import GraphStore
     store = GraphStore(DATA, graph_dir=graph)
@@ -93,16 +100,16 @@ def test_w1_the_command_registers_all_77_claims_and_a_second_run_registers_nothi
     out = SCRATCH / "out"
     r = _run(graph, out)
     assert r.returncode == 0, (r.stdout[-800:], r.stderr[-800:])
-    assert "registered 77" in r.stdout and "refused 0" in r.stdout and "revised 0" in r.stdout and "unchanged 0" in r.stdout, r.stdout[-600:]
+    assert "registered 79" in r.stdout and "refused 0" in r.stdout and "revised 0" in r.stdout and "unchanged 0" in r.stdout, r.stdout[-600:]
     commit = subprocess.check_output(["git", "-C", str(MARKETS), "rev-parse", "HEAD"], text=True).strip()
     assert commit in r.stdout and hashlib.sha256((MARKETS / "tools/decider/closing_pieces.py").read_bytes()).hexdigest() in r.stdout
     claims = json.loads((out / "claims-ticket50-run489.json").read_text())
     lines = [json.loads(l) for l in (out / "register-output.jsonl").read_text().splitlines()]
-    assert len(claims) == len(lines) == 77 and all("refused" not in l for l in lines) and [l["entry"] for l in lines] == [c["entry"] for c in claims]
+    assert len(claims) == len(lines) == 79 and all("refused" not in l for l in lines) and [l["entry"] for l in lines] == [c["entry"] for c in claims]
     assert all(c["claim"]["code_commit"] == commit for c in claims)
     after_first = _digest(graph)
     r2 = _run(graph, out)
-    assert r2.returncode == 0 and "unchanged 77" in r2.stdout and "registered 0" in r2.stdout and "refused 0" in r2.stdout, r2.stdout[-600:]
+    assert r2.returncode == 0 and "unchanged 79" in r2.stdout and "registered 0" in r2.stdout and "refused 0" in r2.stdout, r2.stdout[-600:]
     assert _digest(graph) == after_first                        # nothing new written
 
 

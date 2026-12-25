@@ -189,3 +189,94 @@ def test_a2_a_timer_starts_readings_are_made_at_the_row_before_and_hold_the_sign
     assert sequence == 11 and mine["says"] == "up" and [s["trade_id"] for s in mine["reading"]["signals"]] == ["a"]
     size = next(e for e in readings if e["name"] == "size_larger_at_the_best_quotes")
     assert size["reading"] == dict(best_bid_size=ticks[k].row["best_bid_size"], best_ask_size=ticks[k].row["best_ask_size"])
+
+
+# ======================================================================================================================= A4
+def _says(state, name):
+    from tools.decider import closing_pieces as cp
+    return next(x for x in cp.read_pieces(state) if x["name"] == name)
+
+
+def _reads():
+    """Every read of the stored 20-second line of the trade day, by (moment, place on the tape): read by the check itself."""
+    import pyarrow.parquet as pq
+    t = pq.read_table(DAY_FOLDER / "crypto-ng-tick" / "crypto-ng-tick-line-20s-20231002.parquet",
+                      columns=["moment_received_ns", "position_on_tape", "flow"]).to_pydict()
+    return sorted(((m, -1 if p is None else p), f) for m, p, f in zip(t["moment_received_ns"], t["position_on_tape"], t["flow"]))
+
+
+def _sg(v):
+    return 0 if v is None or v == 0 else (1 if v > 0 else -1)
+
+
+def test_a4_a_hump_that_ends_between_two_ticks_and_begins_again_on_the_same_side_is_read_as_ended(real):
+    d0, ticks, by = real
+    k = by[HUMP_TICK]
+    a, b = ticks[k], ticks[k + 1]
+    assert a.row["ends_exchange_event"] and _sg(_values(a)["exhaustion_20s"]) == _sg(_values(b)["exhaustion_20s"]) == -1
+    between = [f for key, f in _reads() if (a.received_ns, a.position) < key <= (b.received_ns, b.position)]
+    assert 0 in [_sg(f) for f in between] and _sg(between[-1]) == -1, "the stored reads between the two ticks: ended, then begun again"
+    d = _fresh(d0, ticks, k)
+    d.on_event(_signal(a, 10, side="sell"))
+    st = d.hold_state(_ask(side="short"))
+    assert st.origin_tick is a and st.hump_at_origin == -1 and _says(st, "hump_of_the_line_has_ended")["says"] == "stay"
+    d.advance(b)
+    st = d.hold_state(_ask(side="short"))
+    e = _says(st, "hump_of_the_line_has_ended")
+    assert e["says"] == "close" and _sg(e["reading"]["ended_at_read"]["flow"]) == 0
+    read = st.hump_at_origin_ended_at
+    assert a.received_ns < read["moment_received_ns"] <= b.received_ns
+
+
+def test_a4_both_ends_counted_from_the_origin_say_at_every_tick_what_the_stored_reads_and_values_give(real):
+    """Laid on many real openings of the warm-up, each against the check's own reading of the stored reads and stored line values."""
+    import bisect
+    d0, ticks, by = real
+    reads = _reads()
+    keys = [key for key, _ in reads]
+    first = by[HUMP_TICK] - 1500
+    d = _fresh(d0, ticks, first - 1)
+    openings = {}
+    for i in range(first, by[HUMP_TICK] + 1):
+        d.advance(ticks[i])
+        if (i - first) % 97 == 0:
+            for side, word in (("long", "buy"), ("short", "sell")):
+                tid = f"{side}{i}"
+                d.on_event(_signal(ticks[i], len(d.signal_log) + 1, side=word, trade_id=tid))
+                openings[tid] = (i, side)
+        if (i - first) % 13:
+            continue
+        for tid, (k, side) in openings.items():
+            st = d.hold_state(_ask(trade_id=tid, side=side))
+            o = next((j for j in range(k, i + 1) if ticks[j].row["ends_exchange_event"]), None)
+            hump, hold = _says(st, "hump_of_the_line_has_ended"), _says(st, "hold_state_has_ended")
+            if o is None:
+                assert hump["reason"] == hold["reason"] == "no reading: the start's own exchange event has not ended"
+                continue
+            assert st.origin_tick is ticks[o]
+            at = bisect.bisect_right(keys, (ticks[o].received_ns, ticks[o].position))
+            now = bisect.bisect_right(keys, (ticks[i].received_ns, ticks[i].position))
+            side_at_origin = _sg(reads[at - 1][1]) if at else 0
+            if not side_at_origin:
+                assert hump["says"] == "no reading" and "no hump under way at the origin" in hump["reason"]
+            else:
+                ended = any(_sg(f) != side_at_origin for _, f in reads[at:now])
+                assert hump["says"] == ("close" if ended else "stay"), (tid, i)
+            me = 1 if side == "long" else -1
+            held = [_sg(_values(t)["exhaustion_20s"]) == me and _sg(_values(t)["dipole_60s"]) == -me for t in ticks[o:i + 1]]
+            assert hold["says"] == ("close" if any(held) and not held[-1] else "stay"), (tid, i)
+
+
+def test_a4_the_two_ends_say_no_reading_before_the_starts_own_event_has_ended(real):
+    d0, ticks, by = real
+    k = next(i for i in range(by[HUMP_TICK] - 400, len(ticks)) if not ticks[i].row["ends_exchange_event"])
+    d = _fresh(d0, ticks, k)
+    d.on_event(_signal(ticks[k], 10))
+    st = d.hold_state(_ask())
+    assert st.origin_tick is None and st.hump_at_origin is None and st.hold_state_seen_since_origin is None
+    for name in ("hump_of_the_line_has_ended", "hold_state_has_ended"):
+        assert _says(st, name)["reason"] == "no reading: the start's own exchange event has not ended"
+    j = next(i for i in range(k + 1, len(ticks)) if ticks[i].row["ends_exchange_event"])
+    for i in range(k + 1, j + 1):
+        d.advance(ticks[i])
+    assert d.hold_state(_ask()).origin_tick is ticks[j]

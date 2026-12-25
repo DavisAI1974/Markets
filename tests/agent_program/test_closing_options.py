@@ -367,6 +367,7 @@ NEW_PIECES = ["size_larger_at_the_best_quotes", "quote_run_goes_on_with_the_larg
               "line_against_the_trade_once_the_dipole_is_with", "ticks_held_since_the_start", "line_on_the_other_side_at_the_start",
               "line_and_dipole_both_against_at_the_start", "dipole_against_at_the_start", "dipole_against_at_the_tick_before_the_start",
               "line_has_crossed_zero_since_the_start"]
+WIRING_PIECES = ["hump_of_the_line_has_ended", "hold_state_has_ended"]     # job A of the wiring build plan: A4, then A6
 
 
 @pytest.fixture(scope="module")
@@ -434,7 +435,7 @@ def test_p7_a_kind_outside_entry_hold_exit_is_refused_when_registered():
 
 def test_p8_the_new_pieces_are_entries_of_the_pieces_register_each_with_kind_mechanism_columns_and_the_code_that_makes_each_column():
     from tools.decider import closing_options as co, closing_pieces as cp
-    assert [n for n in cp.PIECES if not n.startswith("rule_")] == NEW_PIECES
+    assert [n for n in cp.PIECES if not n.startswith("rule_")] == NEW_PIECES + WIRING_PIECES
     for n, o in cp.PIECES.items():
         assert o.mechanism and o.saying and o.code and o.reads
         assert (o.kind and set(o.kind) <= set(co.KINDS)) or o.kind_note, n      # a kind, or the rule file's own words for it
@@ -730,7 +731,7 @@ def test_p9_each_rule_entry_says_on_real_ticks_what_the_rules_say_table_holds_fo
 def test_p10_the_table_has_a_line_for_each_piece_and_question_every_named_entry_exists_and_each_reason_begins_with_one_of_its_four_phrases():
     from tools.decider import closing_options as co, closing_pieces as cp
     keys = [r["piece"] for r in cp.TABLE]
-    assert keys == [str(n) for n in range(12, 29)] + [f"FRL {n}" for n in range(1, 21)], keys
+    assert keys == [str(n) for n in range(12, 29)] + ["A4"] + [f"FRL {n}" for n in range(1, 21)], keys
     every = {**co.REGISTER, **cp.PIECES}
     scratch = {}
     cp.register_rules(PLATFORM_RULES, into=scratch)
@@ -741,7 +742,7 @@ def test_p10_the_table_has_a_line_for_each_piece_and_question_every_named_entry_
         if r["why_not"]:
             assert r["why_not"].startswith(("no column known at its tick holds it: needs ", "a classification made afterwards",
                                             "a question with no reading on record", "a measure, not a piece")), r["piece"]
-    assert {n for r in cp.TABLE for n in r["entries"]} >= set(NEW_PIECES)
+    assert {n for r in cp.TABLE for n in r["entries"]} >= set(NEW_PIECES + WIRING_PIECES)
 
 
 def test_p11_how_the_decider_picks_is_unchanged_on_the_real_hold_calls_with_every_new_piece_read_beside_the_13(run, walked):
@@ -765,7 +766,7 @@ def test_p11_how_the_decider_picks_is_unchanged_on_the_real_hold_calls_with_ever
         action2, picked2, more = co.picking_as_run_9c738b13(bare + pieces)
         assert (action2, picked2) == (action, picked)
         assert more[:len(bare)] == journaled                                  # the 13's dispositions byte for byte
-        assert len(more) == len(bare) + 13 + 64
+        assert len(more) == len(bare) + len(NEW_PIECES) + len(WIRING_PIECES) + 64
         assert all(e["disposition"].startswith("not picked: ") and e["picking"] == co.PICKING_IN_FORCE for e in more[len(bare):])
     print("REAL HOLD CALLS HELD TO THE PICKING:", len(calls))
 

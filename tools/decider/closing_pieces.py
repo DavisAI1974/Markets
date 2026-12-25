@@ -43,6 +43,10 @@ PLATFORM = Path("/home/user/paper-trading-platform")
 PIECES: dict = {}
 RULES: dict = {}
 DECISIONS = ("tasks/family-research-20261022/research-union-current/root-redesign-20261116/ROOT_GAMEPLAN_DECISIONS.md")
+RESEARCH_FILE = "tasks/family-research-20261022/research-union-current/ALL_RESEARCH_IN_ONE_PLACE.md"
+NOT_BEGUN = "no reading: the start's own exchange event has not ended"
+NEW_ONLY_FOR_PAPER = "N-20 already counted the ends on the three research trade days, so the claim is new only for the paper test."
+LINE_20S = "crypto-ng-tick-line-20s"
 NOT_CARRIED = "the run program does not carry {what} to this tick: it is not carried"
 NO_TRADE = "no trade is open at this tick: this piece reads an open trade"
 ROWS = "rows"
@@ -64,6 +68,10 @@ MADE = {
     "run.opening_tick": "tools/decider/feed_rows.py:259-281 (the walk's ticks); the opening tick is the run program's, carried as AtTick.opened_tick (not a stored column)",
     "run.line_signs_since_the_opening_tick": "tools/decider/feed_rows.py:259-281 (the walk's ticks) with root/research_columns.py:110 (the line at each tick); the set of signs the line has had from the opening tick to this one is the run program's, carried as AtTick.line_signs_since_opening (not a stored column)",
     "run.tick_before_the_opening_tick": "tools/decider/feed_rows.py:259-281; carried as AtTick.opened_before_tick (not a stored column)",
+    f"{LINE_20S}.flow": "crypto_ng/tick.py:77-122 (the 20-second line's own reads), handed at the tick by tools/decider/feed_rows.py:277 (kind moment)",
+    f"{LINE_20S}.moment_received_ns": "crypto_ng/tick.py:77-122 (the moment of a read), handed at the tick by tools/decider/feed_rows.py:277 (kind moment)",
+    "rows.ends_exchange_event": "root/rows.py:56 (the stored row's flag of the last row of its exchange event)",
+    "run.origin_tick": "tools/decider/row_deciders.py:311 (Driver.advance): the last row of the opening tick's own exchange event, by the stored row's `ends_exchange_event`; carried as AtTick.origin_tick (not a stored column)",
 }
 
 
@@ -312,6 +320,52 @@ def _crossed_zero(state):
     return "no reading", "the 20-second line has not been on the other side of zero since the trade's start", reading
 
 
+def _no_origin(state):
+    """None where the origin is carried; else the saying that says why it is not."""
+    if state.origin_tick is not None:
+        return None
+    if state.opened_tick is None:
+        return "no reading", NOT_CARRIED.format(what="the tick the trade opened at"), {}
+    return "no reading", NOT_BEGUN, {}
+
+
+def _hump_has_ended(state):
+    if state.side is None:
+        return _no_trade()
+    if state.tick is None:
+        return _no_tick()
+    why = _no_origin(state)
+    if why:
+        return why
+    reading = dict(origin_position_on_tape=state.origin_tick.position, hump_at_origin=state.hump_at_origin)
+    if state.hump_at_origin is None:
+        return "no reading", "no reading: no hump under way at the origin", reading
+    end = state.hump_at_origin_ended_at
+    if end is None:
+        return "stay", "no read of the 20-second line since the origin is on another side: the hump under way at the origin goes on", reading
+    reading["ended_at_read"] = dict(moment_received_ns=end["moment_received_ns"], position_on_tape=end["position_on_tape"], flow=end["flow"])
+    return "close", "a read of the 20-second line since the origin is not on the origin's side: the hump under way at the origin has ended", reading
+
+
+def _hold_state_has_ended(state):
+    if state.side is None:
+        return _no_trade()
+    if state.tick is None:
+        return _no_tick()
+    why = _no_origin(state)
+    if why:
+        return why
+    if state.hold_state_seen_since_origin is None:
+        return "no reading", NOT_CARRIED.format(what="whether the hold state has held since the origin"), {}
+    ex, dp = _tick_line(state, "exhaustion_20s"), _tick_line(state, "dipole_60s")
+    holds = _sign(ex) == _me(state) and _sign(dp) == -_me(state)
+    reading = dict(origin_position_on_tape=state.origin_tick.position, seen_since_the_origin=state.hold_state_seen_since_origin,
+                   holds_at_this_tick=holds, exhaustion_20s=ex, dipole_60s=dp)
+    if state.hold_state_seen_since_origin and not holds:
+        return "close", "the hold state (the line with the trade, the dipole against) has held since the origin and does not hold at this tick", reading
+    return "stay", "the hold state holds at this tick, or has not held since the origin", reading
+
+
 # ----------------------------------------------------------------------------------------------- the entries (research pieces 12 to 23)
 _SZ = ("rows.best_bid_size", "rows.best_ask_size")
 _RUNS = (f"{QUOTE_RUNS}.bid_run_direction", f"{QUOTE_RUNS}.ask_run_direction")
@@ -409,6 +463,24 @@ _put("line_has_crossed_zero_since_the_start", "piece 21 (hold)", ("hold",), (_LI
      _crossed_zero, (DECISIONS, 10936, 10936, "THE LONG TRADES ARE THE ONES STILL OPEN WHEN THE LINE CROSSES ZERO", "the main session"),
      "a trade still open after the line has crossed zero is held longer than one that ended before it",
      "no difference in how long trades last after the line has crossed zero, on another trade day")
+
+
+_ORIGIN = ("rows.ends_exchange_event", "run.opening_tick", "run.origin_tick")
+_put("hump_of_the_line_has_ended", "N-20 hump_end", ("exit",), (f"{LINE_20S}.flow", f"{LINE_20S}.moment_received_ns") + _ORIGIN,
+     "the hump of the 20-second line under way at the start's origin (the last row of the start's own exchange event) is the run of one side the start stood in; "
+     "a read of the line on another side, zero and an empty read included, ends it, and a hump begun again on the same side is another hump. Read from the "
+     "line's own reads, because a hump often ends between two ticks, when a trade leaves the 20 seconds. " + NEW_ONLY_FOR_PAPER,
+     "close where the hump under way at the origin has ended, stay where it goes on, no reading before the origin or with no hump under way at the origin",
+     _hump_has_ended, (RESEARCH_FILE, 845, 845, "AT THE END OF THE HUMP, with: a hump begun on a trade", "the main session"),
+     "a trade closed where the hump it began in ends is closed while the move it stood in is over",
+     "the quote goes on the trade's way after the hump under way at the origin has ended as often as against it")
+_put("hold_state_has_ended", "N-20 hold_state_end", ("exit",), _LINES + _ORIGIN,
+     "the hold state of piece 16 (the 20-second line with the trade while the 60-second dipole is against it) is what goes with a trade that goes on; once it has held "
+     "since the start's origin and no longer holds, that reason to hold has gone. " + NEW_ONLY_FOR_PAPER,
+     "close where the hold state has held at a tick since the origin and does not hold at this tick, stay where it holds or has not held, no reading before the origin",
+     _hold_state_has_ended, (RESEARCH_FILE, 843, 843, "AT THE END OF THE HOLD STATE: with, CL10 up", "the main session"),
+     "a trade closed where the hold state ends is closed near the end of the move",
+     "the quote goes on the trade's way after the hold state has ended as often as against it")
 
 
 # ----------------------------------------------------------------------------------------------- the 32 rules, from the rule files
@@ -630,6 +702,7 @@ TABLE = [
     _line("28", "tape speed (seconds per tick; trades in the last 20 seconds)",
           why_not="a measure, not a piece: used as a base in pieces 16, 20 and 22; no per-tick column of the stored layers holds it at its tick (the 20-second flow sits on the step lines only)"),
 ]
+TABLE.append(_line("A4", "N-20's two ends counted from the origin: the end of the hump under way there, and the end of the hold state", ["hump_of_the_line_has_ended", "hold_state_has_ended"]))
 FRL_13 = ("the stacked-pair question and the pre-birth question (flow, momentum, dipole, exhaustion; 60 seconds before the start; the trade before and its tail); "
           "its dipole part is piece 23, the other parts have no reading on record")
 for _n, _what in (
