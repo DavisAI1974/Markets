@@ -181,7 +181,7 @@ def due(store: GraphStore, dirs: dict) -> dict:
             continue
         why = left_reason(a)
         if why:
-            left.append({**row, "left_for": why[0], "why": why[1], "statement_kind": a.get("statement_kind")})
+            left.append({**row, "left_for": why[0], "left_why": why[1], "statement_kind": a.get("statement_kind")})   # `why` stays why it was reached
             continue
         marks.append(row)
         per_doc[row["document"]] = per_doc.get(row["document"], 0) + 1

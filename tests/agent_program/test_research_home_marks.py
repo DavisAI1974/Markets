@@ -69,7 +69,7 @@ def test_g_one_the_counts_marked_and_left_by_document_and_nothing_of_greg_is_mar
     assert d["left"] and d["greg"]
     for g in d["greg"]:                                                                                                # his: left, each with its reason
         at = claims[g["claim"]]["attrs"]
-        assert re.search(r"\bGreg\b", " ".join(str(at.get(k) or "") for k in ("said_by", "text", "quote"))) and g["why"]
+        assert re.search(r"\bGreg\b", " ".join(str(at.get(k) or "") for k in ("said_by", "text", "quote"))) and g["left_why"]
     assert not {m["claim"] for m in d["marks"]} & {g["claim"] for g in d["left"]}
     assert all(m["entries"] for m in d["marks"] if m["document"].endswith("ROOT_GAMEPLAN_DECISIONS.md"))   # each DEC mark names the entry its range stands in
     assert d["home"]["dec_commit"] == "81ea0221" and d["home"]["pointers"] >= 40
@@ -114,8 +114,20 @@ def test_m2_only_a_claim_of_a_result_kind_is_marked_and_every_kind_is_counted_wi
         if x["left_for"] == "kind":
             kinds[x["statement_kind"]] = kinds.get(x["statement_kind"], 0) + 1
     assert set(kinds) <= {"state", "plan", "rule", "definition", "open_question", "slip"} and kinds       # each left for its kind, none unnamed
-    assert all(x["why"] and x["left_for"] in ("said_by_greg", "names_greg", "decision", "kind") for x in d["left"])
+    assert all(x["why"] and x["left_why"] and x["left_for"] in ("said_by_greg", "names_greg", "decision", "kind") for x in d["left"])
     print("left for kind:", kinds, "marked:", len(d["marks"]), "left:", len(d["left"]))
+
+
+def test_a_left_claim_keeps_why_it_was_reached_and_in_its_own_field_why_it_is_left(world):
+    store, dirs, root = world
+    d = research_home.due(store, dirs)
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    dec = [x for x in d["left"] if x["document"].endswith("ROOT_GAMEPLAN_DECISIONS.md")]
+    other = [x for x in d["left"] if not x["document"].endswith("ROOT_GAMEPLAN_DECISIONS.md")]
+    assert dec and other
+    assert all(re.match(r"its lines \d+-\d+ \(of 81ea0221\) fall inside a range", x["why"]) for x in dec)                    # reached by (b), with the lines
+    assert all(x["why"] == "its document carries the head line " + research_home.HEAD_LINE for x in other)                 # reached by (a)
+    assert all((x["left_for"], x["left_why"]) == research_home.left_reason(claims[x["claim"]]) for x in d["left"])
 
 
 @pytest.fixture(scope="module")
