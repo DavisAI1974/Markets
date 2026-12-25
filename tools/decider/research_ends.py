@@ -43,6 +43,12 @@ def ends_of(kind):
     return ENDS + ((PROGRAM_END,) if kind == "program" else ())
 
 
+SPEED_STRICT = "speed_word_among_program_so_far_at_the_tick"
+ST01_STRICT = "cell_st01_speed_among_program_so_far_at_the_tick"
+STORED_WHEN = "as H-16 stored it: known at the end of the start tick's nanosecond"
+NANO_WHEN = "at the end of the start tick's nanosecond"
+
+
 def word_of(value, me):
     """A line's figure against the trade, in the stored cells' words: own (with the trade), other, none (zero), no reading."""
     if value is None or value != value:
@@ -267,8 +273,12 @@ def outcome_codes(status, change, known):
 def readings(D, kind, R, starts):
     """The readings known at each start tick and the cells of N-03, ST-01 (the tape's speed so far, placed two ways) and ST-03."""
     n = len(starts)
-    out = {c: [""] * n for c in ("size_at_start_tick", "size_at_origin", "line_20s_at_start_tick", "dipole_60s_at_start_tick", "cell_n03", "cell_st03", "speed_figure_at_start_tick",
-                                 "speed_word_among_program_so_far", "speed_word_among_own_kind_so_far", "cell_st01_speed_among_program_so_far", "cell_st01_speed_among_own_kind_so_far")}
+    names = ["size_at_start_tick", "size_at_origin", "line_20s_at_start_tick", "dipole_60s_at_start_tick", "cell_n03", "cell_st03", "speed_figure_at_start_tick",
+             "speed_word_among_program_so_far", "speed_word_among_own_kind_so_far", "cell_st01_speed_among_program_so_far", "cell_st01_speed_among_own_kind_so_far"]
+    if kind == "program":                                                   # beside the stored H-16 figure, the same placement made strictly at the tick
+        names.insert(names.index("speed_word_among_program_so_far") + 1, SPEED_STRICT)
+        names.insert(names.index("cell_st01_speed_among_program_so_far") + 1, ST01_STRICT)
+    out = {c: [""] * n for c in names}
     program = sorted(range(len(D.program)), key=lambda i: D.program_tick[i])
     so_far, own, at = {"up": [], "down": []}, {"up": [], "down": []}, 0
     place_word = lambda values, v: rcm.SPEED_WORDS[rcm.THIRDS.index(rcm.third_of(bisect.bisect_right(values, v) + 1, len(values) + 1))]
@@ -294,6 +304,8 @@ def readings(D, kind, R, starts):
             out["cell_n03"][i], out["cell_st03"][i] = D.stored["n03"][row], D.stored["st03"][row]
             out["cell_st01_speed_among_program_so_far"][i] = D.stored["st01"][row]
             out["speed_word_among_program_so_far"][i] = D.stored["st01"][row].split(" & ")[-1]
+            out[SPEED_STRICT][i] = among_own                                # the program's own strict figures so far are this kind's own
+            out[ST01_STRICT][i] = f"{ex} & {dp} & {among_own}"
         else:
             among_program = "no reading" if figure is None else place_word(so_far[d], figure)
             out["cell_n03"][i], out["cell_st03"][i] = f"{ex} & {dp}", word_of(D.dipole_before(k), me)
@@ -369,6 +381,7 @@ def lines_of(D, kind, starts):
 def column_rows(kind, names):
     """Every column of a kind's file: what it is and when its value is known."""
     start, origin, later = "at the start tick", "at the end of the start's own event", "only afterwards"
+    program_when = STORED_WHEN if kind == "program" else NANO_WHEN
     own = {
         "trade_day": (start, "the trade day"), "start_kind": (start, "the kind of start"), "trade": (start, "the stored program's trade number"),
         "move_number": (start, "the stored move's row number (a file reference); the start is that move's step, known at the step's tick"), "move_kind": (start, "the stored move's kind"),
@@ -387,10 +400,13 @@ def column_rows(kind, names):
         "cell_n03": (start, "N-03's cell: the 20-second line's side & the dipole's side (own = with the trade, other = against)"),
         "cell_st03": (start, "ST-03's cell: the dipole's side at its last read before the start tick (own = with the trade)"),
         "speed_figure_at_start_tick": (start, "trades bought and sold in the last 20 seconds at the line's last read at or before the start tick"),
-        "speed_word_among_program_so_far": (start, "few | middle | many: placed among the stored program's trades of the trade day and direction up to this tick (program file: the stored H-16 figure, "
-                                                   "the line's last read of the start tick's own nanosecond, which can hold trades at later tape positions of that nanosecond)"),
+        "speed_word_among_program_so_far": (program_when, "few | middle | many: placed among the stored program's trades of the trade day and direction up to this tick, by those trades' stored H-16 figures "
+                                                          "(the line's last read of each start tick's own nanosecond, which can hold trades at later tape positions of that nanosecond)"
+                                                          + ("; the program's own word as H-16 stored it" if kind == "program" else "; the start's own figure is speed_figure_at_start_tick")),
+        SPEED_STRICT: (start, "the same placement made strictly at the tick: the figure at the line's last read at or before each start tick, the start's own and the earlier program trades'"),
         "speed_word_among_own_kind_so_far": (start, "few | middle | many: speed_figure_at_start_tick placed among this kind's own starts of the trade day and direction so far"),
-        "cell_st01_speed_among_program_so_far": (start, "ST-01's cell: N-03's two and the speed word placed among the program's trades so far"),
+        "cell_st01_speed_among_program_so_far": (program_when, "ST-01's cell: N-03's two and the speed word placed among the program's trades so far (speed_word_among_program_so_far)"),
+        ST01_STRICT: (start, "ST-01's cell with the speed word made strictly at the tick (" + SPEED_STRICT + ")"),
         "cell_st01_speed_among_own_kind_so_far": (start, "ST-01's cell with the speed word placed among this kind's own starts so far"),
         "exit_state_stood_at_origin": (origin, "the exit state (line against, dipole with) already held at the origin"),
         "hold_state_stood_at_origin": (origin, "the hold state (line with, dipole against) held at the origin"),
@@ -559,12 +575,18 @@ then and say so). The hump-no-trade starts were left out of the older tables (re
 
 READ_FIRST_PART = {
     "starts": """FILES. ends-starts-<kind>-<trade day>.parquet: one line a start (those inside the settlement window stay, marked). ends-starts-columns-<kind>.csv: every column, what it is, when known.
+THE PROGRAM'S TAPE SPEED, BOTH READINGS (the three program files were made again for this): speed_word_among_program_so_far and its cell are as H-16 stored them, known at the end of the start tick's
+nanosecond and NOT at the tick (for 26 | 28 | 33 program trades of 2023-10-02 | 03 | 17 the figure holds trades at later tape positions of that nanosecond); the columns ending _at_the_tick beside them
+are made strictly at the tick. In the other kinds' files the among-program columns place the start among the program trades' stored figures and are labelled known at the end of the nanosecond.
 """,
     "tables": """FILES. ends-tables-counts-<kind>.csv: a line a trade day, direction, end and quote (bid, ask, both = the two changes added): with | no change | against, no such end, end at or before the origin,
 no quote, the same by size of the change (far_...), and every count again with overlap taken out (overlap_out_: a start is not counted while the last counted start before it, same kind and
 direction, is still open to that same end; an end that never comes on the trade day stays open to the day's end; a start with no hump or move under way holds nothing open). Made on the starts OUTSIDE the settlement window; inside_settlement_window says how many stood
 inside. ends-tables-how-long-<kind>.csv: the starts with an end after the origin in thirds by place (ticks, tape trades, seconds: each its own thirds, among that kind's starts of the trade day
 and direction; known only afterwards), each third's smallest and largest and its counts in price.
+TWO READINGS OF E1 FOR THE PROGRAM'S STARTS. These tables hold the first: the first tick AFTER THE ORIGIN at which the exit state holds. The second, held in no table, is the first tick after the START
+tick at which it holds, the change counted from the origin, a start whose such tick falls before the origin left out; e1-two-readings.csv (beside this folder) lists the starts where the two name a
+different tick.
 """,
     "guard": """FILES. ends-guard-counts-<kind>.csv and ends-guard-how-long-<kind>.csv: the tables of the tables part with a column `set`: real, and the starts moved along the trade day by 1, 2 and 3 of 4:
 any ticks (the same number of ticks along); like ticks (the same action and side with the same sign of the step of each best price at the tick); like ticks with the same gap (those, and the same

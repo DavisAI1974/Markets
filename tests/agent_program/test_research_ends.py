@@ -75,7 +75,10 @@ def test_every_column_has_its_line_in_the_columns_file(built):
         for kind, cols in lines.items():
             rows = E.column_rows(kind, list(cols))
             assert [r["column"] for r in rows] == list(cols)
-            assert {r["known"] for r in rows} <= {"at the start tick", "at the end of the start's own event", "only afterwards"}
+            assert {r["known"] for r in rows} <= {"at the start tick", "at the end of the start's own event", "only afterwards", E.STORED_WHEN, E.NANO_WHEN}
+            known = {r["column"]: r["known"] for r in rows}
+            among_stored = E.STORED_WHEN if kind == "program" else E.NANO_WHEN
+            assert known["speed_word_among_program_so_far"] == known["cell_st01_speed_among_program_so_far"] == among_stored
 
 
 def test_program_starts_from_the_start_tick_to_the_origin(built):
@@ -229,3 +232,31 @@ def test_the_guard_moves_the_starts_and_keeps_their_number_and_their_like(built)
     assert not set(others.tolist()) & set(k.tolist())
     said = {way: {D.act_words[int(a)][1] for a in D.act[others[ways == way]]} for way in ("up", "down")}      # one side of the tape for each way, and not the same one
     assert len(said["up"]) == len(said["down"]) == 1 and said["up"] != said["down"], said
+
+
+def test_the_programs_tape_speed_stands_both_ways_each_labelled_truly(built):
+    later_want, figure_want, word_among_later, word_in_all = (26, 28, 33), (26, 28, 33), (3, 3, 5), (11, 11, 9)
+    for day, (D, starts, lines) in built.items():
+        i, L, q = BY_DAY[day], lines["program"], starts["program"]
+        r = D.reads["line-20s"]
+        later, figure_differs, among_later, in_all, strict = 0, 0, 0, 0, []
+        for n, start in enumerate(q):
+            k = D.tick_of(start["position"])
+            last_of_nanosecond = int(np.searchsorted(r["at"], D.at[k], "right")) - 1        # H-16's read
+            assert r["bought"][last_of_nanosecond] + r["sold"][last_of_nanosecond] == D.stored["speed"][n]
+            at_tick = E.rcm.read_at_or_before_the_start(r["at"], r["pos"], int(D.at[k]), int(D.pos[k]))
+            assert r["pos"][at_tick] <= D.pos[k]                                             # nothing after the start tick's position is read
+            strict.append(r["bought"][at_tick] + r["sold"][at_tick])
+            assert L["speed_figure_at_start_tick"][n] == strict[n]
+            past = bool(r["at"][last_of_nanosecond] == D.at[k] and r["pos"][last_of_nanosecond] > D.pos[k])
+            differ = L["speed_word_among_program_so_far"][n] != L[E.SPEED_STRICT][n]
+            later += past
+            figure_differs += strict[n] != D.stored["speed"][n]
+            among_later += past and differ
+            in_all += differ
+        assert L[E.SPEED_STRICT] == cases.speed_so_far(L["direction"], strict)
+        assert L[E.ST01_STRICT] == [f"{c} & {w}" for c, w in zip(L["cell_n03"], L[E.SPEED_STRICT])]
+        assert (later, figure_differs, among_later, in_all) == (later_want[i], figure_want[i], word_among_later[i], word_in_all[i])
+        for kind, cols in lines.items():
+            if kind != "program":
+                assert E.SPEED_STRICT not in cols and E.ST01_STRICT not in cols
