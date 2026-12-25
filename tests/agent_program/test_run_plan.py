@@ -784,7 +784,16 @@ def test_a_date_only_start_with_the_plan_added_inside_the_dates_span_is_not_meas
 
 
 # ---- check takes a transcript's start and end as run_record.py does (the run's own first message) ---------------
-@pytest.mark.parametrize("run,wall_ms", ((994, 307552), (996, 297105), (997, 311077), (999, 387014), (1000, 338808), (1001, 737569)))
-def test_checks_reading_of_a_transcript_starts_at_the_runs_own_first_message(run, wall_ms):
-    tr = run_plan._read_transcript(data_root() / PAPER / "transcripts" / f"run-{run:04d}.jsonl.gz")
+# A kept transcript grows when its run is sent on (run 1000's did, by b38b5717), and its end moves with it: each is read at
+# the markets-data commit named here, the one that held the wall clock given. The start does not move as the file grows.
+@pytest.mark.parametrize("run,wall_ms,kept_at", ((994, 307552, "9f2a1b40"), (996, 297105, "e3387330"), (997, 311077, "e3387330"),
+                                                 (999, 387014, "d7eee51d"), (1000, 338808, "9cc00ac2"), (1001, 737569, "ec8652b2")))
+def test_checks_reading_of_a_transcript_starts_at_the_runs_own_first_message(run, wall_ms, kept_at, tmp_path):
+    root = data_root()
+    rel = f"{PAPER}/transcripts/run-{run:04d}.jsonl.gz"
+    r = subprocess.run(["git", "-C", str(root), "show", f"{kept_at}:{rel}"], capture_output=True, check=True)
+    then = tmp_path / f"run-{run:04d}.jsonl.gz"
+    then.write_bytes(r.stdout)
+    tr = run_plan._read_transcript(then)
     assert round(tr["wall"] * 1000) == wall_ms
+    assert run_plan._read_transcript(root / rel)["first"] == tr["first"]      # the file as it stands now starts there too
