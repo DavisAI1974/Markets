@@ -8,6 +8,7 @@ file is opened, no order, fill or trade is kept as a result, and the whole chain
 """
 
 import datetime as dt
+import hashlib
 import json
 import os
 import subprocess
@@ -148,22 +149,59 @@ def _run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True, cwd=Path(__file__).resolve().parents[2])
 
 
+def _check_go(where, rows_at_most=FIRST, given_by="a check of test_row_feed_run.py", trade_day=DAY.isoformat()):
+    """A check's own go file, in the form the platform's read_go takes; it holds no word of Greg's (WIRING_BUILD_PLAN C1).
+    rows_at_most=None leaves the key out."""
+    go = dict(go_id="go-check-rows", given_by=given_by, his_words="this is a check's go file; it holds no word of his",
+              given_at="2026-12-25T00:00:00Z",
+              allows=dict(program=RUN_PROGRAM, trade_day=trade_day, stretch=dict(from_ns=FROM_NS, to_ns=TO_NS), answers=True))
+    if rows_at_most is not None:
+        go["rows_at_most"] = rows_at_most
+    where = Path(where)
+    path = where / f"go-{len(list(where.glob('go-*')))}.json"
+    path.write_text(json.dumps(go))
+    return path
+
+
 def test_the_stretch_holds_the_rows_it_is_told_to_hold(folder):
     from tools.decider import feed_rows as fr
     assert fr.count_rows(folder, DAY, FROM_NS, TO_NS) == 2271
 
 
-def test_without_a_go_file_it_refuses_to_pass_the_first_50_rows_and_starts_nothing(folder, platform, tmp_path):
+def test_without_a_go_file_it_refuses_every_row_and_starts_nothing(folder, platform, tmp_path):
     data = _scratch_data(tmp_path / "data")
-    for more in ((), ("--first", "51"), ("--first", "0")):
+    for more in ((), ("--first", "1"), ("--first", "5"), ("--first", "50"), ("--first", "51"), ("--first", "0")):
         r = _run(_command(folder, data, platform, *more))
         assert r.returncode != 0 and "go file" in r.stderr, (more, r.stderr[-400:])
+        assert "of the main session" in r.stderr and "Greg's word" in r.stderr, (more, r.stderr[-400:])
     assert not (data / "paper-trading").exists()
+
+
+def test_a_checks_go_is_refused_without_rows_at_most_or_with_more_than_50(folder, platform, tmp_path):
+    data = _scratch_data(tmp_path / "data")
+    for bad in (None, 51, 2271, 0, -5, "50", True, 5.0):
+        r = _run(_command(folder, data, platform, "--go", str(_check_go(tmp_path, rows_at_most=bad))))
+        assert r.returncode != 0 and "rows_at_most" in r.stderr, (bad, r.stderr[-400:])
+    for first in ("0", "-5"):               # a --first below 1 never widens a go's rows
+        r = _run(_command(folder, data, platform, "--first", first, "--go", str(_check_go(tmp_path))))
+        assert r.returncode != 0 and "--first" in r.stderr, (first, r.stderr[-400:])
+    assert not (data / "paper-trading").exists()
+
+
+def test_a_checks_go_stops_the_run_at_its_rows(folder, platform, tmp_path):
+    from tools.decider import feed_rows as fr
+    for more in ((), ("--first", "50")):    # --first above the go's rows does not pass them
+        data = _scratch_data(tmp_path / f"data{len(more)}")
+        r = _run(_command(folder, data, platform, "--go", str(_check_go(tmp_path, rows_at_most=5)), *more))
+        assert r.returncode == 0, r.stderr[-1500:]
+        header = json.loads(next(l for l in r.stdout.splitlines() if l.startswith("{")))
+        assert header["run_to_ns"] == fr.end_of_first(folder, DAY, FROM_NS, TO_NS, 5)
+        assert 0 < header["rows_in_stretch_run"] <= 5 and header["go"]["rows_at_most"] == 5
 
 
 def test_a_count_that_is_not_the_one_told_refuses_before_the_first_tick(folder, platform, tmp_path):
     data = _scratch_data(tmp_path / "data")
-    r = _run(_command(folder, data, platform, "--first", "5", expect=2270))
+    r = _run(_command(folder, data, platform, "--first", "5", "--go", str(_check_go(tmp_path)), expect=2270))
     assert r.returncode != 0 and "2271" in r.stderr and "2270" in r.stderr
     assert not (data / "paper-trading").exists()
 
@@ -180,7 +218,7 @@ def test_the_give_back_plan_the_program_runs_on_is_the_one_last_time_ran_on(plat
 @pytest.fixture(scope="module")
 def first_50(folder, platform, tmp_path_factory):
     data = _scratch_data(tmp_path_factory.mktemp("d") / "data")
-    r = _run(_command(folder, data, platform, "--first", str(FIRST)))
+    r = _run(_command(folder, data, platform, "--first", str(FIRST), "--go", str(_check_go(data.parent))))
     assert r.returncode == 0, r.stderr[-1500:]
     runs = list((data / "paper-trading").iterdir())
     assert len(runs) == 1
@@ -206,7 +244,9 @@ def test_the_rules_saw_only_the_places_the_rows_gate_passes_and_the_stretch_stop
     assert header == json.loads((run / "program-header.json").read_text())
     assert header["rules_saw_only_gate_places"] is True
     assert header["rows_in_stretch_run"] <= FIRST and header["count_proved_before_the_first_tick"] == 2271
-    assert header["rows_fed_from_place_0"] > 7000 and header["go"] is None
+    assert header["rows_fed_from_place_0"] > 7000
+    go_file = run.parents[2] / "go-0.json"
+    assert header["go"] == dict(go_id="go-check-rows", sha256=hashlib.sha256(go_file.read_bytes()).hexdigest(), rows_at_most=FIRST)
 
 
 # ================================================================================================= P4: the deciders
@@ -433,7 +473,8 @@ class _StandIn:
 def _main_with(page, folder, platform, data, *more):
     from tools.decider import paper_from_rows as pr
     return pr.main(["--rows", str(folder), "--platform", str(platform), "--data", str(data), "--trade-day", DAY.isoformat(),
-                    "--from-ns", str(FROM_NS), "--to-ns", str(TO_NS), "--expect-rows", "2271", "--first", str(FIRST), *more],
+                    "--from-ns", str(FROM_NS), "--to-ns", str(TO_NS), "--expect-rows", "2271", "--first", str(FIRST),
+                    "--go", str(_check_go(Path(data).parent)), *more],
                    _page=page)
 
 

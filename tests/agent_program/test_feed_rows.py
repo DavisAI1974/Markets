@@ -326,31 +326,35 @@ def _args(folder, to_ns, out, *extra):
 
 
 def test_the_command_refuses_without_a_go_file_anything_but_first_fifty_or_fewer(folder, to_ns, tmp_path, capsys):
-    for extra in ([], ["--first", "51"], ["--first", "0"]):
+    for extra in ([], ["--first", "1"], ["--first", "5"], ["--first", "50"], ["--first", "51"], ["--first", "0"]):
         with pytest.raises(SystemExit) as e:
             fr.main(_args(folder, to_ns, tmp_path / "o", *extra))
         assert e.value.code == 2
-    assert "without a go file" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "without a go file" in err and "of the main session" in err and "Greg's word" in err, (extra, err)
+    assert not (tmp_path / "o").exists()
     with pytest.raises(SystemExit):
         fr.main(["--help"])
     assert "WITHOUT --go" in capsys.readouterr().out
 
 
 def test_the_command_proves_the_count_first_and_runs_first_n(folder, to_ns, tmp_path, engine_class, capsys):
+    go = str(_go(tmp_path, stretch=dict(from_ns=FROM_NS, to_ns=to_ns)))
     with pytest.raises(SystemExit) as e:
-        fr.main(_args(folder, to_ns, tmp_path / "bad", "--first", "5", "--expect-rows", "1"))
-    assert e.value.code == 2 and not (tmp_path / "bad").exists()
+        fr.main(_args(folder, to_ns, tmp_path / "bad", "--first", "5", "--expect-rows", "1", "--go", go))
+    assert e.value.code == 2 and not (tmp_path / "bad").exists() and "nothing is started" in capsys.readouterr().err
     counted = fr.count_rows(folder, DAY, FROM_NS, to_ns)
-    assert fr.main(_args(folder, to_ns, tmp_path / "ok", "--first", "5", "--expect-rows", str(counted))) == 0
+    assert fr.main(_args(folder, to_ns, tmp_path / "ok", "--first", "5", "--expect-rows", str(counted), "--go", go)) == 0
     lines = (tmp_path / "ok" / "ticks.jsonl").read_text().splitlines()
     summary = json.loads((tmp_path / "ok" / "summary.json").read_text())
     assert summary["rows_in_stretch"] == 5 and len([x for x in map(json.loads, lines) if x["in_stretch"]]) == 5
     assert f"count proved before the start: {counted} rows" in capsys.readouterr().out
 
 
-def test_the_command_refuses_an_out_folder_inside_git(folder, to_ns, capsys):
+def test_the_command_refuses_an_out_folder_inside_git(folder, to_ns, tmp_path, capsys):
+    go = str(_go(tmp_path, stretch=dict(from_ns=FROM_NS, to_ns=to_ns)))
     with pytest.raises(SystemExit) as e:
-        fr.main(_args(folder, to_ns, Path(fr.__file__).parent / "o", "--first", "5"))
+        fr.main(_args(folder, to_ns, Path(fr.__file__).parent / "o", "--first", "5", "--go", go))
     assert e.value.code == 2 and "inside a git work tree" in capsys.readouterr().err
 
 
@@ -441,8 +445,9 @@ def test_p4_carried_in_sits_on_the_first_tick_of_the_stretch_with_its_span(warm_
 def test_p5_the_warm_up_is_from_the_trade_days_first_row_with_a_go_and_bounded_without(folder, to_ns, tmp_path, capsys):
     from tools.decider.feed_rows import MAX_WARM_NS_WITHOUT_GO
     assert MAX_WARM_NS_WITHOUT_GO == 60_000_000_000
+    go = str(_go(tmp_path, stretch=dict(from_ns=FROM_NS, to_ns=to_ns)))
     with pytest.raises(SystemExit) as e:
-        fr.main(_args(folder, to_ns, tmp_path / "o", "--first", "1", "--warm-ns", str(1_800_000_000_000)))
+        fr.main(_args(folder, to_ns, tmp_path / "o", "--first", "1", "--warm-ns", str(1_800_000_000_000), "--go", go))
     assert e.value.code == 2 and "60 seconds" in capsys.readouterr().err
     assert fr.resolve_warm(None, has_go=False) == MAX_WARM_NS_WITHOUT_GO
     assert fr.resolve_warm(None, has_go=True) is None
@@ -457,12 +462,15 @@ def test_p5_the_warm_up_is_from_the_trade_days_first_row_with_a_go_and_bounded_w
         w.close()
 
 
-def _go(tmp_path, **over):
-    go = dict(go_id="go-check-1", given_by="main session", his_words="a stand-in sentence written for this check",
+def _go(tmp_path, given_by="a check of test_feed_rows.py", rows_at_most=FIRST, **over):
+    """A check's own go file (WIRING_BUILD_PLAN C1); rows_at_most=None leaves the key out."""
+    go = dict(go_id="go-check-1", given_by=given_by, his_words="this is a check's go file; it holds no word of his",
               given_at="2026-11-29T00:00:00Z",
               allows=dict(program="tools.decider.feed_rows", trade_day="2023-10-02",
                           stretch=dict(from_ns=FROM_NS, to_ns=TO_NS), answers=False))
     go["allows"].update(over)
+    if rows_at_most is not None:
+        go["rows_at_most"] = rows_at_most
     path = tmp_path / f"go-{len(list(tmp_path.glob('go-*')))}.json"
     path.write_text(json.dumps(go))
     return path
@@ -478,6 +486,30 @@ def test_p6_a_go_file_is_read_as_the_platform_reads_it(tmp_path, engine_class):
     junk.write_text("not json")
     with pytest.raises(fr.GoRefused):
         fr.read_go_for(PLATFORM, junk, DAY, FROM_NS, TO_NS)
+
+
+def test_c1_a_checks_go_is_held_to_50_rows_and_a_go_without_rows_at_most_is_the_whole_stretch(tmp_path):
+    for bad in (None, 51, 0, -1, "50", True, 5.0):
+        with pytest.raises(fr.GoRefused, match="rows_at_most"):
+            fr.read_go_for(PLATFORM, _go(tmp_path, rows_at_most=bad), DAY, FROM_NS, TO_NS)
+    ok = fr.read_go_for(PLATFORM, _go(tmp_path, rows_at_most=50), DAY, FROM_NS, TO_NS)
+    assert ok["rows_at_most"] == 50 and ok["a_check"] is True
+    # read only, never run: a go that is not a check's and holds no rows_at_most is a go for the whole stretch
+    whole = fr.read_go_for(PLATFORM, _go(tmp_path, given_by="main session", rows_at_most=None), DAY, FROM_NS, TO_NS)
+    assert whole["rows_at_most"] is None and whole["a_check"] is False
+
+
+def test_c1_a_checks_go_stops_the_command_at_its_rows(folder, to_ns, tmp_path):
+    go = str(_go(tmp_path, rows_at_most=4, stretch=dict(from_ns=FROM_NS, to_ns=to_ns)))
+    for extra in ([], ["--first", "50"]):
+        out = tmp_path / f"o{len(extra)}"
+        assert fr.main(_args(folder, to_ns, out, "--go", go, *extra)) == 0
+        assert json.loads((out / "summary.json").read_text())["rows_in_stretch"] == 4
+    for first in ("0", "-5"):
+        with pytest.raises(SystemExit) as e:
+            fr.main(_args(folder, to_ns, tmp_path / "n", "--go", go, "--first", first))
+        assert e.value.code == 2
+    assert not (tmp_path / "n").exists()
 
 
 def test_p6_the_command_refuses_a_go_file_that_is_not_for_this_run(folder, to_ns, tmp_path, engine_class, capsys):
