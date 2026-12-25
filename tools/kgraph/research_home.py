@@ -14,7 +14,8 @@ WHICH CLAIMS, decided from the files themselves (no list is typed here):
       L10500-10553` and the like: every `DEC L<a>-<b>` and `DEC L<a>`, and the `L<c>-<d>` after it in the same list), the lines read as they stood at the
       commit the one file names for them (`line numbers as of markets-data <commit>`): a claim read at that commit uses its own lines; a claim read at
       another is found there by its quote, whole and once: by the exact search, and only where the quote is nowhere by it, with every run of white space
-      on both sides one space (a quote that runs over a line end); a claim not found once is listed, not marked.
+      on both sides one space (a quote that runs over a line end; "once" is said of the exact string where that is found, else of the collapsed one);
+      a claim not found once is listed, not marked.
   NEVER MARKED (left, listed with the reason, and in every text as it is): a claim whose `said_by` names Greg in any form, or whose text or quote names him, or
   whose kind is a decision; and every claim whose kind is not a RESULT: only `measurement` is taken as one.
 
@@ -112,17 +113,17 @@ def _places(quote: str, text: str) -> list[int]:
     return out
 
 
-def _place_of(quote: str, exact, spaced) -> tuple[tuple[int, int] | None, int, str]:
-    """(the lines a quote stands on, how many times it is found, by which search). The exact search comes first; only a quote that is NOWHERE by it is
+def _place_of(quote: str, exact, spaced) -> tuple[tuple[int, int] | None, int]:
+    """(the lines a quote stands on, how many times it is found). The exact search comes first; only a quote that is NOWHERE by it is
     looked for with white space collapsed on both sides (a quote that runs over a line end). The lines are told only when it is found ONCE."""
-    for by, (text, starts, nums), q in (("the exact search", exact, quote), ("white space collapsed", spaced, _norm(quote))):
+    for (text, starts, nums), q in ((exact, quote), (spaced, _norm(quote))):
         at = _places(q, text)
         if at:
             break
     if len(at) != 1:
-        return None, len(at), by
+        return None, len(at)
     first, last = (bisect.bisect_right(starts, k) - 1 for k in (at[0], at[0] + len(q) - 1))
-    return (nums[first], nums[last]), 1, by
+    return (nums[first], nums[last]), 1
 
 
 RESULT_KINDS = ("measurement",)     # a counted or measured figure, with its units and what it was measured on: a RESULT. Every other kind is left (below).
@@ -191,11 +192,11 @@ def due(store: GraphStore, dirs: dict) -> dict:
             if str(a.get("source_commit", "")).startswith(dec_commit[:7]):
                 place = (a["line_start"], a["line_end"])
             else:
-                place, times, by = _place_of(a.get("quote") or "", exact, spaced)
+                place, times = _place_of(a.get("quote") or "", exact, spaced)
             if place is None:
                 not_located.append({"claim": c["id"], "document": DEC,
-                                    "why": (f"its quote stands in {times} places of the decisions file as it stood at {dec_commit} ({by}), so its place there is not told" if times
-                                            else f"its quote is not in the decisions file as it stood at {dec_commit} by the exact search or with white space collapsed")})
+                                    "why": (f"its quote stands in {times} places of the decisions file as it stood at {dec_commit}, so its place there is not told" if times
+                                            else f"its quote is not in the decisions file as it stood at {dec_commit}, by the exact search or with white space collapsed")})
                 continue
             inside = [p for p in pointers if p[0] <= place[0] and place[1] <= p[1]]
             if not inside:
