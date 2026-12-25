@@ -1,11 +1,16 @@
 """Job A of the wiring build plan (ticket 50; builder run 1015): what the decider is carried and handed at a start and during a hold.
 
 No platform session is run here: the run program's own Driver is handed REAL stored ticks (and with them the real reads of the stored
-20-second line, as the walk hands them) of the daily files of trade day 2023-10-02. Where a check needs a journal signal row, its rule and side
-are the rules-say table's own words at that real tick (afterwards/rules-say), written in the journal's form: SEPARATED, a real record written
-as the named thing, said at each place with `# change:`. Nothing is kept as a result and no order is made.
+20-second line, as the walk hands them) of the daily files of trade day 2023-10-02. Every journal signal row is a row of the journal of kept
+run 9c738b13, read from markets-data git at the commit that kept it, handed over unchanged except at the places marked `# change:`, each of
+which names the field or fields changed and why. The platform's hold-call question is written here for the real tick (marked the same way),
+and one A5 check sets the sayings of two real entries. Nothing is kept as a result and no order is made.
 """
 
+import gzip
+import json
+import os
+import subprocess
 import types
 
 import pytest
@@ -18,6 +23,21 @@ FROM_NS = base.FROM_NS
 # a real hump of the 20-second line that ends between two ticks and begins again on the same side (found by reading the stored reads):
 # ticks 8037 and 8038 both hold the line below zero, and between them the stored line was read zero and then below zero again
 HUMP_TICK, HUMP_TO_NS = 8037, 1696199562544434296 + 1
+# the journal of kept run 9c738b13 and the markets-data commit that keeps it
+KEPT_COMMIT = "05085359"
+KEPT_JOURNAL = ("tasks/family-research-20261022/research-union-current/paper-trading-20261123/trials-20261129/"
+                "30-minute-test-from-the-sheet-9c738b138d67400ab24718466c34041f/events.jsonl.gz")
+RUN_END_NS = HUMP_TO_NS + 1_650_000_000_000       # past the last row of the kept run's journal
+
+
+@pytest.fixture(scope="module")
+def kept():
+    """Every journal signal row of kept run 9c738b13, in journal order."""
+    r = subprocess.run(["git", "-C", str(os.environ.get("MARKETS_DATA", "/home/user/markets-data")), "show",
+                        f"{KEPT_COMMIT}:{KEPT_JOURNAL}"], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"markets-data has no commit {KEPT_COMMIT} that keeps run 9c738b13")
+    return [x for x in map(json.loads, gzip.decompress(r.stdout).decode().splitlines()) if x["kind"] == "signal"]
 
 
 def _driver(to_ns):
@@ -28,8 +48,8 @@ def _driver(to_ns):
 
 @pytest.fixture(scope="module")
 def real():
-    """The ticks from the trade day's first row up to the hump's own window, and the Driver class's walk that gave them."""
-    d, ticks = _driver(HUMP_TO_NS + 60_000_000_000)
+    """The ticks from the trade day's first row past the end of kept run 9c738b13, and the Driver class's walk that gave them."""
+    d, ticks = _driver(RUN_END_NS)
     by_position = {t.position: i for i, t in enumerate(ticks)}
     yield d, ticks, by_position
     d.walk.close()
@@ -54,10 +74,22 @@ def _fresh(walk_driver, ticks, upto):
     return d
 
 
-def _signal(tick, sequence, rule="CL11", side="buy", trade_id="t1", action="open", received=None):
-    # change: the journal's signal row written here (rule, side, trade id, sequence); its received time is the real tick's own
-    return dict(kind="signal", sequence=sequence, rule=rule, side=side, trade_id=trade_id, action=action,
-                received=tick.received_ns if received is None else received, reason="check")
+def _opens(kept, by, rule=None, side=None):
+    """The kept run's opening rows as (index of the tick each was journaled at, row), in journal order."""
+    return [(by[r["position"]], r) for r in kept
+            if r["action"] == "open" and r["position"] in by and rule in (None, r["rule"]) and side in (None, r["side"])]
+
+
+def _side(row):
+    return {"buy": "long", "sell": "short"}[row["side"]]
+
+
+def _asks(row):
+    return dict(rule=row["rule"], trade_id=row["trade_id"], side=_side(row))
+
+
+def _rows_at(kept, ticks, i):
+    return [r for r in kept if r["position"] == ticks[i].position]
 
 
 def _ask(rule="CL11", trade_id="t1", side="long"):
@@ -73,58 +105,66 @@ def _signs(ticks, a, b):
 
 
 # ======================================================================================================================= A1
-def test_a1_the_opening_tick_the_ticks_held_and_the_line_signs_are_carried_from_the_opening(real):
+def test_a1_the_opening_tick_the_ticks_held_and_the_line_signs_are_carried_from_the_opening(real, kept):
     d0, ticks, by = real
-    k = by[HUMP_TICK] - 300
+    k, row = next((i, r) for i, r in _opens(kept, by) if i + 250 < len(ticks) and _signs(ticks, i, i + 249) == frozenset({1, -1}))
     d = _fresh(d0, ticks, k)
-    d.on_event(_signal(ticks[k], 10))
+    d.on_event(row)
     for n, j in enumerate(range(k + 1, k + 250), start=1):
         d.advance(ticks[j])
-        st = d.hold_state(_ask())
+        st = d.hold_state(_asks(row))
         assert st.opened_tick is ticks[k] and st.opened_before_tick is ticks[k - 1] and st.ticks_held == n
         assert st.line_signs_since_opening == _signs(ticks, k, j)
     assert st.line_signs_since_opening == frozenset({1, -1}), "these real ticks hold both sides of the line"
 
 
-def test_a1_a_signal_of_tick_k_is_read_by_the_hold_call_at_k_plus_1_and_only_there(real):
+def test_a1_a_signal_of_tick_k_is_read_by_the_hold_call_at_k_plus_1_and_only_there(real, kept):
     d0, ticks, by = real
-    k = by[HUMP_TICK] - 300
+    k, row = _opens(kept, by)[0]
     d = _fresh(d0, ticks, k)
-    d.on_event(_signal(ticks[k], 10))
-    seen = []
-    for j in (k + 1, k + 2, k + 3):
+    here = _rows_at(kept, ticks, k)
+    for r in here:
+        d.on_event(r)
+    want = [r["sequence"] for r in here[here.index(row) + 1:]]       # the rows of the opening's own tick journaled after it
+    seen = 0
+    for j in range(k + 1, k + 600):
         d.advance(ticks[j])
-        st = d.hold_state(_ask())              # the platform makes a tick's hold calls before the engine writes that tick's signals
-        seen.append([r["sequence"] for r in st.signals_now])
-        d.on_event(_signal(ticks[j], 100 + j - k, rule="CL07", side="sell", trade_id=f"o{j}"))
-    assert seen == [[], [101], [102]]
+        st = d.hold_state(_asks(row))          # the platform makes a tick's hold calls before the engine writes that tick's signals
+        assert [r["sequence"] for r in st.signals_now] == want, j
+        seen += bool(want)
+        for r in _rows_at(kept, ticks, j):
+            d.on_event(r)
+        want = [r["sequence"] for r in _rows_at(kept, ticks, j)]
+    assert seen >= 3, "real rows of several ticks are read"
 
 
-def test_a1_a_timer_signals_carried_things_begin_at_the_row_before(real):
+def test_a1_a_timer_signals_carried_things_begin_at_the_row_before(real, kept):
     d0, ticks, by = real
-    k = by[HUMP_TICK] - 300
+    k, row = _opens(kept, by)[0]
     d = _fresh(d0, ticks, k + 1)        # as the platform does it: the message of the next row is in hand before its due timers fire
-    # change: the signal's received time is set between the two rows' own received times, as a timer's is
-    d.on_event(_signal(ticks[k], 10, received=ticks[k + 1].received_ns - 1))
-    st = d.hold_state(_ask())
+    # change: `received` of the real opening row is set between the two rows' own received times, as a timer's is (no kept run holds a
+    # timer opening)
+    d.on_event(dict(row, received=ticks[k + 1].received_ns - 1))
+    st = d.hold_state(_asks(row))
     assert st.opened_tick is ticks[k] and st.opened_before_tick is ticks[k - 1] and st.ticks_held == 1
     assert st.line_signs_since_opening == _signs(ticks, k, k + 1)
     for name in ("opened_tick", "opened_before_tick"):
         assert getattr(st, name).position < ticks[k + 1].position
 
 
-def test_a1_a_managers_trade_is_carried_its_parents_opening_and_none_where_the_parent_is_not_known(real):
+def test_a1_a_managers_trade_is_carried_its_parents_opening_and_none_where_the_parent_is_not_known(real, kept):
     d0, ticks, by = real
-    k = by[HUMP_TICK] - 300
+    k, row = _opens(kept, by)[0]
     d = _fresh(d0, ticks, k)
-    d.on_event(_signal(ticks[k], 10))
+    d.on_event(row)
     d.advance(ticks[k + 5])
-    st = d.hold_state(_ask(rule="CX05", trade_id="t1/CX05"))
-    assert st.opened_tick is ticks[k] and st.opening_of_parent == "t1"
+    tid = row["trade_id"]
+    st = d.hold_state(dict(rule="CX05", trade_id=f"{tid}/CX05", side=_side(row)))
+    assert st.opened_tick is ticks[k] and st.opening_of_parent == tid
     from tools.decider import closing_pieces as cp
     e = next(x for x in cp.read_pieces(st) if x["name"] == "line_on_the_other_side_at_the_start")
-    assert e["reading"]["opening_tick_is_the_parent_trades"] == "t1"
-    lost = d.hold_state(_ask(rule="CX05", trade_id="nobody/CX05"))
+    assert e["reading"]["opening_tick_is_the_parent_trades"] == tid
+    lost = d.hold_state(dict(rule="CX05", trade_id="nobody/CX05", side=_side(row)))
     assert lost.opened_tick is None and lost.signals_now is None and lost.ticks_held is None
 
 
@@ -159,34 +199,38 @@ def _entry_names():
     return [n for reg in (cp.PIECES, rules) for n, o in reg.items() if "entry" in o.kind], rules
 
 
-def test_a2_every_entry_piece_is_read_at_a_starts_tick_by_the_driver_outside_the_question(real):
+def _entry_kind(rules, rule):
+    o = rules.get(f"rule_{rule}_opening")
+    return o is not None and o.kind == ("entry",)
+
+
+def test_a2_every_entry_piece_is_read_at_a_starts_tick_by_the_driver_outside_the_question(real, kept):
     d0, ticks, by = real
     names, rules = _entry_names()
-    rule = next(n.split("_")[1] for n, o in rules.items() if n.endswith("_opening") and o.kind == ("entry",))
-    k = by[HUMP_TICK] - 300
+    k, row = next((i, r) for i, r in _opens(kept, by, side="sell") if _entry_kind(rules, r["rule"]))
     d = _fresh(d0, ticks, k)
-    d.on_event(_signal(ticks[k], 10, rule=rule, side="sell"))       # no session and no decider: a start that never reaches ask
+    d.on_event(row)                                       # no session and no decider: a start that never reaches ask
     sequence, readings = d._start
-    assert sequence == 10 and [e["name"] for e in readings] == names
+    assert sequence == row["sequence"] and [e["name"] for e in readings] == names
     assert all(e["said_as"] == "entry" and e["says"] in ("up", "down", "no reading") and e["reason"] for e in readings)
     by_name = {e["name"]: e for e in readings}
-    assert by_name[f"rule_{rule}_opening"]["says"] == "down", "the start's own row is among the signals its reading holds"
-    assert d.start_readings(_signal(ticks[k], 10, rule=rule, side="sell"), ticks[k], ticks[k - 1]) is readings
+    assert by_name[f"rule_{row['rule']}_opening"]["says"] == "down", "the start's own row is among the signals its reading holds"
+    assert d.start_readings(row, ticks[k], ticks[k - 1]) is readings
 
 
-def test_a2_a_timer_starts_readings_are_made_at_the_row_before_and_hold_the_signals_of_that_tick_up_to_its_own(real):
+def test_a2_a_timer_starts_readings_are_made_at_the_row_before_and_hold_the_signals_of_that_tick_up_to_its_own(real, kept):
     d0, ticks, by = real
     _, rules = _entry_names()
-    rule = next(n.split("_")[1] for n, o in rules.items() if n.endswith("_opening") and o.kind == ("entry",))
-    k = by[HUMP_TICK] - 300
+    k, first = next((i, r) for i, r in _opens(kept, by, side="buy") if _entry_kind(rules, r["rule"]))
+    second = next(r for _, r in _opens(kept, by) if r["sequence"] > first["sequence"] and r["rule"] != first["rule"])
     d = _fresh(d0, ticks, k)
-    d.on_event(_signal(ticks[k], 10, rule=rule, side="buy", trade_id="a"))       # journaled at tick k by the engine
+    d.on_event(first)                                     # journaled at tick k by the engine
     d.advance(ticks[k + 1])
-    # change: the second signal's received time is set between the two rows' own received times, as a timer's is
-    d.on_event(_signal(ticks[k], 11, rule="CL07", side="buy", trade_id="b", received=ticks[k + 1].received_ns - 1))
+    # change: `received` of the second real opening is set between the two rows' own received times, as a timer's is
+    d.on_event(dict(second, received=ticks[k + 1].received_ns - 1))
     sequence, readings = d._start
-    mine = next(e for e in readings if e["name"] == f"rule_{rule}_opening")
-    assert sequence == 11 and mine["says"] == "up" and [s["trade_id"] for s in mine["reading"]["signals"]] == ["a"]
+    mine = next(e for e in readings if e["name"] == f"rule_{first['rule']}_opening")
+    assert sequence == second["sequence"] and mine["says"] == "up" and [s["trade_id"] for s in mine["reading"]["signals"]] == [first["trade_id"]]
     size = next(e for e in readings if e["name"] == "size_larger_at_the_best_quotes")
     assert size["reading"] == dict(best_bid_size=ticks[k].row["best_bid_size"], best_ask_size=ticks[k].row["best_ask_size"])
 
@@ -209,45 +253,63 @@ def _sg(v):
     return 0 if v is None or v == 0 else (1 if v > 0 else -1)
 
 
-def test_a4_a_hump_that_ends_between_two_ticks_and_begins_again_on_the_same_side_is_read_as_ended(real):
+def test_a4_a_hump_that_ends_between_two_ticks_and_begins_again_on_the_same_side_is_read_as_ended(real, kept):
     d0, ticks, by = real
-    k = by[HUMP_TICK]
-    a, b = ticks[k], ticks[k + 1]
+    h = by[HUMP_TICK]
+    a, b = ticks[h], ticks[h + 1]
     assert a.row["ends_exchange_event"] and _sg(_values(a)["exhaustion_20s"]) == _sg(_values(b)["exhaustion_20s"]) == -1
-    between = [f for key, f in _reads() if (a.received_ns, a.position) < key <= (b.received_ns, b.position)]
+    reads = _reads()
+    between = [f for key, f in reads if (a.received_ns, a.position) < key <= (b.received_ns, b.position)]
     assert 0 in [_sg(f) for f in between] and _sg(between[-1]) == -1, "the stored reads between the two ticks: ended, then begun again"
+
+    def in_this_hump(i):                                  # the line's latest read at the origin and every read from there to `a` are below zero
+        o = next(j for j in range(i, len(ticks)) if ticks[j].row["ends_exchange_event"])
+        upto = [f for key, f in reads if key <= (ticks[o].received_ns, ticks[o].position)]
+        since = [f for key, f in reads if (ticks[o].received_ns, ticks[o].position) < key <= (a.received_ns, a.position)]
+        return o <= h and upto and _sg(upto[-1]) == -1 and all(_sg(f) == -1 for f in since)
+
+    k, row = next((i, r) for i, r in _opens(kept, by, side="sell") if i < h and in_this_hump(i))
+    o = next(j for j in range(k, len(ticks)) if ticks[j].row["ends_exchange_event"])
     d = _fresh(d0, ticks, k)
-    d.on_event(_signal(a, 10, side="sell"))
-    st = d.hold_state(_ask(side="short"))
-    assert st.origin_tick is a and st.hump_at_origin == -1 and _says(st, "hump_of_the_line_has_ended")["says"] == "stay"
+    d.on_event(row)
+    for i in range(k + 1, h + 1):
+        d.advance(ticks[i])
+    st = d.hold_state(_asks(row))
+    assert st.origin_tick is ticks[o] and st.hump_at_origin == -1 and _says(st, "hump_of_the_line_has_ended")["says"] == "stay"
     d.advance(b)
-    st = d.hold_state(_ask(side="short"))
+    st = d.hold_state(_asks(row))
     e = _says(st, "hump_of_the_line_has_ended")
     assert e["says"] == "close" and _sg(e["reading"]["ended_at_read"]["flow"]) == 0
     read = st.hump_at_origin_ended_at
     assert a.received_ns < read["moment_received_ns"] <= b.received_ns
 
 
-def test_a4_both_ends_counted_from_the_origin_say_at_every_tick_what_the_stored_reads_and_values_give(real):
-    """Laid on many real openings of the warm-up, each against the check's own reading of the stored reads and stored line values."""
+def test_a4_both_ends_counted_from_the_origin_say_at_every_tick_what_the_stored_reads_and_values_give(real, kept):
+    """Every opening of the kept run up to a minute past the hump, each against the check's own reading of the stored reads and line values."""
     import bisect
     d0, ticks, by = real
     reads = _reads()
     keys = [key for key, _ in reads]
-    first = by[HUMP_TICK] - 1500
+    last = next(i for i, t in enumerate(ticks) if t.received_ns > HUMP_TO_NS + 60_000_000_000)
+    rows = {}
+    for i, r in _opens(kept, by):
+        if i < last:
+            rows.setdefault(i, []).append(r)
+    first = min(rows)
     d = _fresh(d0, ticks, first - 1)
     openings = {}
-    for i in range(first, by[HUMP_TICK] + 1):
+    for i in range(first, last):
         d.advance(ticks[i])
-        if (i - first) % 97 == 0:
-            for side, word in (("long", "buy"), ("short", "sell")):
-                tid = f"{side}{i}"
-                d.on_event(_signal(ticks[i], len(d.signal_log) + 1, side=word, trade_id=tid))
-                openings[tid] = (i, side)
+        for r in rows.get(i, ()):
+            d.on_event(r)
+            openings[r["trade_id"]] = (i, r)
         if (i - first) % 13:
             continue
-        for tid, (k, side) in openings.items():
-            st = d.hold_state(_ask(trade_id=tid, side=side))
+        for tid, (k, row) in openings.items():
+            if i == k:
+                continue
+            side = _side(row)
+            st = d.hold_state(_asks(row))
             o = next((j for j in range(k, i + 1) if ticks[j].row["ends_exchange_event"]), None)
             hump, hold = _says(st, "hump_of_the_line_has_ended"), _says(st, "hold_state_has_ended")
             if o is None:
@@ -265,21 +327,22 @@ def test_a4_both_ends_counted_from_the_origin_say_at_every_tick_what_the_stored_
             me = 1 if side == "long" else -1
             held = [_sg(_values(t)["exhaustion_20s"]) == me and _sg(_values(t)["dipole_60s"]) == -me for t in ticks[o:i + 1]]
             assert hold["says"] == ("close" if any(held) and not held[-1] else "stay"), (tid, i)
+    assert {_side(r) for _, r in openings.values()} == {"long", "short"} and len(openings) >= 32
 
 
-def test_a4_the_two_ends_say_no_reading_before_the_starts_own_event_has_ended(real):
+def test_a4_the_two_ends_say_no_reading_before_the_starts_own_event_has_ended(real, kept):
     d0, ticks, by = real
-    k = next(i for i in range(by[HUMP_TICK] - 400, len(ticks)) if not ticks[i].row["ends_exchange_event"])
+    k, row = next((i, r) for i, r in _opens(kept, by) if not ticks[i].row["ends_exchange_event"])
     d = _fresh(d0, ticks, k)
-    d.on_event(_signal(ticks[k], 10))
-    st = d.hold_state(_ask())
+    d.on_event(row)
+    st = d.hold_state(_asks(row))
     assert st.origin_tick is None and st.hump_at_origin is None and st.hold_state_seen_since_origin is None
     for name in ("hump_of_the_line_has_ended", "hold_state_has_ended"):
         assert _says(st, name)["reason"] == "no reading: the start's own exchange event has not ended"
     j = next(i for i in range(k + 1, len(ticks)) if ticks[i].row["ends_exchange_event"])
     for i in range(k + 1, j + 1):
         d.advance(ticks[i])
-    assert d.hold_state(_ask()).origin_tick is ticks[j]
+    assert d.hold_state(_asks(row)).origin_tick is ticks[j]
 
 
 # ======================================================================================================================= A5
@@ -301,38 +364,39 @@ def _platform_question(tick, rule, trade_id, side):
                 give_back=dict(fraction="0.2", open_profit=0, highest_open_profit=0, armed=False, would_close=False))
 
 
-def _close_on(d0, ticks, by, name):
-    """The first real hold call, walking openings of the warm-up, at which the option `name` says close: (entries, question)."""
-    start = by[HUMP_TICK] - 1500
+def _close_on(d0, ticks, by, kept, name):
+    """The first real hold call at which the option `name` says close, the kept run's journal rows handed at their own ticks and every
+    opening of the run followed (a rule's option: that rule's trades; another: the long trades): (entries, question)."""
+    rule = name.split("_")[1] if name.startswith("rule_") else None
+    start = _opens(kept, by, rule=rule)[0][0]
     d = _fresh(d0, ticks, start - 1)
-    opened = None
-    for i in range(start, by[HUMP_TICK] + 1):
+    at = {}
+    for r in kept:
+        if r["position"] in by:
+            at.setdefault(by[r["position"]], []).append(r)
+    open_trades = []
+    for i in range(start, len(ticks)):
         d.advance(ticks[i])
-        if opened is None or i - opened > 400:
-            tid = f"t{i}"
-            opened = i
-        rule = name.split("_")[1] if name.startswith("rule_") else "CL11"
-        if i > opened:
-            q = _platform_question(ticks[i], rule, tid, "long")
+        for row in open_trades:
+            q = _platform_question(ticks[i], row["rule"], row["trade_id"], _side(row))
             entries = _hold_call(d, q)
             if next(e for e in entries if e["name"] == name)["says"] == "close":
                 return entries, q
-        if i == opened:
-            d.on_event(_signal(ticks[i], len(d.signal_log) + 1, rule=rule, side="buy", trade_id=tid))
-        elif name.startswith("rule_"):
-            # change: the rule's own close written in the journal's form for the open trade at this real tick
-            d.on_event(_signal(ticks[i], len(d.signal_log) + 1, rule=rule, trade_id=tid, action="close"))
+        for r in at.get(i, ()):
+            d.on_event(r)
+            if r["action"] == "open" and (r["rule"] == rule if rule else r["side"] == "buy"):
+                open_trades.append(r)
     raise AssertionError(f"{name} said close at no tick of these")
 
 
-def test_a5_each_of_three_named_exits_closes_on_that_one_and_no_other_through_the_platforms_refusal(real):
+def test_a5_each_of_three_named_exits_closes_on_that_one_and_no_other_through_the_platforms_refusal(real, kept):
     from tools.decider import closing_options as co, closing_pieces as cp
     from paper_platform.paper_execution import PaperExecution
     d0, ticks, by = real
     rules = cp.load_rules(base.PLATFORM)
     rule_exit = next(f"{n} (exit)" for n, o in rules.items() if n.endswith("_close") and o.kind == ("exit",))
     for name in ("o4_step_against", "step_with_the_20s_line_on_its_side (exit)", rule_exit):
-        entries, q = _close_on(d0, ticks, by, name)
+        entries, q = _close_on(d0, ticks, by, kept, name)
         text, pick = co.picking("picking_one_named_exit", name, cp.exit_option_names)
         action, picked, options = pick(entries)
         assert (action, picked) == ("close", name) and [e["name"] for e in options if e["disposition"] == "picked"] == [name]
@@ -341,11 +405,11 @@ def test_a5_each_of_three_named_exits_closes_on_that_one_and_no_other_through_th
         assert PaperExecution._refusal(dict(action=action, picked=picked, options=options), offered) is None, name
 
 
-def test_a5_the_two_pickings_of_the_paper_test_on_real_entries(real):
+def test_a5_the_two_pickings_of_the_paper_test_on_real_entries(real, kept):
     from tools.decider import closing_options as co
     from paper_platform.paper_execution import PaperExecution
     d0, ticks, by = real
-    entries, _ = _close_on(d0, ticks, by, co.EXIT_STATE)
+    entries, _ = _close_on(d0, ticks, by, kept, co.EXIT_STATE)
     offered = ["rule_close", "give_back"] + [e["name"] for e in entries if e["name"] not in ("rule_close", "give_back")]
     # change: the give-back's saying is set to close on the real entries, so that both say close
     both = [dict(e, says="close") if e["name"] == "give_back" else e for e in entries]
@@ -382,39 +446,36 @@ def test_a5_the_driver_takes_the_picking_by_name_the_default_is_run_9c738b13s_an
 
 
 # ======================================================================================================================= A6
-def test_a6_the_other_side_of_cl06_and_cl15_is_read_at_their_real_starts_and_says_no_reading_elsewhere(real):
-    """The starts are the rules-say table's own words for CL06 and CL15 at real ticks, each written as its journal signal row."""
+def test_a6_the_other_side_of_cl06_and_cl15_is_read_at_their_real_starts_and_says_no_reading_elsewhere(real, kept):
     d0, ticks, by = real
-    table = base_co._signals_from_the_table(ticks[:by[HUMP_TICK] + 1], base_co.PLATFORM_RULES)
+    firsts = sorted((_opens(kept, by, rule=rule)[0] for rule in ("CL06", "CL15")), key=lambda x: x[1]["sequence"])
     d = _fresh(d0, ticks, 0)
-    found, done = {}, 1
-    for rule in ("CL06", "CL15"):
-        i, side = next((n, v) for n, t in enumerate(ticks[:by[HUMP_TICK] + 1]) for v in [table[t.position].get(f"{rule}__fires", "none")]
-                       if v in ("buy", "sell"))
-        found[rule] = (i, side)
-    for rule, (i, side) in sorted(found.items(), key=lambda x: x[1][0]):
+    done = 1
+    for i, row in firsts:
         for t in ticks[done:i + 1]:
             d.advance(t)
         done = max(done, i + 1)
-        d.on_event(_signal(ticks[i], len(d.signal_log) + 1, rule=rule, side=side, trade_id=f"{rule}-{i}"))
+        d.on_event(row)
         readings = {e["name"]: e for e in d._start[1]}
-        other = {"buy": "down", "sell": "up"}[side]
-        assert readings[f"other_side_of_{rule}_start"]["says"] == other, (rule, side, i)
+        other = {"buy": "down", "sell": "up"}[row["side"]]
+        assert readings[f"other_side_of_{row['rule']}_start"]["says"] == other, (row["rule"], row["side"], i)
         program = readings["other_side_of_the_programs_start"]
         assert program["says"] == "no reading" and program["reason"] == "no reading: the program's own trades are kept out of a packet by the known-at table"
-    d.advance(ticks[done])
-    d.on_event(_signal(ticks[done], len(d.signal_log) + 1, rule="CL11", side="buy", trade_id="x"))
+    i, row = next((i, r) for i, r in _opens(kept, by, rule="CL11") if i >= done)
+    for t in ticks[done:i + 1]:
+        d.advance(t)
+    d.on_event(row)
     readings = {e["name"]: e for e in d._start[1]}
     for rule in ("CL06", "CL15"):
         e = readings[f"other_side_of_{rule}_start"]
         assert e["says"] == "no reading" and e["reason"] == f"no reading: no start of {rule} is among the signals this reading holds"
 
 
-def test_a6_the_other_side_takes_the_word_opposite_to_the_starts_on_both_sides(real):
+def test_a6_the_other_side_takes_the_word_opposite_to_the_starts_on_both_sides(real, kept):
     d0, ticks, by = real
-    k = by[HUMP_TICK] - 300
     for rule in ("CL06", "CL15"):
         for side, other in (("buy", "down"), ("sell", "up")):
+            k, row = _opens(kept, by, rule=rule, side=side)[0]
             d = _fresh(d0, ticks, k)
-            d.on_event(_signal(ticks[k], 10, rule=rule, side=side))
+            d.on_event(row)
             assert next(e for e in d._start[1] if e["name"] == f"other_side_of_{rule}_start")["says"] == other
