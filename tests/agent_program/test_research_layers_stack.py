@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -322,6 +323,82 @@ def test_a_place_or_an_identifier_is_set_aside_and_an_age_a_duration_a_size_a_co
     assert st.set_aside_rule("tick_is_trade_day_row") is None and "tick_is_trade_day_row" in wide     # a flag: laid (constant on the trade days, so the constant-reading guard names it)
 
 
+def _determined(classes, up):
+    """True where every populated class holds moves of one direction only and more than one class is populated."""
+    values, codes = np.unique(np.asarray(classes), return_inverse=True)
+    ups, downs = np.bincount(codes[up], minlength=len(values)), np.bincount(codes[~up], minlength=len(values))
+    return len(values) > 1 and not ((ups > 0) & (downs > 0)).any()
+
+
+def _direction_by_another_name(t1, day, kind, at_a_time=100):
+    """A plain read of the wide and hump-whole-life columns of one kind of move on one trade day, a few columns at a time: the columns whose values, whose thirds (amounts) or whose SIGN (amounts) sort up from down without one exception."""
+    parts = sorted(t1.glob(f"research-layers-moves-{day}-part*.parquet"))
+    held = {p: set(pq.read_schema(p).names) for p in parts}                 # each part's schema read once
+    names = list(dict.fromkeys(c for p in parts for c in pq.read_schema(p).names))
+    key = pa.concat_tables([pq.read_table(p, columns=["move_kind", "move_number", "move_direction"]) for p in parts]).to_pandas()
+    sel = (key.move_kind == kind).to_numpy()
+    number, up = key.move_number.to_numpy()[sel], (key.move_direction.to_numpy()[sel] == "up")
+    found, read = set(), set()
+
+    def look(name, col):
+        if st.set_aside_rule(name) or name in lay.LINE_KEY_FIELDS or lay.SENTENCE.match(name):
+            return
+        read.add(name)
+        if lay._is_amount(col):
+            v = col.to_numpy(float)
+            thirds = lay._thirds_codes(v[:, None], np.full(len(v), "all"), number, groups=("all",))[:, 0]
+            sign = np.where(np.isnan(v), 9.0, np.sign(v))
+            if _determined(thirds, up) or _determined(sign, up):
+                found.add(name)
+        elif _determined(np.array(["none" if x is None or (isinstance(x, float) and np.isnan(x)) else str(x) for x in col.tolist()]), up):
+            found.add(name)
+
+    for lo in range(0, len(names), at_a_time):
+        some = names[lo:lo + at_a_time]
+        t = pa.concat_tables([pq.read_table(p, columns=[c for c in some if c in held[p]]) for p in parts], promote_options="permissive").to_pandas()
+        t = t[sel]
+        for c in t.columns:
+            look(c, t[c])
+    whole = pq.read_table(t1 / lm.AFTERWARDS / f"research-moves-hump-whole-life-{day}.parquet").to_pandas().set_index("move_number").reindex(number)
+    for c in whole.columns:
+        if not (c.endswith("__hump_under_way") or c in lm.FIRST_STEP_KEYS):
+            look(f"afterwards | hump whole life | {c}", whole[c])
+    return found, read
+
+
+def test_every_direction_by_another_name_is_set_aside_for_direction_and_laid_for_start_in_each_kind(stacked, tmp_path):
+    layers, out, ran = stacked
+    for kind in st.DIRECTION_BY_ANOTHER_NAME:
+        stem = kind.replace(" ", "_")
+        for job in ("start", "direction"):
+            if kind == KIND:
+                folder = out
+            else:
+                folder = tmp_path
+                st.stack_heavy(layers, folder, DAYS[0], kind, job, "named", 1)
+            meta = json.loads((folder / "afterwards" / "stack" / f"stack-readings-{stem}-{DAYS[0]}-{job}-slice0of1.json").read_text())
+            aside = {s["reading"] for s in meta["set_aside"]}
+            laid = {r["reading"] for r in meta["readings"]}
+            for name in st.DIRECTION_BY_ANOTHER_NAME[kind]:
+                assert (name in aside and name not in laid) if job == "direction" else (name in laid and name not in aside), (kind, job, name)
+            if kind != KIND and job == "direction":
+                other = "ask" if kind == "run of the best bid" else "bid"
+                assert f"calc-quote_runs.{other}_run_distance | at the tick" in laid            # the other quote's run distance is not the move's direction: laid
+
+
+def test_on_the_real_files_the_columns_that_sort_up_from_down_are_the_ones_the_rule_names():
+    t1 = Path("/home/user/out/start/T1")
+    if not (t1 / "research-layers-moves-20231002-part000.parquet").exists():
+        pytest.skip("the real T1 files are not on this machine")
+    for kind, named in st.DIRECTION_BY_ANOTHER_NAME.items():
+        per = []
+        for d in DAYS:
+            found, read = _direction_by_another_name(t1, d, kind)
+            assert set(named) <= read
+            per.append(found)
+        assert set.intersection(*per) == set(named), (kind, sorted(set.intersection(*per)))
+
+
 def test_no_key_field_of_a_line_is_a_reading_and_no_laid_reading_is_the_moves_direction_by_another_name(stacked):
     layers, out, ran = stacked
     for job in ("start", "direction"):
@@ -341,6 +418,12 @@ def test_no_key_field_of_a_line_is_a_reading_and_no_laid_reading_is_the_moves_di
             with open(out / "afterwards" / "stack" / f"stack-set-aside-trade_leg-{job}.csv") as fh:
                 listed = [r for r in csv.DictReader(fh) if r["trade_day"] == d and r["why"] == lay.KEY_REASON]
             assert len(listed) == len(want) and {r["reading"] for r in listed} == want
+            # and what else never became a reading: the order number on both sides of the book, the two hump sentences
+            rest = {f"book | {side} | level n | front_order_number" for side in "AB"} | {f"shape | hump under way {w} | how it was decided" for w in ("at the tick before the first step", "just before the first step")}
+            assert {s["reading"] for s in meta["set_aside_not_readings"]} == rest
+            assert not rest & {r["reading"] for r in meta["readings"]}
+            with open(out / "afterwards" / "stack" / f"stack-set-aside-trade_leg-{job}.csv") as fh:
+                assert rest <= {r["reading"] for r in csv.DictReader(fh) if r["trade_day"] == d}
     t1 = Path("/home/user/out/start/T1")
     if not (t1 / "research-layers-moves-20231002-part000.parquet").exists():
         pytest.skip("the real T1 files are not on this machine")

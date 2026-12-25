@@ -648,7 +648,19 @@ def test_the_two_step_laying_equals_the_one_call_laying_value_for_value_and_meas
         assert one.schema.names == two.schema.names and one.num_rows == two.num_rows == merged[name]
         for c in one.schema.names:
             assert one.column(c).to_pylist() == two.column(c).to_pylist(), (name, c)
-    for name in ("research-layers-start-groups.csv", "research-layers-start-own-facts.csv"):
+    # what never became a reading has its line: exactly the key fields a plain read of the schemas gives, the order number on both sides of the book, and the two hump sentences
+    said = pd.read_csv(tmp_path / "merged" / "afterwards" / "research-layers-start-set-aside.csv", dtype={"trade_day": str})
+    for d in DAYS:
+        want = {f"book | {side} | level n | front_order_number" for side in "AB"} | {f"shape | hump under way {w} | how it was decided" for w in ("at the tick before the first step", "just before the first step")}
+        for prefix, tail in (("", ""), ("book | ", "-book"), ("mbo | ", "-mbo")):
+            names = {c for f in layers.glob(f"research-layers-moves-{d}{tail}-part*.parquet") for c in pq.read_schema(f).names}
+            want |= {prefix + c for c in names if c in lm.lay.LINE_KEY_FIELDS}
+            if not prefix:
+                assert {c for c in names if c.startswith("shape | hump under way") and c.endswith("how it was decided")} <= want
+        lines = said[said.trade_day == d]
+        assert len(lines) == len(want) and set(lines.reading) == want and set(lines.move_kind) == {"trade leg"}
+        assert lines[lines.reading.str.endswith("how it was decided")].rule.eq("an identifier inside a sentence").all()
+    for name in ("research-layers-start-groups.csv", "research-layers-start-own-facts.csv", "research-layers-start-set-aside.csv"):
         assert (out / "afterwards" / name).read_text() == (tmp_path / "merged" / "afterwards" / name).read_text(), name
     assert all(v > 0 for v in peaks.values())
 

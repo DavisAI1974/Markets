@@ -29,7 +29,7 @@ NOTHING IS DROPPED OR CALLED FAILED: a reading that shows no difference has its 
 counts as moving nothing there (its rows are still written, with `constant_on_days` in `research-layers-readings.csv`).
 A reading the same fact as another reading again (identical on every trade of every trade day) is named as that in `research-layers-readings.csv` (`same_fact_as`) and is not counted twice
 in the guards' counts (L3). A column that is an identifier and not a figure (`front_order_number`) is listed there with `not_laid`, and so is every key field (`LINE_KEY_FIELDS`) of each of the three kinds of line, one line each,
-with the kind of line it stands in (`group`: wide, book or mbo).
+with the kind of line it stands in (`group`: wide, book or mbo). So is the sentence `shape | hump under way ... | how it was decided` (`SENTENCE`), an identifier in words.
 
     python3 -m tools.decider.research_layers_laid --rows-root /home/user/out/rows --layers <L1 folder> --out <a folder>
 """
@@ -40,6 +40,7 @@ import ast
 import collections
 import csv
 import json
+import re
 import resource
 from pathlib import Path
 
@@ -64,6 +65,12 @@ NOT_FIGURES = ("front_order_number",)
 # book, the MBO messages or the move's own columns. A key field laid as a reading would hand the move's own direction or kind in as a reading (for the job DIRECTION, the answer).
 LINE_KEY_FIELDS = KEYS + ("trade_side", "move", "move_kind", "move_direction", "move_number", "line_is_keyed_at")
 KEY_REASON = "the key of the line: it names the move, it is not a reading of the book, the messages or the move"
+IDENTIFIER_REASON = "an identifier, not a figure"
+# A SENTENCE that carries the read's number and the hump's first and last read (`the why` of research_layers_moves): an identifier in words, nearly one value a move, and it names the hump's LAST read, which is known only later. The hump
+# under way's `yes or no` and `side` are readings of their own; `hump before ... | how it was decided` (three sentences with no number) stays a reading.
+SENTENCE = re.compile(r"^shape \| hump under way .* \| how it was decided$")
+SENTENCE_REASON = "an identifier inside a sentence: it carries the read's number and the hump's first and last read (the last known only later)"
+ASIDE_RULE = {KEY_REASON: "the key of the line", IDENTIFIER_REASON: "a key or an identifier", SENTENCE_REASON: "an identifier inside a sentence"}          # the named rule of each reason
 AMOUNT_LABELS = ("low", "middle", "high", "none")
 MOVES = ("toward the shortest", "toward the longest")
 PAIRS = [(a, b) for a in DAYS for b in DAYS if a != b]
@@ -192,6 +199,9 @@ class Day:
             if c in LINE_KEY_FIELDS:
                 aside[c] = KEY_REASON
                 continue
+            if SENTENCE.match(c):
+                aside[c] = SENTENCE_REASON
+                continue
             col = self.wide[c]
             if not _is_amount(col):
                 v = np.full(self.N, None, object)
@@ -212,7 +222,7 @@ class Day:
             nl = int(lv.max()) + 1
             for field in [c for c in b.columns if c not in LINE_KEY_FIELDS + ("side", "level")]:
                 if field in NOT_FIGURES:
-                    aside[f"book | {side} | level n | {field}"] = "an identifier, not a figure"
+                    aside[f"book | {side} | level n | {field}"] = IDENTIFIER_REASON
                     continue
                 col = b[field][sel]
                 if not _is_amount(col):
@@ -251,6 +261,7 @@ class Readings:
     def __init__(self, days):
         raws = {d: days[d].raw_readings() for d in DAYS}
         self.aside = {}
+        self.aside_by_day = {d: raws[d][1] for d in DAYS}
         for d in DAYS:
             self.aside.update(raws[d][1])
         names = sorted({n for d in DAYS for n in raws[d][0]})
