@@ -529,3 +529,16 @@ def test_ac_cl15s_quote_holds_cl15s_own_figures_and_both_mechanisms_say_both_dir
     for rule in ("CL06", "CL15"):
         o = cp.PIECES[f"other_side_of_{rule}_start"]
         assert "both directions at the end of the hump" in o.mechanism and "at the end of the hold state only up is on record" in o.mechanism
+
+
+# ======================================================================================================================= A-d
+def test_ad_a_signal_row_with_no_place_on_the_tape_is_refused(real, kept):
+    d0, ticks, by = real
+    k, row = _opens(kept, by)[0]
+    d = _fresh(d0, ticks, -1)
+    d.on_event(row)                        # the real row handed before any tick: it has no place
+    assert d.signal_log[0][1] is None
+    for t in ticks[:k + 1]:
+        d.advance(t)
+    with pytest.raises(ValueError, match="no place"):
+        d.hold_state(_asks(row))

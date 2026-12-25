@@ -825,9 +825,11 @@ class Driver:
         if tick is not None and record is not None:
             kw = self._carried(record["opening"], tick, question.get("side"))
             rows = self.signal_log[record["cursor"]:]
+            if any(p is None for _, p in rows):      # the guard's own rule: a thing with no place is refused, not handed over unchecked
+                raise ValueError("a journal signal row with no place on the tape is refused: nothing says it was known at this tick")
             record["cursor"] = len(self.signal_log)
             kw["signals_now"] = [r for r, _ in rows]
-            places = [p for _, p in rows if p is not None]
+            places = [p for _, p in rows]
             kw.setdefault("carried_at", {})["signals_now"] = max(places) if places else _place(tick)
             if record["parent"] is not None and record["opening"] is not None:
                 kw["opening_of_parent"] = record["parent"]
