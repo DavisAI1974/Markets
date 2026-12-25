@@ -88,7 +88,17 @@ def test_run_writes_every_table_and_the_lines_follow_from_the_readings(laid):
     assert (out / "research-layers-laid-READ-FIRST.txt").exists() and Rw > 50 and Ra > 10000
     listing = pd.read_csv(out / "research-layers-readings.csv")
     assert (listing.reading_number >= 0).sum() == Ra + Rw
-    assert listing[listing.reading_number < 0].not_laid.eq("an identifier, not a figure").all()
+    not_laid = listing[listing.reading_number < 0].not_laid
+    assert not_laid.isin(["an identifier, not a figure", lay.KEY_REASON]).all()          # each set aside by a named reason
+    assert (not_laid == "an identifier, not a figure").sum() >= 1          # the order number
+    # EVERY key field of every one of the three kinds of line has its own line, with the kind of line it stands in: exactly what a plain read of the fixture's parquet schemas gives
+    want = set()
+    for d in DAYS:
+        for kind, prefix, tail in (("wide", "", ""), ("book", "book | ", "-book"), ("mbo", "mbo | ", "-mbo")):
+            want |= {(kind, prefix + c) for c in pq.read_schema(folder / f"research-layers-{d}{tail}.parquet").names if c in lay.LINE_KEY_FIELDS}
+    keyed = listing[(listing.reading_number < 0) & (listing.not_laid == lay.KEY_REASON)]
+    assert len(keyed) == len(want) and set(zip(keyed.group, keyed.reading)) == want
+    assert {k for k, _n in want} == {"wide", "book", "mbo"}
 
 
 def test_each_cell_and_reading_counts_the_trades_with_a_line_and_none_is_left_out(laid):

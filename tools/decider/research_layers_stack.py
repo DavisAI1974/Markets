@@ -86,6 +86,13 @@ SET_ASIDE_RULES = (
      ("move_number", "move_kind", "move_direction", "move |", "line_is_keyed_at", "trade_day"), ("__first_trade_leg", "__last_trade_leg"), None),
 )
 DIRECTION_RULE = "the direction job leaves out a reading said own or other against the move's direction"
+KEY_LINE_RULE = "the key of the line"
+# FOUND BY A CHECK ON THE REAL FILES (trade legs, runs of the best bid and of the best ask, the three trade days): a laid reading every value of which holds moves of ONE direction only, on every trade day, is the move's direction by another
+# name. For the job DIRECTION it is the answer handed in as a reading: set aside by this rule. (The key fields of the lines are not readings at all: research_layers_laid.LINE_KEY_FIELDS.) No word reading is the move's KIND by another name (checked
+# across the three kinds on a trade day).
+DIRECTION_BY_ANOTHER_NAME_RULE = "the move's own direction by another name: every value of the reading holds moves of one direction only, on every trade day (the answer of the DIRECTION job handed in as a reading)"
+DIRECTION_BY_ANOTHER_NAME = {"run of the best bid": ("calc-quote_runs.bid_run_direction | at the tick",), "run of the best ask": ("calc-quote_runs.ask_run_direction | at the tick",),
+                             "trade leg": ("prebirth | the trade leg under way at the tick before | direction in the tape's words",)}
 BASE_SPECS = (("the larger size at the best quote at the tick before the first step", "@size_state"),
               ("the 20-second line's side at the tick before the first step", f"prebirth | exhaustion 20s | {lm.TICK_LABEL} | side"),
               ("the 60-second dipole's side at the tick before the first step", f"prebirth | dipole 60s | {lm.TICK_LABEL} | side"),
@@ -279,6 +286,9 @@ def stack_heavy(layers, out, day, kind, job="start", bases="named", slides=3, pa
         if aside[n] is None and job == "direction" and raw_cls[n][0].startswith("needs the move's direction"):
             aside[n] = "said own or other against the move's direction: the result of the DIRECTION job is that direction (its tape-words column is read instead)"
             rule_of[n] = DIRECTION_RULE
+        if aside[n] is None and job == "direction" and n in DIRECTION_BY_ANOTHER_NAME.get(kind, ()):
+            aside[n] = DIRECTION_BY_ANOTHER_NAME_RULE
+            rule_of[n] = "the move's own direction by another name"
     kept = [i for i, n in enumerate(names) if aside[n] is None]
     Ck = C[:, kept]
     del C
@@ -373,10 +383,11 @@ def stack_heavy(layers, out, day, kind, job="start", bases="named", slides=3, pa
                 base_class=bclass, slides=slides,
                 readings=[dict(number=i, reading=n, kind="word" if n in word_set else "amount", reading_class=cls[n][0], raw_class=raw_cls[n][0], class_note=cls[n][1], constant_on_this_day=day in R.constant.get(n, [])) for i, n in enumerate(nk)],
                 set_aside=[dict(reading=n, rule=rule_of[n], why=aside[n]) for n in names if aside[n]],
+                set_aside_keys_of_the_lines=[dict(reading=n, rule=KEY_LINE_RULE, why=why) for n, why in sorted(R.aside.items()) if why == lay.KEY_REASON],          # never a reading: listed, not among `names`
                 classes_of_readings_not_known_at_the_tick=sorted({c[0] for c in cls.values() if c[0] != "known at the tick before the first step"}))
     (out / f"stack-readings-{tag}.json").write_text(json.dumps(meta))
     by_rule = collections.Counter(rule_of[n] for n in names if aside[n])
-    lines = dict(cells=n_cells, exceptions=len(exc_rows), slid_counts=len(slid_rows), readings_laid=len(nk), readings_set_aside=sum(by_rule.values()), set_aside_by_rule=dict(by_rule), moves=int(D.N))
+    lines = dict(cells=n_cells, exceptions=len(exc_rows), slid_counts=len(slid_rows), readings_laid=len(nk), readings_set_aside=sum(by_rule.values()), set_aside_by_rule=dict(by_rule), moves=int(D.N), key_fields_of_the_lines_set_aside=sum(1 for v in R.aside.values() if v == lay.KEY_REASON))
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     del D, R, Ck
     gc.collect()
@@ -570,7 +581,7 @@ def merge(out, kind, job="start", days=DAYS, laid=None):
                     w_exc.write_table(pa.table(cols_, schema=sch))
     w_exc.close()
     _w_csv(folder / f"stack-still-unexplained-{k_}-{job}.csv", csv_fields, unexplained)
-    set_aside = sorted({(d, s["reading"], s.get("rule", ""), s["why"]) for d in days for m in meta[d] for s in m["set_aside"]})
+    set_aside = sorted({(d, s["reading"], s.get("rule", ""), s["why"]) for d in days for m in meta[d] for s in m["set_aside"] + m["set_aside_keys_of_the_lines"]})
     _w_csv(folder / f"stack-set-aside-{k_}-{job}.csv", ("trade_day", "reading", "rule", "why"), set_aside)
     by_rule = {d: dict(collections.Counter(x[2] for x in set_aside if x[0] == d)) for d in days}
     return dict(cells=n_cells, readings=len(qual_rows), qualifying=sum(1 for r in qual_rows if r[6]), own_fact=own_n, constant=const_n, exceptions=n_exc_all, unexplained=len(unexplained),

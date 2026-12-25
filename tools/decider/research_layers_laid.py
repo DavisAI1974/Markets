@@ -28,7 +28,8 @@ the hour in Eastern, the settlement window) the cell's trades fall by their thir
 NOTHING IS DROPPED OR CALLED FAILED: a reading that shows no difference has its rows and the code 0; a reading constant on a whole trade day is listed in `research-layers-constants.csv` and
 counts as moving nothing there (its rows are still written, with `constant_on_days` in `research-layers-readings.csv`).
 A reading the same fact as another reading again (identical on every trade of every trade day) is named as that in `research-layers-readings.csv` (`same_fact_as`) and is not counted twice
-in the guards' counts (L3). A column that is an identifier and not a figure (`front_order_number`) is listed there with `not_laid`.
+in the guards' counts (L3). A column that is an identifier and not a figure (`front_order_number`) is listed there with `not_laid`, and so is every key field (`LINE_KEY_FIELDS`) of each of the three kinds of line, one line each,
+with the kind of line it stands in (`group`: wide, book or mbo).
 
     python3 -m tools.decider.research_layers_laid --rows-root /home/user/out/rows --layers <L1 folder> --out <a folder>
 """
@@ -59,6 +60,10 @@ LAID_MIN_TRADES = 15
 MEASURE_KEY = {"ticks": "third_by_ticks", "trades": "third_by_tape_trades", "seconds": "third"}
 KEYS = ("trade_day", "trade", "onset_position_on_tape", "tick_position_on_tape")
 NOT_FIGURES = ("front_order_number",)
+# THE KEY OF A LINE (what the lines of the moves file carry beside their figures to say WHICH move they belong to: `_key_extra` in research_layers_moves and the key of research_layers.lines_for): it names the move, it is NOT a reading of the
+# book, the MBO messages or the move's own columns. A key field laid as a reading would hand the move's own direction or kind in as a reading (for the job DIRECTION, the answer).
+LINE_KEY_FIELDS = KEYS + ("trade_side", "move", "move_kind", "move_direction", "move_number", "line_is_keyed_at")
+KEY_REASON = "the key of the line: it names the move, it is not a reading of the book, the messages or the move"
 AMOUNT_LABELS = ("low", "middle", "high", "none")
 MOVES = ("toward the shortest", "toward the longest")
 PAIRS = [(a, b) for a in DAYS for b in DAYS if a != b]
@@ -184,7 +189,8 @@ class Day:
         """{name: (kind, values)} with values over ALL trades (NaN / None where a trade has no line): amounts as float arrays, words as object arrays; and the names not laid."""
         out, aside = {}, {}
         for c in self.wide.columns:
-            if c in KEYS:
+            if c in LINE_KEY_FIELDS:
+                aside[c] = KEY_REASON
                 continue
             col = self.wide[c]
             if not _is_amount(col):
@@ -196,13 +202,15 @@ class Day:
                 v[self.row_of] = col.to_numpy(float)
                 out[c] = ("amount", _exact32(v))
         b = self.book
+        for kind_of_line, frame in (("book", b), ("mbo", self.mbo)):          # the key fields of the book and MBO lines: each its own line (the wide line's are named above, by their column)
+            aside.update({f"{kind_of_line} | {c}": KEY_REASON for c in frame.columns if c in LINE_KEY_FIELDS})
         rows = np.array([self.pos[int(t)] for t in b["trade"]])
         lv_all = b["level"].to_numpy()
         for side in ("B", "A"):
             sel = (b["side"] == side).to_numpy()
             r, lv = rows[sel], lv_all[sel]
             nl = int(lv.max()) + 1
-            for field in [c for c in b.columns if c not in KEYS + ("side", "level", "trade_side")]:
+            for field in [c for c in b.columns if c not in LINE_KEY_FIELDS + ("side", "level")]:
                 if field in NOT_FIGURES:
                     aside[f"book | {side} | level n | {field}"] = "an identifier, not a figure"
                     continue
@@ -651,7 +659,7 @@ def readings_listing(R, days, out):
                          what_it_is_kind="stands once for the trade day" if stands_once else "changes inside the trade day or is the clock and the calendar",
                          constant_on_days=" ".join(R.constant[n]), same_fact_as=R.same_fact_as.get(n, ""), not_laid=""))
     for n, why in sorted(R.aside.items()):
-        rows.append(dict(reading_number=-1, reading=n, kind="", group="book", what_it_is_kind="", constant_on_days="", same_fact_as="", not_laid=why))
+        rows.append(dict(reading_number=-1, reading=n, kind="", group="book" if n.startswith("book |") else "mbo" if n.startswith("mbo |") else "wide", what_it_is_kind="", constant_on_days="", same_fact_as="", not_laid=why))
     with open(out / "research-layers-readings.csv", "w", newline="") as fh:
         w = csv.DictWriter(fh, list(rows[0]), lineterminator="\n")
         w.writeheader()

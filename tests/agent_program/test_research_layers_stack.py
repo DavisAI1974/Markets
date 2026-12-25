@@ -320,3 +320,46 @@ def test_a_place_or_an_identifier_is_set_aside_and_an_age_a_duration_a_size_a_co
         if PLACE_OR_IDENTIFIER.search(f) and f not in lay.KEYS + ("tick_position_on_tape", "onset_position_on_tape"):
             assert f in lay.NOT_FIGURES, f                                   # the laying's own list of identifiers: front_order_number
     assert st.set_aside_rule("tick_is_trade_day_row") is None and "tick_is_trade_day_row" in wide     # a flag: laid (constant on the trade days, so the constant-reading guard names it)
+
+
+def test_no_key_field_of_a_line_is_a_reading_and_no_laid_reading_is_the_moves_direction_by_another_name(stacked):
+    layers, out, ran = stacked
+    for job in ("start", "direction"):
+        for d in DAYS:
+            meta = _readings_json(out, job, d)
+            assert not [r["reading"] for r in meta["readings"] if re.search(r"\| (move|move_direction|move_kind|move_number|trade_side|trade)$|^(move|move_kind|move_direction|move_number|trade_side)$", r["reading"])]
+            # EVERY key field of the START run's three kinds of line has its own line: exactly what a plain read of the parquet schemas gives
+            want = set()
+            for kind_of_line, prefix, tail in (("wide", "", ""), ("book", "book | ", "-book"), ("mbo", "mbo | ", "-mbo")):
+                files = sorted(layers.glob(f"research-layers-moves-{d}{tail}-part*.parquet"))
+                assert files
+                want |= {prefix + c for f in files for c in pq.read_schema(f).names if c in lay.LINE_KEY_FIELDS}
+                assert any(n.startswith(prefix) for n in want)
+            keyed = meta["set_aside_keys_of_the_lines"]
+            assert len(keyed) == len(want) and {s["reading"] for s in keyed} == want and {s["why"] for s in keyed} == {lay.KEY_REASON}
+            assert ran[(job, d)]["lines"]["key_fields_of_the_lines_set_aside"] == len(want)
+            with open(out / "afterwards" / "stack" / f"stack-set-aside-trade_leg-{job}.csv") as fh:
+                listed = [r for r in csv.DictReader(fh) if r["trade_day"] == d and r["why"] == lay.KEY_REASON]
+            assert len(listed) == len(want) and {r["reading"] for r in listed} == want
+    t1 = Path("/home/user/out/start/T1")
+    if not (t1 / "research-layers-moves-20231002-part000.parquet").exists():
+        pytest.skip("the real T1 files are not on this machine")
+    # on the real files (all the moves of the kind on each of the three trade days): a reading whose every value holds moves of one direction only, on every trade day
+    per = {}
+    for d in DAYS:
+        D, R = st.load(t1, d, KIND)
+        C, names, ks = st.code_matrix(R, D, "direction")
+        up = np.asarray(D.direction).astype(str) == "up"
+        found = set()
+        for j, n in enumerate(names):
+            if st.set_aside_rule(n):
+                continue
+            col = C[:, j].astype(np.int64)
+            cu, cd = np.bincount(col[up], minlength=int(ks[j])), np.bincount(col[~up], minlength=int(ks[j]))
+            if (cu + cd > 0).sum() > 1 and not ((cu > 0) & (cd > 0)).any():
+                found.add(n)
+        per[d] = found
+        del D, R, C
+    every_day = set.intersection(*per.values())
+    assert every_day <= set(st.DIRECTION_BY_ANOTHER_NAME[KIND]), sorted(every_day)        # any found is named by the rule: the check lists it
+    assert not any(st.set_aside_rule(n) is None and n not in st.DIRECTION_BY_ANOTHER_NAME[KIND] for n in every_day)
