@@ -496,3 +496,14 @@ def test_a_kind_with_no_start_on_a_trade_day_still_gets_its_file_and_is_said(tmp
     assert t.num_rows == 0 and {"rule", "rule_said", "direction", "start_position_on_tape", "exit_state_status"} <= set(t.column_names)
     assert "NO START: rule-CX04 has no start on 20231002" in (tmp_path / "ends-starts-READ-FIRST.txt").read_text()
     assert (tmp_path / "ends-starts-columns-rule-CX04.csv").is_file()
+
+
+def test_every_column_has_the_same_type_in_every_file_of_the_starts(built, tmp_path):
+    types = {}
+    for day, (_D, _starts, lines) in built.items():
+        for kind, cols in lines.items():
+            path = tmp_path / f"{kind}-{day}.parquet"
+            E.write_parquet(path, cols)
+            for field in pq.read_schema(path):
+                assert str(field.type) != "null", (kind, day, field.name)
+                assert types.setdefault(field.name, str(field.type)) == str(field.type), (kind, day, field.name, str(field.type), types[field.name])

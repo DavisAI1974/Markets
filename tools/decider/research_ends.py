@@ -902,8 +902,22 @@ def load(rows_root, day, t1):
     return D
 
 
+TEXT_NAMES = ("trade_day", "start_kind", "move_kind", "rule", "rule_said", "hump_had_ended_before_the_start_tick", "direction", "side", "start_row_action", "start_row_side", "size_at_start_tick", "size_at_origin",
+              "line_20s_at_start_tick", "dipole_60s_at_start_tick", "quote_hit_by_the_rows_trade", "hump_end_side", "start_tick_in_settlement_window")
+TEXT_ENDINGS = ("_status", "_in_settlement_window", "_stood_at_origin", "_direction", "_way_of_last_step", "_same_tick", "_same_event")
+
+
+def type_of(column):
+    """The type of a column of the one-line-a-start files, by its name: the same in every file, with or without a value in it."""
+    if column in TEXT_NAMES or column.endswith(TEXT_ENDINGS) or column.startswith(("cell_", "speed_word_")):
+        return pa.string()
+    if column.endswith(("_seconds", "seconds_since_last_step")) or column == "microseconds_start_to_origin":
+        return pa.float64()
+    return pa.int64()
+
+
 def write_parquet(path, cols):
-    pq.write_table(pa.table({c: [None if x == "" else x for x in v] for c, v in cols.items()}), path, compression="zstd")
+    pq.write_table(pa.table({c: pa.array([None if x == "" else x for x in v], type=type_of(c)) for c, v in cols.items()}), path, compression="zstd")
 
 
 READ_FIRST = """READ FIRST (research_ends, {part}). PROVISIONAL AND GROSS. Counts and one line a start; each trade day its own; nothing pooled, averaged or ranked; no rule, option, order, fill, spread,
