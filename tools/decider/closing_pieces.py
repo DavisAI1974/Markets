@@ -71,7 +71,11 @@ MADE = {
     f"{LINE_20S}.flow": "crypto_ng/tick.py:77-122 (the 20-second line's own reads), handed at the tick by tools/decider/feed_rows.py:277 (kind moment)",
     f"{LINE_20S}.moment_received_ns": "crypto_ng/tick.py:77-122 (the moment of a read), handed at the tick by tools/decider/feed_rows.py:277 (kind moment)",
     "rows.ends_exchange_event": "root/rows.py:56 (the stored row's flag of the last row of its exchange event)",
-    "run.origin_tick": "tools/decider/row_deciders.py:311 (Driver.advance): the last row of the opening tick's own exchange event, by the stored row's `ends_exchange_event`; carried as AtTick.origin_tick (not a stored column)",
+    "run.origin_tick": "tools/decider/row_deciders.py:314 (Driver.advance): the last row of the opening tick's own exchange event, by the stored row's `ends_exchange_event`; carried as AtTick.origin_tick (not a stored column)",
+    "journal.signal.rule": "paper_platform/session.py:418 and :1162 (`self.write(\"signal\", ...)`, the journal's signal row), carried to the tick as AtTick.signals_now",
+    "journal.signal.action": "paper_platform/session.py:418 and :1162 (the journal's signal row), carried to the tick as AtTick.signals_now",
+    "journal.signal.side": "paper_platform/session.py:418 and :1162 (the journal's signal row), carried to the tick as AtTick.signals_now",
+    "run.known_at_entry_of_the_programs_trades": "tools/kgraph/known_at.py:139 (the stored program's own trades are kept out of a packet); nothing of them is read",
 }
 
 
@@ -366,6 +370,32 @@ def _hold_state_has_ended(state):
     return "stay", "the hold state holds at this tick, or has not held since the origin", reading
 
 
+def _other_side_of(rule):
+    """The other side of a rule's start (his answer 3: the starts that lean against): up where the start is a sell, down where it is a buy."""
+    def says(state):
+        if state.signals_now is None:
+            return "no reading", NOT_CARRIED.format(what="the journal's signal rows"), {}
+        rows = [r for r in _signals(state, rule) if r.get("action") == "open"]
+        sides = {r.get("side") for r in rows} - {None}
+        reading = dict(rule=rule, starts=[dict(side=r.get("side"), trade_id=r.get("trade_id")) for r in rows])
+        if not sides:
+            return "no reading", f"no reading: no start of {rule} is among the signals this reading holds", reading
+        if len(sides) > 1:
+            return "no reading", f"no reading: starts of {rule} on both sides are among the signals this reading holds", reading
+        side = next(iter(sides))
+        word = {"buy": "down", "sell": "up"}[side]
+        return word, f"a start of {rule} on the {side} side is among the signals this reading holds: the other side is {word}", reading
+    says.__name__ = f"_other_side_of_{rule}"
+    return says
+
+
+_other_side_of_cl06, _other_side_of_cl15 = _other_side_of("CL06"), _other_side_of("CL15")
+
+
+def _other_side_of_the_program(state):
+    return "no reading", "no reading: the program's own trades are kept out of a packet by the known-at table", {}
+
+
 # ----------------------------------------------------------------------------------------------- the entries (research pieces 12 to 23)
 _SZ = ("rows.best_bid_size", "rows.best_ask_size")
 _RUNS = (f"{QUOTE_RUNS}.bid_run_direction", f"{QUOTE_RUNS}.ask_run_direction")
@@ -481,6 +511,27 @@ _put("hold_state_has_ended", "N-20 hold_state_end", ("exit",), _LINES + _ORIGIN,
      _hold_state_has_ended, (RESEARCH_FILE, 843, 843, "AT THE END OF THE HOLD STATE: with, CL10 up", "the main session"),
      "a trade closed where the hold state ends is closed near the end of the move",
      "the quote goes on the trade's way after the hold state has ended as often as against it")
+
+
+_SIGNALS = ("journal.signal.rule", "journal.signal.action", "journal.signal.side")
+_AGAINST = ("where a start leans against on all three research trade days, the other side of it is a start of its own, offered to the deciders and tested in paper "
+            "trades. " + NEW_ONLY_FOR_PAPER)
+_put("other_side_of_CL06_start", "the other side of CL06's start", ("entry",), _SIGNALS,
+     "N-20 (g): CL06's starts lean against their own direction (up: at the end of the hold state and at the end of the hump). " + _AGAINST,
+     "up where a CL06 start among the signals is a sell, down where it is a buy, no reading with no such start or with both sides",
+     _other_side_of_cl06, (RESEARCH_FILE, 844, 844, "AGAINST, CL06 up", "the main session"),
+     "the quote goes the way opposite to CL06's start to the ends N-20 counted", "the quote goes CL06's own way after its start as often as the other")
+_put("other_side_of_CL15_start", "the other side of CL15's start", ("entry",), _SIGNALS,
+     "N-20 (g): CL15's starts lean against their own direction (up: at the end of the hold state and at the end of the hump). " + _AGAINST,
+     "up where a CL15 start among the signals is a sell, down where it is a buy, no reading with no such start or with both sides",
+     _other_side_of_cl15, (RESEARCH_FILE, 844, 844, "and CL15 up", "the main session"),
+     "the quote goes the way opposite to CL15's start to the ends N-20 counted", "the quote goes CL15's own way after its start as often as the other")
+_put("other_side_of_the_programs_start", "the other side of the stored program's start", ("entry",), ("run.known_at_entry_of_the_programs_trades",),
+     "N-20 (g): the stored program's own starts lean against its direction at the end of the hold state, of the hump, of each move and of its own trade; its "
+     "trades are kept out of a packet by the known-at table, so the entry says no reading until that entry is changed, which is Greg's. " + _AGAINST,
+     "no reading: the program's own trades are kept out of a packet by the known-at table",
+     _other_side_of_the_program, (RESEARCH_FILE, 853, 853, "THE STORED PROGRAM'S OWN STARTS: AGAINST the program's direction", "the main session"),
+     "once its start may be handed at its tick, the quote goes the way opposite to it", "the quote goes the program's own way after its start as often as the other")
 
 
 # ----------------------------------------------------------------------------------------------- the 32 rules, from the rule files
@@ -709,6 +760,8 @@ TABLE = [
           why_not="a measure, not a piece: used as a base in pieces 16, 20 and 22; no per-tick column of the stored layers holds it at its tick (the 20-second flow sits on the step lines only)"),
 ]
 TABLE.append(_line("A4", "N-20's two ends counted from the origin: the end of the hump under way there, and the end of the hold state", ["hump_of_the_line_has_ended", "hold_state_has_ended"]))
+TABLE.append(_line("A6", "the other side of a start that leans against: CL06's, CL15's and the stored program's (no reading until the known-at table hands its starts)",
+                   ["other_side_of_CL06_start", "other_side_of_CL15_start", "other_side_of_the_programs_start"]))
 FRL_13 = ("the stacked-pair question and the pre-birth question (flow, momentum, dipole, exhaustion; 60 seconds before the start; the trade before and its tail); "
           "its dipole part is piece 23, the other parts have no reading on record")
 for _n, _what in (

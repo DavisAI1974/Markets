@@ -367,7 +367,8 @@ NEW_PIECES = ["size_larger_at_the_best_quotes", "quote_run_goes_on_with_the_larg
               "line_against_the_trade_once_the_dipole_is_with", "ticks_held_since_the_start", "line_on_the_other_side_at_the_start",
               "line_and_dipole_both_against_at_the_start", "dipole_against_at_the_start", "dipole_against_at_the_tick_before_the_start",
               "line_has_crossed_zero_since_the_start"]
-WIRING_PIECES = ["hump_of_the_line_has_ended", "hold_state_has_ended"]     # job A of the wiring build plan: A4, then A6
+WIRING_PIECES = ["hump_of_the_line_has_ended", "hold_state_has_ended", "other_side_of_CL06_start", "other_side_of_CL15_start",
+                 "other_side_of_the_programs_start"]                             # job A of the wiring build plan: A4, then A6
 
 
 @pytest.fixture(scope="module")
@@ -731,7 +732,7 @@ def test_p9_each_rule_entry_says_on_real_ticks_what_the_rules_say_table_holds_fo
 def test_p10_the_table_has_a_line_for_each_piece_and_question_every_named_entry_exists_and_each_reason_begins_with_one_of_its_four_phrases():
     from tools.decider import closing_options as co, closing_pieces as cp
     keys = [r["piece"] for r in cp.TABLE]
-    assert keys == [str(n) for n in range(12, 29)] + ["A4"] + [f"FRL {n}" for n in range(1, 21)], keys
+    assert keys == [str(n) for n in range(12, 29)] + ["A4", "A6"] + [f"FRL {n}" for n in range(1, 21)], keys
     every = {**co.REGISTER, **cp.PIECES}
     scratch = {}
     cp.register_rules(PLATFORM_RULES, into=scratch)

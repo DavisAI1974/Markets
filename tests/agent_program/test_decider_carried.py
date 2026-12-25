@@ -379,3 +379,42 @@ def test_a5_the_driver_takes_the_picking_by_name_the_default_is_run_9c738b13s_an
                dict(picking="picking_exit_state_alone", picked_exit="give_back")):
         with pytest.raises(ValueError):
             mk(**kw)
+
+
+# ======================================================================================================================= A6
+def test_a6_the_other_side_of_cl06_and_cl15_is_read_at_their_real_starts_and_says_no_reading_elsewhere(real):
+    """The starts are the rules-say table's own words for CL06 and CL15 at real ticks, each written as its journal signal row."""
+    d0, ticks, by = real
+    table = base_co._signals_from_the_table(ticks[:by[HUMP_TICK] + 1], base_co.PLATFORM_RULES)
+    d = _fresh(d0, ticks, 0)
+    found, done = {}, 1
+    for rule in ("CL06", "CL15"):
+        i, side = next((n, v) for n, t in enumerate(ticks[:by[HUMP_TICK] + 1]) for v in [table[t.position].get(f"{rule}__fires", "none")]
+                       if v in ("buy", "sell"))
+        found[rule] = (i, side)
+    for rule, (i, side) in sorted(found.items(), key=lambda x: x[1][0]):
+        for t in ticks[done:i + 1]:
+            d.advance(t)
+        done = max(done, i + 1)
+        d.on_event(_signal(ticks[i], len(d.signal_log) + 1, rule=rule, side=side, trade_id=f"{rule}-{i}"))
+        readings = {e["name"]: e for e in d._start[1]}
+        other = {"buy": "down", "sell": "up"}[side]
+        assert readings[f"other_side_of_{rule}_start"]["says"] == other, (rule, side, i)
+        program = readings["other_side_of_the_programs_start"]
+        assert program["says"] == "no reading" and program["reason"] == "no reading: the program's own trades are kept out of a packet by the known-at table"
+    d.advance(ticks[done])
+    d.on_event(_signal(ticks[done], len(d.signal_log) + 1, rule="CL11", side="buy", trade_id="x"))
+    readings = {e["name"]: e for e in d._start[1]}
+    for rule in ("CL06", "CL15"):
+        e = readings[f"other_side_of_{rule}_start"]
+        assert e["says"] == "no reading" and e["reason"] == f"no reading: no start of {rule} is among the signals this reading holds"
+
+
+def test_a6_the_other_side_takes_the_word_opposite_to_the_starts_on_both_sides(real):
+    d0, ticks, by = real
+    k = by[HUMP_TICK] - 300
+    for rule in ("CL06", "CL15"):
+        for side, other in (("buy", "down"), ("sell", "up")):
+            d = _fresh(d0, ticks, k)
+            d.on_event(_signal(ticks[k], 10, rule=rule, side=side))
+            assert next(e for e in d._start[1] if e["name"] == f"other_side_of_{rule}_start")["says"] == other

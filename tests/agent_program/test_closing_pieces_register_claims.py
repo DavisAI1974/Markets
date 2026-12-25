@@ -89,7 +89,7 @@ def test_w1_a_run_that_is_not_in_the_graph_is_refused_with_nothing_written(graph
     assert _digest(graph) == before and not out.exists()
 
 
-def test_w1_the_command_registers_all_79_claims_and_a_second_run_registers_nothing_new(graph):
+def test_w1_the_command_registers_all_82_claims_and_a_second_run_registers_nothing_new(graph):
     from tools.kgraph.ingest_agent_runs import agent_runs
     from tools.kgraph.store import GraphStore
     store = GraphStore(DATA, graph_dir=graph)
@@ -100,16 +100,16 @@ def test_w1_the_command_registers_all_79_claims_and_a_second_run_registers_nothi
     out = SCRATCH / "out"
     r = _run(graph, out)
     assert r.returncode == 0, (r.stdout[-800:], r.stderr[-800:])
-    assert "registered 79" in r.stdout and "refused 0" in r.stdout and "revised 0" in r.stdout and "unchanged 0" in r.stdout, r.stdout[-600:]
+    assert "registered 82" in r.stdout and "refused 0" in r.stdout and "revised 0" in r.stdout and "unchanged 0" in r.stdout, r.stdout[-600:]
     commit = subprocess.check_output(["git", "-C", str(MARKETS), "rev-parse", "HEAD"], text=True).strip()
     assert commit in r.stdout and hashlib.sha256((MARKETS / "tools/decider/closing_pieces.py").read_bytes()).hexdigest() in r.stdout
     claims = json.loads((out / "claims-ticket50-run489.json").read_text())
     lines = [json.loads(l) for l in (out / "register-output.jsonl").read_text().splitlines()]
-    assert len(claims) == len(lines) == 79 and all("refused" not in l for l in lines) and [l["entry"] for l in lines] == [c["entry"] for c in claims]
+    assert len(claims) == len(lines) == 82 and all("refused" not in l for l in lines) and [l["entry"] for l in lines] == [c["entry"] for c in claims]
     assert all(c["claim"]["code_commit"] == commit for c in claims)
     after_first = _digest(graph)
     r2 = _run(graph, out)
-    assert r2.returncode == 0 and "unchanged 79" in r2.stdout and "registered 0" in r2.stdout and "refused 0" in r2.stdout, r2.stdout[-600:]
+    assert r2.returncode == 0 and "unchanged 82" in r2.stdout and "registered 0" in r2.stdout and "refused 0" in r2.stdout, r2.stdout[-600:]
     assert _digest(graph) == after_first                        # nothing new written
 
 
