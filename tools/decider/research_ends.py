@@ -160,7 +160,7 @@ class Day(cases.DayTicks):
         return int(np.searchsorted(self.at, row["end_received_ns"], "right")) - 1
 
     def speed_at(self, k):
-        """The trades of the last 20 seconds at the line's last read at or before the start tick (known at the tick); None where there is none."""
+        """The size bought and sold in the last 20 seconds at the line's last read at or before the start tick (known at the tick); None where there is none."""
         r = self.reads["line-20s"]
         j = rcm.read_at_or_before_the_start(r["at"], r["pos"], int(self.at[k]), int(self.pos[k]))
         return None if j < 0 else r["bought"][j] + r["sold"][j]
@@ -282,7 +282,7 @@ def outcome_codes(status, change, known):
 
 # ====================================================================================================================== THE READINGS AT THE START TICK
 def readings(D, kind, R, starts):
-    """The readings known at each start tick and the cells of N-03, ST-01 (the tape's speed so far, placed two ways) and ST-03."""
+    """The readings known at each start tick and the cells of N-03, ST-01 (the tape's speed so far, placed two ways) and ST-03. The speed figure is the size bought and sold in the last 20 seconds."""
     n = len(starts)
     names = ["size_at_start_tick", "size_at_origin", "line_20s_at_start_tick", "dipole_60s_at_start_tick", "cell_n03", "cell_st03", "speed_figure_at_start_tick",
              "speed_word_among_program_so_far", "speed_word_among_own_kind_so_far", "cell_st01_speed_among_program_so_far", "cell_st01_speed_among_own_kind_so_far"]
@@ -410,7 +410,7 @@ def column_rows(kind, names):
         "dipole_60s_at_start_tick": (start, "the 60-second dipole's side at the start tick, with or against the trade"),
         "cell_n03": (start, "N-03's cell: the 20-second line's side & the dipole's side (own = with the trade, other = against)"),
         "cell_st03": (start, "ST-03's cell: the dipole's side at its last read before the start tick (own = with the trade)"),
-        "speed_figure_at_start_tick": (start, "trades bought and sold in the last 20 seconds at the line's last read at or before the start tick"),
+        "speed_figure_at_start_tick": (start, "the size bought and sold in the last 20 seconds (contracts traded, not a number of trades) at the line's last read at or before the start tick"),
         "speed_word_among_program_so_far": (program_when, "few | middle | many: placed among the stored program's trades of the trade day and direction up to this tick, by those trades' stored H-16 figures "
                                                           "(the line's last read of each start tick's own nanosecond, which can hold trades at later tape positions of that nanosecond)"
                                                           + ("; the program's own word as H-16 stored it" if kind == "program" else "; the start's own figure is speed_figure_at_start_tick")),

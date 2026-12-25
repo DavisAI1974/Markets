@@ -443,3 +443,24 @@ def test_the_hump_under_way_at_the_origin_is_on_the_20_second_lines_side_on_the_
                 if not ok:
                     wrong.append((kind, int(D.pos[t]), hump, said, float(v)))
         assert not wrong, (day, len(wrong), wrong)
+
+
+def test_the_speed_figure_is_the_size_traded_and_is_described_as_size(built):
+    """The figure against the stored tape trades: the sided trades up to the start tick (a program start stands on a trade) received in the 20 seconds before it. It is their SIZE, not their number."""
+    number_equals = (115, 106, 84)
+    for day, (D, starts, lines) in built.items():
+        t = pq.read_table(ROWS / day / "crypto-ng-tick" / f"crypto-ng-tick-tape-trades-{day}.parquet", columns=["position_on_tape", "received_time_ns", "size", "side"])
+        pos, at, size = (t.column(n).to_numpy() for n in t.column_names[:3])
+        sided = np.array([v is not None for v in t.column("side").to_pylist()])
+        L = lines["program"]
+        as_size, as_number = 0, 0
+        for n, start in enumerate(starts["program"]):
+            k = D.tick_of(start["position"])
+            in_span = sided & (pos <= D.pos[k]) & (at > D.at[k] - 20_000_000_000)
+            as_size += int(size[in_span].sum()) == L["speed_figure_at_start_tick"][n]
+            as_number += int(in_span.sum()) == L["speed_figure_at_start_tick"][n]
+        assert (as_size, as_number) == (len(starts["program"]), number_equals[BY_DAY[day]])
+    for kind, cols in built["20231002"][2].items():
+        text = {r["column"]: r["what"] for r in E.column_rows(kind, list(cols))}["speed_figure_at_start_tick"]
+        assert text.startswith("the size bought and sold in the last 20 seconds"), (kind, text)
+    assert "size bought and sold" in E.readings.__doc__
