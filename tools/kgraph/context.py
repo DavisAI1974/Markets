@@ -144,8 +144,8 @@ def build(store: GraphStore, task: str | None, budget_tokens: int | None = None,
         reached = sorted(set(hop1) | set(hop2))
     else:
         reached = sorted(claims)
-    # a claim that is an older copy of a research result kept in the one research file (marked by `research_home mark`) is not written as a line:
-    # it stays in the graph, addressable by its id, and the foot says how many of each document were left out and where the result is
+    # a claim that carries a mark of `research_home mark` (the test trade day's) is not written as a line: it stays in the graph, addressable by its id,
+    # and the foot says how many of each document were left out and why
     homed = research_home.kept(store)
     held_back = [c for c in reached if c in homed]
     reached = [c for c in reached if c not in homed]
@@ -283,19 +283,11 @@ def build(store: GraphStore, task: str | None, budget_tokens: int | None = None,
                     "a task that names them, or no task, brings them.")
     elif not held_back:
         foot.append("- No claim of the graph is left out of this text.")
-    # counted by WHY a claim is kept out: a result is read in the one file; a claim with a reason of its own (`kept_for` on its mark) is worded from that reason
-    by_doc: dict[str, int] = {}
+    # counted by WHY a claim is kept out: the reason is worded from the claim's own mark (`kept_for`, `kept_why`)
     by_why: dict[tuple[str, str, str], int] = {}     # (kept_for, the document, kept_why) -> claims
     for c in held_back:
-        d_, kept_for = doc_of(c), homed[c].get("kept_for")
-        if kept_for is None:
-            by_doc[d_] = by_doc.get(d_, 0) + 1
-        else:
-            k = (kept_for, d_, homed[c].get("kept_why") or "no reason is written on their mark")
-            by_why[k] = by_why.get(k, 0) + 1
-    for d_, n_ in sorted(by_doc.items()):
-        foot.append(f"- {n_} claims of {d_} are research results kept in {research_home.KEPT_IN} and are not written here; each is addressable by its id "
-                    "(`python3 -m tools.kgraph.grounding claim claim:<id>` follows it to its file and line), and the result is read in the one file.")
+        k = (homed[c].get("kept_for") or "no reason", doc_of(c), homed[c].get("kept_why") or "no reason is written on their mark")
+        by_why[k] = by_why.get(k, 0) + 1
     for (kept_for, d_, why), n_ in sorted(by_why.items()):
         lead = "name the test trade day and are kept out of every text" if kept_for == "test_day" else f"are kept out of this text ({kept_for})"
         foot.append(f"- {n_} claims of {d_} {lead}: {why}.")
