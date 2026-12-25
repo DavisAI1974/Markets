@@ -17,11 +17,11 @@ WHICH CLAIMS, decided from the files themselves (no list is typed here):
   NEVER MARKED (left, listed with the reason, and in every text as it is): a claim whose `said_by` names Greg in any form, or whose text or quote names him, or
   whose kind is a decision; and every claim whose kind is not a RESULT: only `measurement` is taken as one.
 
-  python3 -m tools.kgraph.research_home mark [--data D] [--graph-dir G] [--list FOLDER]
+  python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] mark [--list FOLDER]
       refuses until the one file has been read into the graph at its current commit (so no result is ever without a home in the text); makes the marks;
       prints how many it marked for each document; writes the list (one JSON line each) to FOLDER/research-home-marks-<n>.jsonl. Run again it writes no
-      link and no new list (the same marks, no doubles).
-  python3 -m tools.kgraph.research_home list [--data D] [--graph-dir G]     what would be marked, and what is left and why; writes nothing
+      link and no new list (the same marks, no doubles). A document it cannot read, or whose path is gone, is printed and listed with its count of claims.
+  python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] list     what would be marked, and what is left and why; writes nothing
 """
 
 from __future__ import annotations

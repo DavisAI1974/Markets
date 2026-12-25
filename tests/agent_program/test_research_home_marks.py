@@ -239,6 +239,23 @@ def test_g_one_a_text_for_a_task_that_reaches_marked_claims_holds_none_of_them_a
     pytest.skip("none of the three tasks reaches a marked claim in this graph")
 
 
+def test_every_command_of_the_docstring_is_one_the_program_accepts(monkeypatch):
+    """Each command line of research_home's docstring, its placeholders filled and its brackets taken as given, is read by the program's own parser."""
+    class Read(Exception):
+        pass
+
+    def stop(*a, **k):
+        raise Read
+
+    monkeypatch.setattr(research_home, "GraphStore", stop)
+    lines = [l.strip() for l in research_home.__doc__.splitlines() if l.strip().startswith("python3 -m tools.kgraph.research_home")]
+    assert len(lines) == 2
+    for l in lines:
+        command = re.split(r"\s{3,}", l)[0].replace("[", " ").replace("]", " ")          # what follows three spaces is a remark, not the command
+        with pytest.raises(Read):
+            research_home.main(command.split()[3:])
+
+
 # ---- the one file's pieces for the readers: the tables (G-ONE, point 4) ----
 def test_g_one_every_table_row_of_the_one_file_can_carry_a_quote_and_the_tables_are_cut_between_rows_with_their_heads_shown(world, tmp_path):
     store, dirs, root = world
