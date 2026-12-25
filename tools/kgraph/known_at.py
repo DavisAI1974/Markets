@@ -14,7 +14,7 @@ Kinds (the six the file uses):
               row has one; with `strict` the row is placed only when its instant is strictly before the signal's nanosecond. A row
               with no such time goes to the afterwards layer.
   afterwards  kept, joined to every decision, out of the packet a decider reads at the instant.
-  out         the crypto and ng program's own trades: out of the packet and out of the afterwards layer.
+  out         made with the crypto and ng program's fill rule or its fees: out of the packet and out of the afterwards layer.
 """
 
 SOURCE_COMMIT = "f17a096ae3c3eb18bd008ce3b6ac43799307a632"
@@ -134,14 +134,18 @@ ENTRIES = (
          shown_by="scout run 236, ../scout-20261124/SCOUT_RUN_236_TICKET_38_UNREAD_LAYERS.md, item 4: crypto_ng/tick.py:146-155: the furthest read is strictly before the mark read. Whether a turn mark (made with the program's turn amount) is a strategy input stays his"),
     dict(layer='crypto-ng-tick-turns', columns={'names': ('what_became_of_it',)}, kind='afterwards', time=None, pos=None, strict=False, via_rows=False, note='',
          shown_by='root/crypto_ng_tick.py:439 with crypto_ng/tick.py:187-223: set from what came later'),
-    dict(layer='crypto-ng-tick-turns', columns={'names': ('program_trade',)}, kind='out', time=None, pos=None, strict=False, via_rows=False, note='',
-         shown_by='root/crypto_ng_tick.py:434, :439'),
-    dict(layer='crypto-ng-tick-program-trades', columns='ALL', kind='out', time=None, pos=None, strict=False, via_rows=False, note='',
-         shown_by='root/crypto_ng_tick.py:447-458'),
-    dict(layer='crypto-ng-tick-tape-trades', columns={'names': ('position_on_tape', 'received_time_ns', 'side', 'size', 'price', 'read_20s', 'flow_20s_before', 'flow_20s_at')}, kind='tick', time='received_time_ns', pos='position_on_tape', strict=False, via_rows=False, note='',
-         shown_by='root/crypto_ng_tick.py:476-486'),
-    dict(layer='crypto-ng-tick-tape-trades', columns={'names': ('program_trade_under_way', 'starts_program_trade', 'ends_program_trade')}, kind='out', time=None, pos=None, strict=False, via_rows=False, note='',
-         shown_by='root/crypto_ng_tick.py:463-474, :490'),
+    dict(layer='crypto-ng-tick-turns', columns={'names': ('program_trade',)}, kind='afterwards', time=None, pos=None, strict=False, via_rows=False, note='',
+         shown_by='root/crypto_ng_tick.py:434, :439: the trade the turn started, known at its onset, later than the mark the row is placed by; read by reviewer run 1018 (2026-12-25), section 3'),
+    dict(layer='crypto-ng-tick-program-trades', columns={'names': ('trade', 'side', 'turn', 'turn_received_ns', 'onset_position_on_tape', 'onset_received_ns', 'onset_read_20s', 'program_dive_depth', 'program_lean_flip', 'seconds_from_the_open_to_the_onset')}, kind='tick', time='onset_received_ns', pos='onset_position_on_tape', strict=False, via_rows=False, note='',
+         shown_by='crypto_ng/tick.py:133-155, :196-209, :234-238; root/crypto_ng_tick.py:447-455; read by reviewer run 1018 (2026-12-25), section 3'),
+    dict(layer='crypto-ng-tick-program-trades', columns={'names': ('ended', 'end_position_on_tape', 'end_received_ns', 'length_seconds', 'program_swing_bps', 'program_lean_close')}, kind='afterwards', time=None, pos=None, strict=False, via_rows=False, note='',
+         shown_by="crypto_ng/tick.py:180-185, :214-229, :239-244: made at the trade's end, later than the onset the row is placed by; read by reviewer run 1018 (2026-12-25), section 3"),
+    dict(layer='crypto-ng-tick-program-trades', columns={'names': ('program_open_px', 'program_close_px', 'program_close_maker', 'program_gross_bps', 'program_net_bps')}, kind='out', time=None, pos=None, strict=False, via_rows=False, note='',
+         shown_by='the fill rule and the fees: crypto_ng/tick.py:105-111, :179-184, :200, :215, :223-227; root/crypto_ng_tick.py:402; read by reviewer run 1018 (2026-12-25), section 3'),
+    dict(layer='crypto-ng-tick-tape-trades', columns={'names': ('position_on_tape', 'received_time_ns', 'side', 'size', 'price', 'read_20s', 'flow_20s_before', 'flow_20s_at', 'starts_program_trade', 'ends_program_trade')}, kind='tick', time='received_time_ns', pos='position_on_tape', strict=False, via_rows=False, note='',
+         shown_by='root/crypto_ng_tick.py:463-464, :476-490; crypto_ng/tick.py:202-229: each known at that row; read by reviewer run 1018 (2026-12-25), section 3'),
+    dict(layer='crypto-ng-tick-tape-trades', columns={'names': ('program_trade_under_way',)}, kind='afterwards', time=None, pos=None, strict=False, via_rows=False, note='',
+         shown_by='root/crypto_ng_tick.py:465-473 with crypto_ng/tick.py:217-227: at some rows set by a turn mark that comes later; read by reviewer run 1018 (2026-12-25), section 3'),
     dict(layer='trade-renders-index', columns='ALL', kind='out', time=None, pos=None, strict=False, via_rows=False, note='',
          shown_by='scout run 236, ../scout-20261124/SCOUT_RUN_236_TICKET_38_UNREAD_LAYERS.md, item 10: root/trade_renders.py:359-366: one picture for every trade of the program'),
     dict(layer='leg-renders-index', columns={'except_names': ('render', 'picture_first_ns', 'picture_last_ns')}, kind='end', time='ended_known_received_ns', pos='ended_known_position', strict=False, via_rows=False, note='',
@@ -170,8 +174,8 @@ ENTRIES = (
          shown_by='reviewer run 286, F2: root/trade_legs.py:119-120, :173-175: these two come from the rule functions price_stretches and print_legs run over the whole trade day'),
 )
 
-# ---- builder run 1010 (2026-12-25, ticket 44): PROPOSED, NOT YET READ BY THE REVIEWER. The layers that had no entry (all stored under
-# afterwards/). ENTRIES below mirrors the lines this run proposes for `changes` of SOURCE_FILE; SOURCE_COMMIT is the file as it was.
+# ---- builder run 1010 (2026-12-25, ticket 44), read by reviewer run 1018 (2026-12-25). The layers that had no entry (all stored
+# under afterwards/). ENTRIES below mirrors the lines of 2026-12-25 of `changes` of SOURCE_FILE.
 
 # whole layers kept afterwards, by the sentence each rests on
 _AFTERWARDS_20261225 = (
@@ -390,28 +394,28 @@ _AFTERWARDS_20261225 = (
 # (layer, kind, time, pos, via_rows, the columns in the packet, what shows it, the sentence its other columns rest on)
 _IN_PACKET_20261225 = (
     ('research-cases-price.csv', 'tick', None, 'start_position_on_tape', True, (
-        'trade_day', 'trade', 'side', 'direction', 'start_position_on_tape', 'price_step', 'best_bid_at_start', 'best_ask_at_start', 'cell_size', 'cell_n03', 'cell_st01',
-    ), "tools/decider/research_cases.py:1094-1113 (row of the start tick k) and :1262-1268; price_step :1009-1012 is read over the whole trade day's prices",
+        'trade_day', 'trade', 'side', 'direction', 'start_position_on_tape', 'best_bid_at_start', 'best_ask_at_start', 'cell_size', 'cell_n03', 'cell_st01',
+    ), "tools/decider/research_cases.py:1094-1113 (row of the start tick k) and :1262-1268",
         'root-rows-20231017:afterwards/cases-20261225/README.md:4: every table here is counted against what came after the tick'),
     ('research-cases-starts-hump-start', 'tick', None, 'start_position_on_tape', True, (
-        'trade_day', 'start_kind', 'hump', 'direction', 'start_position_on_tape', 'price_step', 'best_bid_at_start', 'best_ask_at_start', 'cell_size', 'cell_ex', 'cell_dp',
+        'trade_day', 'start_kind', 'hump', 'direction', 'start_position_on_tape', 'best_bid_at_start', 'best_ask_at_start', 'cell_size', 'cell_ex', 'cell_dp',
         'cell_n03',
-    ), 'tools/decider/research_cases.py:1391-1395, :1398-1412 (the row of the start tick k), :1429-1431; price_step :1009-1012',
+    ), 'tools/decider/research_cases.py:1391-1395, :1398-1412 (the row of the start tick k), :1429-1431',
         'root-rows-20231017:afterwards/cases-20261225/README.md:4: every table here is counted against what came after the tick'),
     ('research-cases-starts-move-first-step', 'tick', None, 'start_position_on_tape', True, (
-        'trade_day', 'start_kind', 'move_number', 'move_kind', 'direction', 'start_position_on_tape', 'price_step', 'best_bid_at_start', 'best_ask_at_start', 'cell_size',
+        'trade_day', 'start_kind', 'move_number', 'move_kind', 'direction', 'start_position_on_tape', 'best_bid_at_start', 'best_ask_at_start', 'cell_size',
         'cell_ex', 'cell_dp', 'cell_n03',
-    ), 'tools/decider/research_cases.py:1348-1368, :1398-1412 (the row of the start tick k), :1429-1431; price_step :1009-1012',
+    ), 'tools/decider/research_cases.py:1348-1368, :1398-1412 (the row of the start tick k), :1429-1431',
         'root-rows-20231017:afterwards/cases-20261225/README.md:4: every table here is counted against what came after the tick'),
     ('research-cases-starts-move-second-step', 'tick', None, 'start_position_on_tape', True, (
-        'trade_day', 'start_kind', 'move_number', 'move_kind', 'direction', 'start_position_on_tape', 'price_step', 'best_bid_at_start', 'best_ask_at_start', 'cell_size',
+        'trade_day', 'start_kind', 'move_number', 'move_kind', 'direction', 'start_position_on_tape', 'best_bid_at_start', 'best_ask_at_start', 'cell_size',
         'cell_ex', 'cell_dp', 'cell_n03',
-    ), 'tools/decider/research_cases.py:1348-1370, :1398-1412 (the row of the start tick k), :1429-1431; price_step :1009-1012',
+    ), 'tools/decider/research_cases.py:1348-1370, :1398-1412 (the row of the start tick k), :1429-1431',
         'root-rows-20231017:afterwards/cases-20261225/README.md:4: every table here is counted against what came after the tick'),
     ('research-cases-starts-rule-opening', 'tick', None, 'start_position_on_tape', True, (
-        'trade_day', 'start_kind', 'rule', 'rule_said', 'direction', 'start_position_on_tape', 'price_step', 'best_bid_at_start', 'best_ask_at_start', 'cell_size', 'cell_ex',
+        'trade_day', 'start_kind', 'rule', 'rule_said', 'direction', 'start_position_on_tape', 'best_bid_at_start', 'best_ask_at_start', 'cell_size', 'cell_ex',
         'cell_dp', 'cell_n03',
-    ), 'tools/decider/research_cases.py:1373-1388, :1398-1412 (the row of the start tick k), :1429-1431; price_step :1009-1012',
+    ), 'tools/decider/research_cases.py:1373-1388, :1398-1412 (the row of the start tick k), :1429-1431',
         'root-rows-20231017:afterwards/cases-20261225/README.md:4: every table here is counted against what came after the tick'),
     ('research-cases.csv', 'tick', None, 'onset_position_on_tape', True, (
         'trade_day', 'trade', 'side', 'direction', 'onset_position_on_tape', 'n03_ticks_cell', 'n03_trades_cell', 'n03_seconds_cell', 'st03_ticks_cell', 'st03_trades_cell',
@@ -742,7 +746,7 @@ ENTRIES += tuple(e for layer, kind, time, pos, via_rows, names_, shown, why in _
 
 # R3: every one of its 114 columns reads nothing past its tick (builder run 1010; a reviewer confirms before anything is placed)
 ENTRIES += (dict(layer='calc-rules_say', columns='ALL', kind='tick', time='received_time_ns', pos='position_on_tape', strict=False, via_rows=False, note='',
-                 shown_by='every one of the 114 columns is made from this tick and what came before it: tools/decider/rules_say.py:89-176 with paper_platform/inputs.py:65-102, cl_rules_from_files.py, cl_facts.py, rulebook.py, fed in place order by tools/decider/row_feed.py:167-189; column by column in r3-rules-say-columns.csv of builder run 1010. NOT YET CONFIRMED BY A REVIEWER'),)
+                 shown_by='every one of the 114 columns is made from this tick and what came before it: tools/decider/rules_say.py:89-176 with paper_platform/inputs.py:65-102, cl_rules_from_files.py, cl_facts.py, rulebook.py, fed in place order by tools/decider/row_feed.py:167-189; column by column in r3-rules-say-columns.csv of builder run 1010. Read by reviewer run 1018 (2026-12-25)'),)
 
 # The sections of the stored rows' 408 columns as the daily sheet names them (ROOT_short_stretch_20231002_0900.xlsx, sheet
 # COLUMNS, column Section), copied from markets-data commit 4f228270.

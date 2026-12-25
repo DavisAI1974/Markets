@@ -520,12 +520,11 @@ def planes_named(store, day, platform_dir):
 # A layer keyed only by a position on the tape gets its time from the stored rows at that position. The rows of the Sunday
 # start-up and of the 17:00 to 18:00 stretch are named, never handed over. A question's folder holds, for the rows made known
 # since the previous question, every column of the group that goes to the packet (`planes_since.json`); the groups the table sends
-# to the afterwards layer are in the afterwards file; the program's own trades are in neither.
+# to the afterwards layer are in the afterwards file; those made with the program's fill rule or its fees are in neither.
 
 EPOCH_LO, EPOCH_HI = 10**18, 25 * 10**17
 FOUR_TRADE_DAYS = ("2023-10-02", "2023-10-03", "2023-10-17", "2023-10-18")
-PLANE_OUT_WHY = ("the crypto and ng program's own trades, prices and maker marks: observation and verification only (CLAUDE.md, "
-                 "Greg 2026-11-23), not a strategy input unless he says; in neither the packet nor the afterwards file")
+PLANE_OUT_WHY = ("made with the crypto and ng program's fill rule or its fees: in neither the packet nor the afterwards file")
 PLANE_AFTERWARDS_WHY = ("known only afterwards or at no time the row holds (known_at.py, ticket 38): kept whole in the afterwards "
                         "file, joined to every decision, never in this packet")
 PLANE_STRETCH_WHY = ("rows of the Sunday start-up and of the 17:00 to 18:00 Eastern stretch are named and never handed over (only "
@@ -996,7 +995,7 @@ def plane_afterwards(src, day, moment, ps, position=None):
     `afterwards:plane:<layer>:<n>`: the rows not placed at the signal's tick (later, or with no time, or of the start-up and
     stretches) as [start, end) runs, the columns of the layer's afterwards group (for EVERY row of the layer), and, where the
     layer is small, those cells copied; where copying would be large, the branch, the stored file and the rows by position
-    instead, and it says so. The program's own trades are in no entry: they are named in the foot."""
+    instead, and it says so. Columns made with the program's fill rule or its fees are named in the foot."""
     import numpy as np
     out = {}
 
@@ -1029,7 +1028,7 @@ def plane_afterwards(src, day, moment, ps, position=None):
     for key, rows, why in ps["not_placed"]:
         lay = plane_layer(src, ps["commit"], key, [p for p in () ] or _paths_of(src, ps, key)) if rows is not None else None
         if why == PLANE_OUT_WHY:
-            continue                                     # the program's own trades: in neither place, named in the foot
+            continue                                     # the program's fill rule or fees: in neither place, named in the foot
         e = {"id_prefix": f"afterwards:plane:{key}:", "rows_after": rows, "row_numbers": None, "row_range": None,
              "row_ranges": [[0, rows]] if rows else [], "first_known_at_ns": None, "why_not_placed": why,
              "source": {"commit": ps["commit"]}}
@@ -1335,8 +1334,8 @@ def build(journal_rows, sequence, budget=None, *, store, platform_dir=None, tria
                            "decision may name any id plane:<layer>:<row number> of a placed row.")
                 kept = [f"{k} ({len(i['columns_afterwards'])}+{len(i['columns_out'])})"
                         for k, i in ps["layers"].items() if i["columns_afterwards"] or i["columns_out"]]
-                out.append("- columns of a placed layer not in this packet (afterwards columns + the program's own): the afterwards "
-                           "group is kept whole in the afterwards file and joined to every decision, the program's own are in "
+                out.append("- columns of a placed layer not in this packet (afterwards columns, and those made with the program's fill rule or fees): the afterwards "
+                           "group is kept whole in the afterwards file and joined to every decision, those made with the fill rule or fees are in "
                            "neither: "
                            + (", ".join(kept) or "none") + ".")
                 stretched = [k for k, i in ps["layers"].items() if i["excluded_rows_by_the_moment"]]
