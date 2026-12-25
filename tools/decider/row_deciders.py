@@ -42,10 +42,21 @@ from tools.decider import closing_options as co
 from tools.decider import closing_pieces as cp
 from tools.decider import row_feed as rf
 from tools.decider.programs import decider_v2
+from tools.decider.programs import decider_take_where_readable
 from tools.kgraph import known_at as ka
 from tools.kgraph import signal_packet as sp
 
 BY = "decider_v2 from the stored rows"
+# THE DECIDER PROGRAMS, chosen by name (D2); the first is the default. Each is one function `decide(packet)`.
+PROGRAMS = {"decider_v2": decider_v2, decider_take_where_readable.NAME: decider_take_where_readable}
+DEFAULT_PROGRAM = "decider_v2"
+
+
+def program_named(name):
+    """The program module of this name; anything else is refused when the run is set up."""
+    if name not in PROGRAMS:
+        raise ValueError(f"no decider program is named {name!r}: the programs are {', '.join(PROGRAMS)}")
+    return PROGRAMS[name]
 RESEARCH = "calc-research_columns"
 LINE_READS = "crypto-ng-tick-line-20s"      # the 20-second line's own reads (kind moment), handed at the tick by the walk
 ROWS_USED = ("best_bid", "best_ask", "best_bid_size", "best_bid_orders", "best_ask_size", "best_ask_orders", "price", "side", "action")
@@ -198,7 +209,7 @@ def carried_places(state):
 
 
 class Decider:
-    """The platform's `decider`: `.ask(question)` -> the answer. The second decider's program, as it stands."""
+    """The platform's `decider`: `.ask(question)` -> the answer. The program the driver was set up with (default decider_v2, as it stands)."""
 
     def __init__(self, driver):
         self.d = driver
@@ -215,6 +226,7 @@ class Decider:
         guard = [] if tick is not None and all(tick.row[c] == fed[c] for c in rf.BOOK_COLUMNS) else ["the tick's row is not the row the feed made the message from"]
         if tick is None:
             answer, packet, problems, counts, size = dict(action="none", reason="no row before this timer signal"), None, ["no row"], None, 0
+            conditions = None
         else:
             columns_in_packet_kind("rows", ROWS_USED)
             columns_in_packet_kind(RESEARCH, ("exhaustion_20s", "dipole_60s"))
@@ -225,10 +237,13 @@ class Decider:
             if problems:
                 answer = dict(action="none", reason="the guard refused the question: " + "; ".join(problems[:3]))
             else:
-                program = decider_v2.decide(packet)
-                answer = dict(action=program["action"], why=program["why"], asked_at_sequence=sequence, by=BY,
+                program = d.program.decide(packet)
+                answer = dict(action=program["action"], why=program["why"], asked_at_sequence=sequence, by=d.by,
                               packet=dict(sha256=hashlib.sha256(json.dumps(packet, sort_keys=True, default=str, separators=(",", ":")).encode()).hexdigest(),
                                           tokens=0))     # the platform wants {sha256, tokens}; no model reads this packet: tokens 0
+            conditions = None
+            if getattr(d.program, "READS_THE_CONDITIONS", False) and not problems:
+                conditions = d.condition_readings(sig, packet, tick, before)
         ns = time.perf_counter_ns() - started
         d.decider_ns += ns
         # P7: the platform's answer row cannot hold the lines the answer rested on (its keys are fixed), so the page reads them
@@ -237,7 +252,8 @@ class Decider:
         d.session.write("decider reading", start_readings=start, signal_sequence=sequence, rule=question["rule"], trade_id=question["trade_id"],
                         answer=answer.get("action"), rests_on=[] if packet is None or problems else list(program["rests_on"]),
                         timer_signal=timer, marked=marked, row_named=None if tick is None else tick.position,
-                        row_fingerprint=None if tick is None else fingerprint(tick.row), guard_problems=problems, by=BY)
+                        row_fingerprint=None if tick is None else fingerprint(tick.row), guard_problems=problems, by=d.by,
+                        **({} if conditions is None else dict(conditions=conditions)))
         d.signals.append(dict(
             sequence=sequence, rule=question["rule"], side=question["side"], trade_id=question["trade_id"],
             tape_received_ns=question["tape_received_ns"], timer_signal=timer, row_named=None if tick is None else tick.position,
@@ -246,7 +262,7 @@ class Decider:
             rests_on=None if packet is None or problems else program["rests_on"],
             counts=counts, question_bytes=size, lines=None if packet is None else
             [dict(source=l["source"], known_at_ns=l["known_at_ns"], row_kind=l.get("row_kind")) for l in packet["lines"]],
-            decider_ns=ns, entry_readings=start))
+            decider_ns=ns, entry_readings=start, **({} if conditions is None else dict(conditions=conditions))))
         return answer
 
 
@@ -254,7 +270,11 @@ class Driver:
     """The tick-by-tick side of the run: the walk (known-at handing), the venue's position, the journal rows since the tick
     before, the second decider, one record line per tick."""
 
-    def __init__(self, rows_folder, trade_day, from_ns, to_ns, feed, source, scratch=None, picking=co.DEFAULT_PICKING, picked_exit=None):
+    def __init__(self, rows_folder, trade_day, from_ns, to_ns, feed, source, scratch=None, picking=co.DEFAULT_PICKING, picked_exit=None,
+                 program=DEFAULT_PROGRAM):
+        # THE PROGRAM asked at a start, by name (the default: decider_v2); a name that is not one is refused here
+        self.program_name, self.program = program, program_named(program)
+        self.by = f"{program} from the stored rows"
         # HOW THE DECIDER PICKS, chosen by name (the default: run 9c738b13's); a name that is not one is refused here, never at a tick
         self.picking_name, self.picked_exit = picking, picked_exit
         self.picking_text, self.pick = co.picking(picking, picked_exit, cp.exit_option_names)
@@ -400,6 +420,21 @@ class Driver:
             self.start_ns += time.perf_counter_ns() - began
         self._start = (signal["sequence"], readings)
         return readings
+
+    def condition_readings(self, signal, packet, tick, before):
+        """THE SEVEN CONDITIONS OF THE SECOND DECIDER at a start, each read as the piece of the options register it is, in decide()'s order:
+        journaled beside the start and skipping nothing. The packet's own signal line and state lines are the ones decide() would read."""
+        quote = {k: signal.get(v) for k, v in (("best_bid", "bid"), ("best_offer", "ask"))}
+        state = co.AtTick(question=dict(rule=signal["rule"], side={"buy": "long", "sell": "short"}.get(signal.get("side")),
+                                        trade_id=signal.get("trade_id"), **quote),
+                          tick=tick, before_tick=before, lines=packet["lines"], rule_spec=self._rule_spec(signal["rule"]),
+                          stretch_end_ns=self.to_ns)
+        out = []
+        for name in co.PROGRAM_ORDER:
+            o = co.REGISTER[name]
+            says, reason, reading = o.says(state)
+            out.append(dict(name=o.name, label=o.label, says=says, reason=reason, read=list(o.reads), reading=reading))
+        return out
 
     def _rule_spec(self, rule):
         if self._catalogue is None:

@@ -75,3 +75,119 @@ def test_d4_every_question_holds_every_level_of_the_book_at_its_tick_and_the_gua
         assert state["book"]["bid"][0]["price"] == state["inputs"]["tick"]["bid"] and state["book"]["ask"][0]["price"] == state["inputs"]["tick"]["ask"]
         assert sp.state_sha256(state) == row["state_sha256"], "job C's hash is the platform's with the book in the state"
     print("D4: questions", len(journal), "all with the book; levels bid", sorted({r["book_levels_bid"] for r in journal.values()}))
+
+
+# ================================================================================================= D2 which starts send an order
+PROGRAM = "decider_take_where_readable"
+
+
+def _refused(folder, tmp_path, *more):
+    """The run program set up with `more` on a rows folder that does not exist: a refusal at set-up comes before any row is read."""
+    data = base._scratch_data(tmp_path / f"data{len(list(tmp_path.iterdir()))}")
+    go = base._check_go(tmp_path, given_by="a check of test_wiring_job_d.py")
+    cmd = [sys.executable, "-m", base.RUN_PROGRAM, *_argv(tmp_path / "no-rows-here", data, go, *more)]
+    r = base._run(cmd)
+    assert r.returncode != 0 and not (data / "paper-trading").exists(), (more, r.returncode)
+    return r.stderr
+
+
+def test_d2_a_name_that_is_not_an_option_is_refused_at_set_up_before_a_row_is_read(folder, tmp_path):
+    for more, word in ((("--order-rules", "CL14,CL99"), "no rule is named 'CL99'"), (("--order-rules", " , "), "names no rule"),
+                       (("--program", "decider_v3"), "no decider program is named 'decider_v3'"),
+                       (("--picking", "picking_best"), "no picking is named 'picking_best'"),
+                       (("--picking", "picking_one_named_exit"), "is not among the exit options"),
+                       (("--picking", "picking_one_named_exit", "--picked-exit", "o9"), "'o9' is not among the exit options"),
+                       (("--picked-exit", "o4_step_against"), "takes no exit's name")):
+        said = _refused(folder, tmp_path, *more)
+        assert word in said, (more, said[-600:])
+
+
+def _packets(work, folder, *more):
+    """A platform run of at most 50 rows with every packet the program was asked kept (real packets of real stored rows)."""
+    from tools.decider import row_deciders as rd
+    packets, was = [], rd.build_packet
+
+    def build(sig, prior, run, tick, before, marked=None):
+        out = was(sig, prior, run, tick, before, marked)
+        packets.append((sig["sequence"], out))
+        return out
+
+    rd.build_packet = build
+    try:
+        return dict(_in_process(folder, work, *more), packets=packets)
+    finally:
+        rd.build_packet = was
+
+
+@pytest.fixture(scope="module")
+def noskip_run(folder, tmp_path_factory):
+    return _packets(tmp_path_factory.mktemp("noskip"), folder, "--program", PROGRAM, "--picking", "picking_exit_state_alone")
+
+
+def test_d2_the_default_is_every_rule_and_decider_v2(default_run):
+    header = default_run["header"]
+    assert header["order_rules"].startswith("every rule") and header["answers_off"] is None
+    assert header["decider_program"] == "decider_v2" and header["picking"] == "picking_as_run_9c738b13" and header["picked_exit"] is None
+    assert header["go"]["rows_at_most"] == base.FIRST
+    assert {r["by"] for r in default_run["rows"] if r["kind"] == "decider reading"} == {"decider_v2 from the stored rows"}
+    assert not any("conditions" in r for r in default_run["rows"] if r["kind"] == "decider reading")
+
+
+def test_d2_the_program_that_does_not_skip_takes_every_readable_start_and_journals_the_seven_conditions(noskip_run):
+    from tools.decider import closing_options as co
+    from tools.decider.programs import decider_v2
+    header, rows = noskip_run["header"], noskip_run["rows"]
+    assert header["decider_program"] == PROGRAM and header["picking"] == "picking_exit_state_alone"
+    readings = [r for r in rows if r["kind"] == "decider reading"]
+    assert readings and {r["by"] for r in readings} == {f"{PROGRAM} from the stored rows"}
+    # the first packet built for a signal is the one the decider was asked with (a later hold call builds its own, at its own tick)
+    packets = dict(reversed(noskip_run["packets"]))
+    for r in readings:
+        assert not r["guard_problems"] and r["answer"] == "take"
+        assert [c["name"] for c in r["conditions"]] == list(co.PROGRAM_ORDER)
+        assert all(c["says"] in co.SAYS and c["reason"] for c in r["conditions"])
+        # the seven sayings are decide()'s own conditions: the first that says close is the tag decider_v2 answers the same packet with
+        whole = decider_v2.decide(packets[r["signal_sequence"]])
+        first = next((c["name"] for c in r["conditions"] if c["says"] == "close"), None)
+        tag = whole["why"].split("]")[0] + "]" if whole["action"] == "skip" and whole["why"].startswith("[") else None
+        assert co.TAG_OF.get(first) == tag, (r["signal_sequence"], first, whole["why"])
+    assert all(a["action"] == "take" for a in rows if a["kind"] == "answer")
+
+
+def test_d2_the_program_skips_only_what_it_cannot_read(noskip_run):
+    from tools.decider.programs import decider_take_where_readable as take, decider_v2
+    _, packet = noskip_run["packets"][0]
+    sig = next(l for l in packet["lines"] if l.get("section") == "signal")
+    # change: the signal line's quote is made crossed (bid above ask): decider_v2 skips it, this program takes it
+    fields = decider_v2._fields(sig["text"])
+    crossed = dict(packet, lines=[dict(l, text=l["text"].replace(f"bid={fields['bid']}", f"bid={int(fields['ask']) + 1000000}")) if l is sig else l
+                                  for l in packet["lines"]])
+    assert decider_v2.decide(crossed)["why"].startswith("[crossed-quote]") and take.decide(crossed)["action"] == "take"
+    # change: the state lines are taken away, then the signal line's side: each is what cannot be read
+    for bad in (dict(packet, lines=[l for l in packet["lines"] if l.get("row_kind") != "state"]),
+                dict(packet, lines=[dict(l, text=l["text"].replace(f"side={fields['side']}", "side=none")) if l is sig else l for l in packet["lines"]]),
+                dict(packet, lines=[l for l in packet["lines"] if l is not sig])):
+        got = take.decide(bad)
+        assert got["action"] == "skip" and got["why"].startswith(decider_v2.SKIP_WHY_CANNOT_READ), got
+
+
+@pytest.fixture(scope="module")
+def listed_run(folder, tmp_path_factory, default_run):
+    opened = [r["rule"] for r in default_run["rows"] if r["kind"] == "paper order" and r["action"] == "open"]
+    assert len(set(opened)) > 1, "the default run's 50 rows order more than one rule"
+    return opened, _in_process(folder, tmp_path_factory.mktemp("listed"), "--order-rules", sorted(set(opened))[0])
+
+
+def test_d2_a_list_given_sends_orders_for_its_rules_alone_managers_named_off_and_every_signal_is_still_journaled(listed_run, default_run):
+    opened, got = listed_run
+    one = sorted(set(opened))[0]
+    header, rows = got["header"], got["rows"]
+    assert header["order_rules"] == [one] and one not in header["answers_off"]
+    assert {"CX05", "CX11", "CX13"} <= set(header["answers_off"]), "the managers' names are among the names switched off"
+    orders = [r for r in rows if r["kind"] == "paper order" and r["action"] == "open"]
+    assert orders and {r["rule"] for r in orders} == {one}
+    signals = [(r["rule"], r["action"], r.get("position")) for r in rows if r["kind"] == "signal" and r["action"] == "open"]
+    assert signals == [(r["rule"], r["action"], r.get("position")) for r in default_run["rows"] if r["kind"] == "signal" and r["action"] == "open"]
+    assert {r["rule"] for r in rows if r["kind"] == "question"} == {one}
+    starts = [json.loads(l) for l in (got["folder"] / "starts.jsonl").read_text().splitlines()]
+    assert [s["rule"] for s in starts] == [s[0] for s in signals] and all(s["entry_readings"] for s in starts)

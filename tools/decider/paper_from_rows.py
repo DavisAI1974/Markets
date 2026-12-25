@@ -36,6 +36,8 @@ from pathlib import Path
 from tools.decider import feed_rows as fr
 from tools.decider import row_feed as rf
 from tools.decider import row_deciders as rd
+from tools.decider import closing_options as co
+from tools.decider import closing_pieces as cp
 from tools.decider import after_stretch
 
 PROGRAM = "tools.decider.paper_from_rows"
@@ -217,8 +219,44 @@ def main(argv=None, _page=None) -> int:
     a.add_argument("--first", type=int, help="only the first N rows of the stretch (never past the go file's rows_at_most)")
     a.add_argument("--pace", choices=["tape"], help="off unless given: release each row at its own received time")
     a.add_argument("--publish-url", help="off unless given: publish the journal to the branch paper-runs/<run> of this push url")
+    a.add_argument("--order-rules", help="rules whose starts send an order, comma separated (CL14,CL17); without it EVERY RULE's starts send "
+                                         "one and answers_off is not touched; with it every other name, managers among them, sends none")
+    a.add_argument("--program", default=rd.DEFAULT_PROGRAM, help=f"the decider program asked at a start: {', '.join(rd.PROGRAMS)}")
+    a.add_argument("--picking", default=co.DEFAULT_PICKING, help=f"how the hold call picks: {', '.join(co.PICKINGS)}")
+    a.add_argument("--picked-exit", help="the one exit option's name, for --picking picking_one_named_exit")
     args = a.parse_args(argv)
     return run(args, a, _page=_page)
+
+
+def set_up(parser, args):
+    """The three options checked BEFORE A ROW IS READ: a name that is not an option is refused. Returns the order list, or None for every rule."""
+    order = None
+    if args.order_rules is not None:
+        order = [n.strip() for n in args.order_rules.split(",") if n.strip()]
+        if not order:
+            parser.error("--order-rules was given and names no rule (leave it out for every rule)")
+        from paper_platform.rulebook import catalogue
+        known = catalogue()
+        unknown = [n for n in order if n not in known]
+        if unknown:
+            parser.error(f"--order-rules: no rule is named {', '.join(map(repr, unknown))}: the rules are {', '.join(sorted(known))}")
+    try:
+        rd.program_named(args.program)
+        co.picking(args.picking, args.picked_exit, lambda: cp.exit_option_names(args.platform))
+    except ValueError as e:
+        parser.error(str(e))
+    return order
+
+
+def rules_switched_off(session, order):
+    """Every name whose starts send no order when a list is given: every rule of the session and every manager that follows one, but
+    the listed ones. The platform's own `answers_off` is what it reads (session.py `record`)."""
+    followers = getattr(session.execution, "followers", {}) or {}
+    names = set(session.rules) | {m for managers in followers.values() for m in managers}
+    missing = [n for n in order if n not in session.rules]
+    if missing:
+        raise SystemExit(f"refused: the session holds no rule named {', '.join(missing)}: nothing is started")
+    return names - set(order)
 
 
 def run(args, parser, finish=None, _page=None) -> int:
@@ -227,6 +265,7 @@ def run(args, parser, finish=None, _page=None) -> int:
     if not args.go:
         parser.error(fr.NEEDS_GO)
     go = read_go(args.platform, args.go, day, args.from_ns, args.to_ns)
+    order = set_up(parser, args)
     if args.first is not None and args.first < 1:
         parser.error("--first N takes a whole number from 1")
     first = fr.rows_to_run(args.first, go)
@@ -240,11 +279,14 @@ def run(args, parser, finish=None, _page=None) -> int:
                                                                        "execution_plans" / args.plan), to_ns=to_bound)
     source = Source(feed, args.from_ns, to_bound, pace=args.pace)
     began = time.monotonic_ns()
-    driver = rd.Driver(args.rows, day, args.from_ns, to_bound, feed, source)
+    driver = rd.Driver(args.rows, day, args.from_ns, to_bound, feed, source, picking=args.picking, picked_exit=args.picked_exit,
+                       program=args.program)
     session = build_session(args, day, plan, plan_source, source, go, decider=driver.decider, on_event=driver.on_event,
                            hold_call=driver.hold if (plan.get("exit") or {}).get("decider_call") else None,
                            hold_readings=driver.hold_readings if (plan.get("exit") or {}).get("decider_call") else None)
     driver.attach(session)
+    if order is not None:
+        session.answers_off = rules_switched_off(session, order)
     writer = page = None
     if args.publish_url:
         from paper_platform.run import Publication
@@ -288,7 +330,10 @@ def run(args, parser, finish=None, _page=None) -> int:
     for r in rows:
         kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
     header = dict(
-        program=PROGRAM, run=session.run, trade_day=day.isoformat(), stretch=dict(from_ns=args.from_ns, to_ns=args.to_ns),
+        program=PROGRAM, run=session.run,
+        order_rules="every rule (no list given: answers_off is not touched, the managers as they are)" if order is None else order,
+        answers_off=None if order is None else sorted(session.answers_off), decider_program=args.program,
+        picking=args.picking, picked_exit=args.picked_exit, trade_day=day.isoformat(), stretch=dict(from_ns=args.from_ns, to_ns=args.to_ns),
         run_to_ns=to_bound, journal_folder=str(session.folder), execution_plan=args.plan, execution_plan_sha256=plan_sha,
         databento_instrument_id=feed.instrument_id, go=dict(go_id=go["go_id"], sha256=go["sha256"], rows_at_most=go["rows_at_most"]),
         count_proved_before_the_first_tick=counted, rows_fed_from_place_0=feed.rows_fed, rows_in_stretch_run=source.rows_in_stretch_run,
