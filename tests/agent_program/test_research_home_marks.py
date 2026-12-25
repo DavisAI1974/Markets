@@ -1,9 +1,11 @@
 """G-ONE (builder run 910; Greg, 2026-12-01: "Do your graph plan."): the one research file in the graph.
 
-Real record: markets-data at d83c0398 (the one file, ALL_RESEARCH_IN_ONE_PLACE.md, as committed there; the five documents with the head line; the
-decisions file) and its graph, in a scratch copy; nothing is written into markets-data or the real graph. The one file has NOT been read into the real
-graph yet, so the check that needs its claims builds them in the separated section: three claims of the one file with their quotes taken from its own
-real lines by code (`# change:` below), loaded as a read of it by the loader."""
+Only the claims of trade day 2023-10-18 are marked (Greg, 2026-12-25): every claim that names the day and holds a figure.
+
+Real record: markets-data at d83c0398 (the one file, ALL_RESEARCH_IN_ONE_PLACE.md, as committed there, and its graph) and at b8d37514, in scratch copies;
+nothing is written into markets-data or the real graph. The one file has NOT been read into the real graph yet, so the check that needs its claims builds them
+in the separated section: three claims of the one file with their quotes taken from its own real lines by code (`# change:` below), loaded as a read of it by
+the loader. No claim's figure of the test trade day is printed: claims are asked about by their id."""
 
 import json
 import re
@@ -35,32 +37,6 @@ def world(tmp_path_factory):
     return store, dirs, root
 
 
-def test_a_quote_that_runs_over_a_line_end_is_found_and_no_claim_is_given_a_reason_that_is_not_known(world):
-    """Reviewer 994, section 3. The exact search stays first; only a quote that is nowhere by it is looked for with every run of white space one space (as
-    grounding reads a quote). In this graph (d83c0398) the exact search finds 843 of the decisions file's quotes nowhere: 88 not there, 736 there once, 19 more
-    than once; of the 736, 87 inside a range the one file names: 32 measurements to be marked, 18 his or naming him, 37 of other kinds (reviewer 1000)."""
-    store, dirs, root = world
-    d = research_home.due(store, dirs)
-    dec_text = extract.git_text(root, "81ea0221", research_home.DEC)
-    dec = source_node("markets-data", root, research_home.DEC)["id"]
-    nowhere = {c["id"] for c in store.nodes("Claim") if c["attrs"].get("source") == dec and not str(c["attrs"].get("source_commit", "")).startswith("81ea0221")
-               and c["attrs"]["quote"] not in dec_text}
-    assert len(nowhere) == 843
-    lost = {x["claim"]: x["why"] for x in d["not_located"]}
-    not_there = [c for c in nowhere if lost.get(c) == "its quote is not in the decisions file as it stood at 81ea0221, by the exact search or with white space collapsed"]
-    several = [c for c in nowhere if re.fullmatch(r"its quote stands in \d+ places of the decisions file as it stood at 81ea0221, so its place there is not told",
-                                                  lost.get(c, ""))]
-    assert (len(not_there), len(nowhere) - len(lost.keys() & nowhere), len(several)) == (88, 736, 19)
-    left = {x["claim"]: x["left_for"] for x in d["left"]}
-    marked = {m["claim"] for m in d["marks"]} | {c for c, why in left.items() if why == "result"}     # passed his name and the kinds
-    assert all(m.get("kept_for") == "test_day" for m in d["marks"])                                   # no result mark
-    assert (len(marked & nowhere), sum(1 for c in nowhere if left.get(c) in ("said_by_greg", "names_greg")),
-            sum(1 for c in nowhere if left.get(c) in ("decision", "kind"))) == (32, 18, 37)
-    assert {"claim:e04c81af7e3d", "claim:289af0302c5e"} <= marked
-    assert not any("written after" in w for w in lost.values())
-    print("marked", len(d["marks"]), "left", len(d["left"]), "not located", len(lost))
-
-
 @pytest.fixture(scope="module")
 def now(tmp_path_factory):
     base = tmp_path_factory.mktemp("now")
@@ -70,7 +46,7 @@ def now(tmp_path_factory):
     return GraphStore(root, graph_dir=g), extract.repo_dirs(root, None, PLATFORM if Path(PLATFORM).exists() else None), root
 
 
-def _head_names_the_day(a: dict, dirs: dict, seen: dict) -> bool:
+def _head_names_the_day(a: dict, dirs: dict, seen: dict, day=None) -> bool:
     """The check's own reading: the claim's first line, in its source as it stood at its commit, is a row of a table (it begins with "|") and the first line of
     the unbroken run of such lines names trade day 2023-10-18."""
     parts = (a.get("source") or "").split(":", 2)
@@ -85,7 +61,53 @@ def _head_names_the_day(a: dict, dirs: dict, seen: dict) -> bool:
         return False
     while k > 0 and lines[k - 1].lstrip().startswith("|"):
         k -= 1
-    return bool(TEST_DAY_WRITTEN.search(lines[k]))
+    return bool((day or TEST_DAY_WRITTEN).search(lines[k]))
+
+
+def _words(a: dict) -> str:
+    return (a.get("text") or "") + " \n " + (a.get("quote") or "")
+
+
+def _named_claims(store, dirs, seen=None) -> dict[str, str]:
+    """The check's own walk over every claim of the graph, whoever said it and whatever its kind: {id: "own words" | "table head"} for those that name the test trade
+    day in one of the written forms (the program's own list of forms, TEST_DAY)."""
+    seen = {} if seen is None else seen
+    out = {}
+    for c in store.nodes("Claim"):
+        a = c["attrs"]
+        if research_home.TEST_DAY.search(_words(a)):
+            out[c["id"]] = "own words"
+        elif _head_names_the_day(a, dirs, seen, research_home.TEST_DAY):
+            out[c["id"]] = "table head"
+    return out
+
+
+def _digits_left(a: dict) -> bool:
+    """The check's own rough reading of a figure: a run of digits left once the dates and trade-day lists are out. A claim with none holds no figure."""
+    rest = re.sub(r"\d{4}-\d{2}-\d{2}|\b20\d{6}\b|\bOct(?:ober)?\.? +\d\d?(?:(?:\s*(?:,|and|/|&)\s*(?:and )?)\d\d?)*|\b20\d\d\b", " ", _words(a))
+    return bool(re.search(r"(?<![A-Za-z_\d])\d", rest))
+
+
+def test_every_claim_that_names_the_test_day_is_asked_whoever_said_it_and_nothing_else_is_marked(world):
+    """Greg, 2026-12-25: every claim that carries a figure of trade day 2023-10-18 is kept out of a session's text; one that names the day and holds no
+    figure stays. Every claim of the graph is asked (no document rule, no line range, no kind): the check finds the claims that name the day itself."""
+    store, dirs, root = world
+    d = research_home.due(store, dirs)
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    named = _named_claims(store, dirs)
+    marked, stays = {m["claim"] for m in d["marks"]}, {x["claim"] for x in d["stays"]}
+    assert not marked & stays and set(named) <= marked | stays                                    # each is in one of the two, exactly once
+    extra = (marked | stays) - set(named)
+    assert not extra, sorted(extra)                                                               # nothing that does not name the day
+    assert len(d["marks"]) == len(marked) and len(d["stays"]) == len(stays)
+    assert all(not _digits_left(claims[c]) for c in named if c in stays and named[c] == "table head")
+    assert marked and stays
+    his = {c for c, a in claims.items() if re.search(r"\bGreg\b", " ".join(str(a.get(k) or "") for k in ("said_by", "text", "quote")))}
+    assert his & marked and his & stays                                        # his own claims are kept out by the same rule as any other
+    assert not (his - set(named)) & marked
+    for x in d["marks"] + d["stays"]:
+        assert x["by"] == named[x["claim"]] and x["why"] and x["statement_kind"] == claims[x["claim"]]["statement_kind"]
+    print("name the day:", len(named), "kept out:", len(marked), "stay:", len(stays), "unread:", d["unread"])
 
 
 def stand_in_read(store, dirs):
@@ -111,30 +133,6 @@ def test_g_one_the_mark_refuses_until_the_one_file_is_read_into_the_graph_and_wr
     assert GraphStore(root, graph_dir=store.dir).counts() == before
 
 
-def test_g_one_the_counts_marked_and_left_by_document_and_nothing_of_greg_is_marked(world):
-    store, dirs, root = world
-    d = research_home.due(store, dirs)
-    docs = d["documents"]
-    results = {x["document"] for x in d["left"] if x["left_for"] == "result"}
-    assert f"{WORK}/strategy-20261123-claude/EVIDENCE.md" in results            # the old rule marked its results: they are reached, and left
-    assert docs.get(f"{WORK}/root-redesign-20261116/FURTHER_RESEARCH_LIST.md", 0) == 0      # M2: its claims are plans, questions and the like: none is a result
-    assert docs[f"{WORK}/root-redesign-20261116/ROOT_GAMEPLAN_DECISIONS.md"] > 0 and f"{WORK}/root-redesign-20261116/ROOT_GAMEPLAN_DECISIONS.md" in results
-    claims = {c["id"]: c for c in store.nodes("Claim")}
-    assert d["marks"] and all(m.get("kept_for") == "test_day" for m in d["marks"])                                   # no result mark is written
-    assert all((research_home.left_reason(claims[m["claim"]]["attrs"]) or ("kind",))[0] == "kind" for m in d["marks"])     # his and decisions: never, test day or not
-    assert d["left"] and d["greg"]
-    for g in d["greg"]:                                                                                                # his: left, each with its reason
-        at = claims[g["claim"]]["attrs"]
-        assert re.search(r"\bGreg\b", " ".join(str(at.get(k) or "") for k in ("said_by", "text", "quote"))) and g["left_why"]
-    assert not {m["claim"] for m in d["marks"]} & {g["claim"] for g in d["left"]}
-    dec_left = [x for x in d["left"] if x["document"].endswith("ROOT_GAMEPLAN_DECISIONS.md")]
-    assert all(m["entries"] for m in [*d["marks"], *dec_left] if m["document"].endswith("ROOT_GAMEPLAN_DECISIONS.md"))   # each names the entry its range stands in
-    assert d["home"]["dec_commit"] == "81ea0221" and d["home"]["pointers"] >= 40
-    assert all(re.fullmatch(r"its quote is not in the decisions file as it stood at 81ea0221, by the exact search or with white space collapsed|"
-                            r"its quote stands in \d+ places of the decisions file as it stood at 81ea0221, so its place there is not told", x["why"]) for x in d["not_located"])
-    print({k: v for k, v in docs.items()}, "left", len(d["left"]), "not located", len(d["not_located"]))
-
-
 REGISTERED = ("claim:reg-a8a7513e5206", "claim:reg-cf84e8fe0ed3", "claim:reg-7462ce3792e0", "claim:reg-c10adfa966f0")
 
 
@@ -142,86 +140,14 @@ def _nested_said_by(a: dict) -> list[str]:
     return [r.get("said_by") or "" for r in (a.get("rests_on") or []) + ((a.get("claim_file") or {}).get("rests_on") or [])]
 
 
-def test_m1_on_the_real_graph_no_claim_whose_said_by_names_greg_is_marked(world):
+def test_the_four_registered_claims_that_rest_on_greg_name_no_test_day_and_are_not_marked(world):
     store, dirs, root = world
     d = research_home.due(store, dirs)
     claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
     marked = {m["claim"] for m in d["marks"]}
-    named = [c for c, a in claims.items() if re.search(r"\bGreg\b", a.get("said_by") or "")]
-    assert named and not marked & set(named)
-    # "Greg Davis ..." and "Markets CLAUDE.md ... quotes Greg ..." (the forms the reviewer named) stand in NO claim's own said_by, so that set is empty, said here;
-    # they stand in the rests_on of four registered claims, and those four are what is asked about.
-    assert [c for c, a in claims.items() if (a.get("said_by") or "").startswith(("Greg Davis", "Markets CLAUDE.md"))] == []
     for cid in REGISTERED:
         assert re.search(r"\bGreg\b", " ".join(_nested_said_by(claims[cid]))), cid
-        assert claims[cid]["statement_kind"] == "state" and cid not in marked, cid
-
-
-def test_m2_only_a_claim_of_a_result_kind_is_marked_and_every_kind_is_counted_with_its_reason(world):
-    store, dirs, root = world
-    d = research_home.due(store, dirs)
-    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
-    assert [m for m in d["marks"] if "kept_for" not in m] == []
-    assert {claims[x["claim"]]["statement_kind"] for x in d["left"] if x["left_for"] == "result"} == set(research_home.RESULT_KINDS)
-    kinds = {}
-    for x in d["left"]:
-        if x["left_for"] == "kind":
-            kinds[x["statement_kind"]] = kinds.get(x["statement_kind"], 0) + 1
-    assert set(kinds) <= {"state", "plan", "rule", "definition", "open_question", "slip"} and kinds       # each left for its kind, none unnamed
-    assert all(x["why"] and x["left_why"] and x["left_for"] in ("said_by_greg", "names_greg", "decision", "kind", "result") for x in d["left"])
-    print("left for kind:", kinds, "marked:", len(d["marks"]), "left:", len(d["left"]))
-
-
-def test_a_left_claim_keeps_why_it_was_reached_and_in_its_own_field_why_it_is_left(world):
-    store, dirs, root = world
-    d = research_home.due(store, dirs)
-    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
-    dec = [x for x in d["left"] if x["document"].endswith("ROOT_GAMEPLAN_DECISIONS.md")]
-    other = [x for x in d["left"] if not x["document"].endswith("ROOT_GAMEPLAN_DECISIONS.md")]
-    assert dec and other
-    assert all(re.match(r"its lines \d+-\d+ \(of 81ea0221\) fall inside a range", x["why"]) for x in dec)                    # reached by (b), with the lines
-    assert all(x["why"] == "its document carries the head line " + research_home.HEAD_LINE for x in other)                 # reached by (a)
-    assert all((x["left_for"], x["left_why"]) == research_home.left_reason(claims[x["claim"]]) for x in d["left"] if x["left_for"] != "result")
-    results = [x for x in d["left"] if x["left_for"] == "result"]
-    assert results and all(research_home.left_reason(claims[x["claim"]]) is None and x["left_why"] == research_home.RESULT_WHY for x in results)
-
-
-def _passed_over(store, dirs, home):
-    """The Sources of the graph whose path is not there in the checked out repositories, each with its count of claims: counted here, not asked of the code."""
-    claims = {}
-    for c in store.nodes("Claim"):
-        claims[c["attrs"].get("source")] = claims.get(c["attrs"].get("source"), 0) + 1
-    out = {}
-    for src in store.nodes("Source"):
-        parts, path = src["id"].split(":", 2), src["attrs"].get("path")
-        if len(parts) == 3 and path and parts[1] in dirs and src["id"] != home and not (Path(dirs[parts[1]]) / path).exists():
-            out[src["id"]] = claims.get(src["id"], 0)
-    return out
-
-
-def test_a_document_whose_path_is_gone_has_a_line_of_its_own_printed_by_list_and_mark(world, monkeypatch, capsys):
-    store, dirs, root = world
-    d = research_home.due(store, dirs)
-    want = _passed_over(store, dirs, d["home"]["source"])
-    gone = {x["source"]: x["claims"] for x in d["gone_documents"]}
-    assert want and gone == want and len(gone) == len(d["gone_documents"]) and d["skipped_documents"] == []
-    assert all(x["why"] and x["document"] for x in d["gone_documents"])
-    monkeypatch.setattr(research_home, "due", lambda *a: d)
-    monkeypatch.setattr(research_home, "mark", lambda *a: {"by_document": {}, "left_by_document": {}, "marked": 0, "not_located": 0, "written": {}, "list": None,
-                                                         "left_by_reason": {k: 0 for k in research_home.LEFT_CODES},
-                                                         "skipped_documents": d["skipped_documents"], "gone_documents": d["gone_documents"],
-                                                         "outside_ranges": d["outside_ranges"], "home": d["home"],
-                                                         "unchecked_repositories": d["unchecked_repositories"], "no_source": d["no_source"],
-                                                         "test_day": 0})
-    for verb in ("list", "mark"):
-        assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), verb]) == 0
-        out = capsys.readouterr().out.splitlines()
-        for x in d["gone_documents"]:
-            assert sum(1 for l in out if l.startswith(f"path not there  {x['source']} ({x['claims']} claims)")) == 1, (verb, x["document"])
-        assert f"0 documents skipped, {len(gone)} whose path is not there" in out
-    real = [x for x in d["gone_documents"] if x["source"].startswith("src:markets-data:")
-            and subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{AT}:{x['document']}"], capture_output=True).returncode != 0]
-    print("path not there:", len(gone), "of them not in markets-data at", AT, len(real), "with claims", sum(x["claims"] for x in real))
+        assert not TEST_DAY_WRITTEN.search(_words(claims[cid])) and cid not in marked, cid
 
 
 @pytest.fixture(scope="module")
@@ -243,6 +169,27 @@ def marked(world, tmp_path_factory):
             "after_lines": store.counts()["edge_lines"], "files_after": sorted(lists.glob("*.jsonl"))}
 
 
+def test_no_result_mark_is_written_on_the_real_claims_the_figure_rule_marked(world, marked):
+    """Greg, 2026-12-25: no result mark is written by a rule on digits. Claims the old rule marked (a measurement, not his, every number of two digits or more
+    in the one file) are found by the check's own reading: none of those that do not name the test day is due, and none is marked."""
+    store, dirs, root = world
+    d = marked["d"]
+    held = set(re.findall(r"\d{2,}", (root / research_home.HOME).read_text(encoding="utf-8").replace(",", "")))
+    named = _named_claims(store, dirs)
+    old = set()
+    for c in store.nodes("Claim"):
+        a = c["attrs"]
+        mine = set(re.findall(r"\d{2,}", _words(a).replace(",", "")))
+        if a.get("statement_kind") == "measurement" and c["id"] not in named and mine and mine <= held and not re.search(r"\bGreg\b", _words(a) + str(a.get("said_by"))):
+            old.add(c["id"])
+    assert len(old) > 100 and {"claim:289af0302c5e", "claim:e04c81af7e3d"} & old
+    assert not old & {m["claim"] for m in d["marks"]} and not old & set(research_home.kept(store))
+    assert all(a.get("kept_for") == "test_day" for a in research_home.kept(store).values())
+    gone = ("held_reason", "figures", "left_reason", "RESULT_KINDS", "dec_pointers", "HEAD_LINE")
+    assert not [n for n in gone if hasattr(research_home, n)] and not {"owed_test_day", "left", "not_located"} & set(d)
+    print("claims of the shape the figure rule marked, all left in every text:", len(old))
+
+
 def test_g_one_marks_are_one_link_each_to_the_one_files_node_and_the_command_run_twice_writes_nothing_the_second_time(world, marked):
     store, dirs, root = world
     d, r, r2 = marked["d"], marked["r"], marked["r2"]
@@ -257,74 +204,47 @@ def test_g_one_marks_are_one_link_each_to_the_one_files_node_and_the_command_run
     assert marked["files_after"] == marked["files"] and len(marked["files"]) == 1                                                    # no new list either
 
 
-def test_the_list_file_holds_a_line_for_each_document_passed_over(world, marked):
-    store, dirs, root = world
-    lines = [json.loads(l) for l in marked["files"][0].read_text(encoding="utf-8").splitlines()]
-    got = {x["source"]: x["claims"] for x in lines if x.get("passed_over") == "path not there"}
-    assert got and got == _passed_over(store, dirs, marked["d"]["home"]["source"])
-    assert marked["r"]["gone_documents"] == marked["d"]["gone_documents"] and marked["r"]["skipped_documents"] == []
-
-
-def test_the_claims_located_outside_every_range_are_counted_printed_and_listed(world, marked, monkeypatch, capsys):
-    """Reviewer 1000, point 3: a claim of the decisions file that is located and lies in no range the one file names is not reached; how many, is said."""
+def test_the_list_file_holds_a_line_with_its_reason_for_every_claim_kept_out_and_every_claim_that_stays(world, marked):
     store, dirs, root = world
     d = marked["d"]
-    dec = source_node("markets-data", root, research_home.DEC)["id"]
-    reached = sum(1 for k in ("marks", "left", "not_located") for x in d[k] if x["document"] == research_home.DEC)
-    n = sum(1 for c in store.nodes("Claim") if c["attrs"].get("source") == dec) - reached
-    assert n > 0 and d["outside_ranges"] == n and marked["r"]["outside_ranges"] == n
     lines = [json.loads(l) for l in marked["files"][0].read_text(encoding="utf-8").splitlines()]
-    assert [(x["document"], x["claims"]) for x in lines if x.get("passed_over") == "outside every range"] == [(research_home.DEC, n)]
-    monkeypatch.setattr(research_home, "due", lambda *a: d)
-    monkeypatch.setattr(research_home, "mark", lambda *a: marked["r"])
-    for verb in ("list", "mark"):
-        assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), verb]) == 0
-        out = capsys.readouterr().out.splitlines()
-        assert sum(1 for l in out if l.startswith(f"outside every range  {research_home.DEC} ({n} claims): ")) == 1, verb
-    print("outside every range:", n)
+    assert [x["claim"] for x in lines if x.get("kept_for") == "test_day"] == [m["claim"] for m in d["marks"]]
+    assert [x["claim"] for x in lines if x.get("left")] == [x["claim"] for x in d["stays"]]
+    assert all(x["why"] for x in lines) and not [x for x in lines if "owed" in x]
+    assert [x["claims"] for x in lines if x.get("passed_over") == "table head not readable"] == [d["unread"]]
 
 
-def _unchecked(store, dirs):
-    """The Sources whose repository is not checked out, by repository (the root-rows and paper-runs branch names of markets-data as one), each with its count of
-    sources and of claims: counted here, not asked of the code."""
-    claims = {}
+def _unread(store, dirs):
+    """The check's own count: claims with a source that cannot be read at its commit and whose own words do not name the day."""
+    n, seen = 0, {}
     for c in store.nodes("Claim"):
-        claims[c["attrs"].get("source")] = claims.get(c["attrs"].get("source"), 0) + 1
-    out = {}
-    for src in store.nodes("Source"):
-        repo = src["id"].split(":", 2)[1]
-        if repo not in dirs:
-            name = "markets-data@..." if repo.startswith("markets-data@") else repo
-            n, m = out.get(name, (0, 0))
-            out[name] = (n + 1, m + claims.get(src["id"], 0))
-    return out
+        a = c["attrs"]
+        if not a.get("source") or research_home.TEST_DAY.search(_words(a)):
+            continue
+        parts = a["source"].split(":", 2)
+        key = tuple(parts[1:]) + (a.get("source_commit"),) if len(parts) == 3 else None
+        if key not in seen:
+            seen[key] = bool(key and key[0] in dirs and key[2] and subprocess.run(["git", "-C", str(dirs[key[0]]), "cat-file", "-e", f"{key[2]}:{key[1]}"],
+                                                                                   capture_output=True).returncode == 0)
+        n += not seen[key]
+    return n
 
 
-def test_every_source_of_a_repository_not_checked_out_and_every_claim_with_no_source_has_a_line(world, marked, monkeypatch, capsys):
+def test_a_claim_whose_source_cannot_be_read_is_asked_by_its_own_words_and_counted(world, marked, monkeypatch, capsys):
     store, dirs, root = world
     without = {k: v for k, v in dirs.items() if k != "paper-trading-platform"}          # as the program runs where no platform is found
     d = research_home.due(store, without)
-    want = _unchecked(store, without)
-    assert {"paper-trading-platform", "markets-data@...", "link"} <= set(want) and want["paper-trading-platform"][1] > 0
-    assert {x["repository"]: (x["sources"], x["claims"]) for x in d["unchecked_repositories"]} == want and len(d["unchecked_repositories"]) == len(want)
-    sources = {s["id"] for s in store.nodes("Source")}
-    assert all(c["attrs"].get("source") in sources for c in store.nodes("Claim") if c["attrs"].get("source"))      # a claim's source is a Source, or it has none
-    none = sum(1 for c in store.nodes("Claim") if not c["attrs"].get("source"))
-    assert none > 0 and d["no_source"] == none
-    lines = [json.loads(l) for l in marked["files"][0].read_text(encoding="utf-8").splitlines()]
-    at_mark = _unchecked(store, dirs)
-    assert {x["repository"]: (x["sources"], x["claims"]) for x in lines if x.get("passed_over") == "repository not checked out"} == at_mark
-    assert [x["claims"] for x in lines if x.get("passed_over") == "no source"] == [none]
-    assert marked["r"]["unchecked_repositories"] == marked["d"]["unchecked_repositories"] and marked["r"]["no_source"] == none
+    want = _unread(store, without)
+    assert want > 0 and d["unread"] == want and want >= _unread(store, dirs)
+    named = _named_claims(store, without)                                               # asked by their words whatever their repository
+    assert set(named) == {m["claim"] for m in d["marks"]} | {x["claim"] for x in d["stays"]}
     monkeypatch.setattr(research_home, "due", lambda *a: d)
-    monkeypatch.setattr(research_home, "mark", lambda *a: {**marked["r"], "unchecked_repositories": d["unchecked_repositories"]})
+    monkeypatch.setattr(research_home, "mark", lambda *a: {**marked["r"], "unread": d["unread"]})
     for verb in ("list", "mark"):
         assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), verb]) == 0
         out = capsys.readouterr().out.splitlines()
-        for name, (n, m) in want.items():
-            assert sum(1 for l in out if l.startswith(f"repository not checked out  {name} ({n} sources, {m} claims): ")) == 1, (verb, name)
-        assert sum(1 for l in out if l.startswith(f"no source  ({none} claims): ")) == 1, verb
-    print("not checked out:", want, "no source:", none)
+        assert sum(1 for l in out if l.startswith(f"table head not readable here  {want} claims")) == 1, verb
+    print("table head not readable:", want)
 
 
 def test_g_one_every_marked_claim_is_still_followed_by_grounding_to_its_file_and_line(world, marked):
@@ -365,8 +285,9 @@ def test_g_one_the_text_writes_no_marked_claim_as_a_line_and_names_their_count_b
     one_file, test_day = _foot(text, ONE_FILE_LINE), _foot(text, TEST_DAY_LINE)
     assert one_file == {} and "the result is read in the one file" not in text            # nothing is said to be a result left out
     assert sum(n for n, _ in test_day.values()) == len(kept)                              # every claim kept out is counted, once
-    results = [x["claim"] for x in marked["d"]["left"] if x["left_for"] == "result"]
-    assert results and all(f"[c:{c.split(':', 1)[1]} |" in text for c in results)         # every result the old rules reach is written as a line
+    stays = [x["claim"] for x in marked["d"]["stays"]]
+    for c in [*stays, "claim:289af0302c5e"]:                                              # every claim that stays, and a real measurement, is written as a line
+        assert f"[c:{c.split(':', 1)[1]} |" in text, c
 
 
 def test_the_foot_counts_the_claims_of_the_test_trade_day_apart_and_says_their_own_reason(world, marked, text_of_all):
@@ -382,7 +303,7 @@ def test_the_foot_counts_the_claims_of_the_test_trade_day_apart_and_says_their_o
 def test_g_one_a_text_for_a_task_that_reaches_marked_claims_holds_none_of_them_as_lines_and_names_their_count(world, marked):
     store, dirs, root = world
     kept = research_home.kept(store)
-    for task in ("the dipole and the exhaustion line", "the decisions file of the thirty-eighth session", "paper runs", "trade day 2023-10-18, the test"):
+    for task in ("the dipole and the exhaustion line", "the decisions file of the thirty-eighth session", "paper runs", "trade day 2023-10-18, the test", "ROOT_GAMEPLAN_DECISIONS.md"):
         t = context.build(store, task, dirs=dirs)
         if t["kept_in_the_one_file"]:
             assert not any(f"[c:{c.split(':', 1)[1]} |" in t["text"] for c in kept)
@@ -433,128 +354,62 @@ def test_g_one_every_table_row_of_the_one_file_can_carry_a_quote_and_the_tables_
 
 
 # ---- separated section: cases the real record does not hold today, each a real record with exactly the named thing changed ----
-@pytest.mark.parametrize("error", [RuntimeError, IsADirectoryError])
-def test_a_document_that_cannot_be_read_is_printed_as_skipped(world, monkeypatch, capsys, error):
-    """change: source_node raises for one real document (EVIDENCE.md of strategy-20261123-claude), as it does for a file git does not hold (RuntimeError) and for
-    a folder where its file is expected (IsADirectoryError); nothing else is changed."""
+@pytest.mark.parametrize("error", [RuntimeError, UnicodeDecodeError])
+def test_a_source_git_cannot_give_is_counted_unread(world, monkeypatch, error):
+    """change: git_text raises for one real document (EVIDENCE.md of strategy-20261123-claude), as it does for a file git does not hold and for one that is not
+    text; nothing else is changed."""
     store, dirs, root = world
     path = f"{WORK}/strategy-20261123-claude/EVIDENCE.md"
-    real = research_home.source_node
+    real = research_home.git_text
+    before = research_home.due(store, dirs)["unread"]
 
-    def refuses(repo, repo_dir, p):
+    def refuses(repo_dir, commit, p):
         if p == path:
-            raise error("change: not readable")
-        return real(repo, repo_dir, p)
+            raise error(*(("change: not readable",) if error is RuntimeError else ("utf-8", b"x", 0, 1, "change: not text")))
+        return real(repo_dir, commit, p)
 
-    monkeypatch.setattr(research_home, "source_node", refuses)
+    monkeypatch.setattr(research_home, "git_text", refuses)
     d = research_home.due(store, dirs)
-    n = sum(1 for c in store.nodes("Claim") if c["attrs"].get("source") == f"src:markets-data:{path}")
-    assert n and [(x["document"], x["why"], x["claims"]) for x in d["skipped_documents"]] == [(path, "change: not readable", n)]
-    assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), "list"]) == 0
-    out = capsys.readouterr().out.splitlines()
-    assert f"skipped, not read for the head line  src:markets-data:{path} ({n} claims): change: not readable" in out
-    assert any(l.startswith("1 documents skipped, ") for l in out)
+    n = sum(1 for c in store.nodes("Claim") if c["attrs"].get("source") == f"src:markets-data:{path}" and not research_home.TEST_DAY.search(_words(c["attrs"])))
+    assert n and d["unread"] == before + n
 
 
-def test_m1_his_words_are_never_marked_in_each_form_of_his_name_the_graph_holds(world):
-    """M1 (reviewer 911): the exemption was an exact match on said_by == "Greg". A claim is left where its said_by names him in any form that holds the word Greg, or its
-    text or quote names him, or its kind is a decision. The base is a real record of the graph, claim:289af0302c5e (a measurement said by Claude), which may be marked.
-    The said_by strings are the graph's own, read from it here: "Greg" (a claim's own said_by) and those of the four registered claims' rests_on that name him (no claim's
-    own said_by). Each case is that base with exactly the one thing named changed."""
-    store, dirs, root = world
+# ---- holds a figure ----
+NOT_COUNTED = {          # real claims whose only digits are of the one kind: they hold no figure
+    "a date": "claim:0980e702e5ac", "a year": "claim:f30332b171d4", "a day written as an ordinal": "claim:b65c326f103f",
+    "the trade day's boundary": "claim:5b8e632b0985", "a run number of an agent": "claim:364022b0c99e", "a ticket number": "claim:a824db873e4e",
+    "a line, table or item number": "claim:d6bd67f190d7", "a commit id": "claim:046c12b8caa7", "a name that holds digits": "claim:d479253a272f",
+    "nothing but trade days, in a table's head": "claim:d0b94fec1063", "a result written only in words": "claim:e1f9d339ff83"}
+COUNTED = {"one-digit counts": "claim:802906dde33e", "a time of day that is no boundary": "claim:7de5715308e6", "figures in a table's row": "claim:c7b0d7a75c8b",
+           "a run of figures with thousands commas": "claim:289af0302c5e"}
+
+
+def test_holds_a_figure_is_told_from_real_claims_of_each_kind(now):
+    """A date, a run number, a ticket number, a line number and a commit id are not figures of the day (nor the other kinds listed); every other digit is."""
+    store, dirs, root = now
     claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
-    base = claims["claim:289af0302c5e"]
-    assert base["said_by"] == "Claude" and base["statement_kind"] == "measurement" and base["text"] and base["quote"]
-    assert research_home.left_reason(base) is None
-    nested = sorted({s for cid in REGISTERED for s in _nested_said_by(claims[cid]) if re.search(r"\bGreg\b", s)})
-    assert any(s.startswith("Greg Davis, 2026-11-29, as recorded in the questionnaire file line 173") for s in nested)
-    assert any(s.startswith("Markets CLAUDE.md as committed; the bullet quotes Greg on 2026-11-23") for s in nested)
-    assert any(a.get("said_by") == "Greg" for a in claims.values())
-    for said in ["Greg", *nested]:
-        assert research_home.left_reason({**base, "said_by": said})[0] == "said_by_greg", said          # change: said_by, to a real string of the graph
-    assert research_home.left_reason({**base, "text": "Greg: " + base["text"]})[0] == "names_greg"      # change: the text, his name put before it
-    assert research_home.left_reason({**base, "quote": "Greg: " + base["quote"]})[0] == "names_greg"    # change: the quote, his name put before it
-    assert research_home.left_reason({**base, "statement_kind": "decision"})[0] == "decision"           # change: the kind
-    assert research_home.left_reason({**base, "said_by": None}) is None                                 # change: said_by, to none
-    assert research_home.left_reason({**base, "said_by": "Gregory"}) is None                            # change: said_by, to another name
-
-
-def test_m1_his_name_is_read_in_capitals_and_in_small_letters(world):
-    """Reviewer 1000, point 10: the graph holds "GREG" and "greg" in its own strings. The base is the real record claim:289af0302c5e; its text is changed to a real
-    string of another claim of the graph that holds the one form and no "Greg"."""
-    store, dirs, root = world
-    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
-    base = claims["claim:289af0302c5e"]
-    assert research_home.left_reason(base) is None
-    for form in ("GREG", "greg"):
-        real = sorted(a[k] for a in claims.values() for k in ("text", "quote")
-                      if re.search(rf"\b{form}\b", a.get(k) or "") and not re.search(r"\bGreg\b", a.get(k) or ""))
-        assert real, form
-        got = [(research_home.left_reason({**base, "text": s}) or ("marked",))[0] for s in real]                  # change: the text, to a real string of the graph
-        assert got == ["names_greg"] * len(real), form
-        assert research_home.left_reason({**base, "said_by": form})[0] == "said_by_greg", form                    # change: said_by, to that form
-
-
-# ---- point 7: a claim is marked only when its figures are in the one file ----
-def test_the_figures_of_a_claim_are_read_without_its_dates_and_rule_names_and_with_or_without_the_comma(world):
-    """Real quotes of the graph: the figures of two digits or more, dates and rule names taken out, a thousands comma not making another figure."""
-    store, dirs, root = world
-    q = {c["id"]: c["attrs"].get("quote") for c in store.nodes("Claim")}
-    for cid, want in (("claim:25995e5e57dd", ["359"]),                              # "on 2023-10-02 all 359 ... for CX14": the date and the rule name are out
-                      ("claim:17ffd8ccc3c0", []),                                   # "CL11 ... on 2023-10-02 and 2023-10-17 ... 2023-10-03": no figure
-                      ("claim:289af0302c5e", ["1794", "1895", "1672"]),             # "1,794 / 1,895 / 1,672"
-                      ("claim:a617ee7ed46b", ["72059", "32738"])):
-        assert research_home.figures(q[cid]) == want, cid
-    # a date written on as ", -03, -17" is still a date, and a time of day is one figure, not two
-    assert q["claim:d4f911bcaa4f"].endswith("2023-10-02, -03, -17)")
-    assert research_home.figures(q["claim:d4f911bcaa4f"]) == ["58", "97", "47", "120", "48", "100"]
-    assert "2023-10-17, started 03:54 UTC" in q["claim:03b5e560a14c"] and research_home.figures(q["claim:03b5e560a14c"]) == ["03:54"]
-
-
-def test_no_result_mark_is_written_on_the_real_claims_the_figure_rule_marked(world, marked):
-    """Greg, 2026-12-25: no result mark is written by a rule on digits. The claims the old rule marked (reached, a measurement, not his, every figure of two
-    digits or more in the one file) are counted by the check itself: none is due, none is marked, and each stays in the graph unmarked."""
-    store, dirs, root = world
-    d = marked["d"]
-    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
-    held = set(research_home.figures((root / research_home.HOME).read_text(encoding="utf-8")))
-    figs = lambda cid: research_home.figures(claims[cid]["text"] + " \n " + claims[cid]["quote"])
-    old = {x["claim"] for x in d["left"] if x["left_for"] == "result" and figs(x["claim"]) and set(figs(x["claim"])) <= held}
-    assert len(old) > 100 and not old & {m["claim"] for m in d["marks"]} and not old & set(research_home.kept(store))
-    assert all(a.get("kept_for") == "test_day" for a in research_home.kept(store).values())
-    assert not {"held_reason", "owed_test_day"} & (set(dir(research_home)) | set(d))
-    print("claims the figure rule marked, now left in every text:", len(old))
+    for kind, cid in NOT_COUNTED.items():
+        assert not research_home.holds_figure(_words(claims[cid])), (kind, cid)
+    for kind, cid in COUNTED.items():
+        assert research_home.holds_figure(_words(claims[cid])), (kind, cid)
 
 
 # ---- point 8: a claim that names trade day 2023-10-18, the test, is kept out of a text under its own reason. No file of that trade day is opened; no
 # claim's words are printed here. ----
-TEST_DAY_WRITTEN = re.compile(r"2023-10-18|20231018|\bOct(?:ober)? 18\b")          # the forms counted in the claims the two rules reach
+TEST_DAY_WRITTEN = re.compile(r"2023-10-18|20231018|\bOct(?:ober)? 18\b")          # the forms the counts of table heads were made with
 
 
 def _names_test_day(a: dict) -> bool:
     return bool(TEST_DAY_WRITTEN.search((a.get("text") or "") + " \n " + (a.get("quote") or "")))
 
 
-def test_a_claim_naming_the_test_trade_day_is_marked_under_its_own_reason_unless_it_is_his(world):
+def test_a_claim_kept_out_is_marked_under_the_true_reason(world):
     store, dirs, root = world
     d = research_home.due(store, dirs)
-    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
     why = ("it names trade day 2023-10-18, the test, and may carry a figure of it; such a figure is not copied into the one file and stays unseen until Greg "
            "says; reachable by its id")
-    marks = {m["claim"]: m for m in d["marks"]}
-    left = {x["claim"]: x for x in d["left"]}
-    seen = {}
-    named = [c for c in [*marks, *left] if _names_test_day(claims[c]) or _head_names_the_day(claims[c], dirs, seen)]
-    assert named
-    for c in named:
-        his = research_home.left_reason(claims[c]) or ("", "")
-        if his[0] in ("said_by_greg", "names_greg", "decision"):
-            assert left[c]["left_for"] == his[0] and c not in marks, c                                  # his words are never marked
-        else:
-            assert (marks[c]["kept_for"], marks[c]["kept_why"]) == ("test_day", why), c               # whatever its kind, its figures in the one file or not
-    assert all("kept_for" not in m for c, m in marks.items() if c not in named)
-    assert "owed_test_day" not in d and not any("owed" in x or "figures_not_found" in x for k in ("marks", "left") for x in d[k])
-    print("name the test trade day:", len(named), "marked under its reason:", sum(1 for c in named if c in marks))
+    assert d["marks"] and {(m["kept_for"], m["kept_why"]) for m in d["marks"]} == {("test_day", why)}
+    assert not any("owed" in x or "figures_not_found" in x for k in ("marks", "stays") for x in d[k])
 
 
 def test_the_marks_of_the_test_trade_day_say_so_on_their_links_in_the_list_and_in_both_printouts(world, marked, monkeypatch, capsys):
@@ -564,13 +419,14 @@ def test_the_marks_of_the_test_trade_day_say_so_on_their_links_in_the_list_and_i
     assert test and {c for c, a in research_home.kept(store).items() if a.get("kept_for") == "test_day"} == test
     lines = [json.loads(l) for l in marked["files"][0].read_text(encoding="utf-8").splitlines()]
     assert [x["claim"] for x in lines if x.get("kept_for") == "test_day"] == [m["claim"] for m in d["marks"]]
-    assert not [x for x in lines if "owed" in x] and marked["r"]["test_day"] == len(test)
+    assert marked["r"]["test_day"] == len(test)
     monkeypatch.setattr(research_home, "due", lambda *a: d)
     monkeypatch.setattr(research_home, "mark", lambda *a: marked["r"])
     for verb in ("list", "mark"):
         assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), verb]) == 0
         out = capsys.readouterr().out.splitlines()
-        assert sum(1 for l in out if l.startswith(f"trade day 2023-10-18  {len(test)} of the marked claims name it")) == 1, verb
+        assert sum(1 for l in out if l.startswith(f"trade day 2023-10-18  {len(test)} claims name it and hold a figure")
+                   and f"; {len(d['stays'])} name it and hold no figure" in l) == 1, verb
 
 
 # ---- point 9: the mark holds nothing back from paper trading: it is read only where a session's text is built ----
@@ -620,27 +476,15 @@ def test_a_reason_the_foot_does_not_know_is_still_counted_with_its_own_words(wor
 
 
 # ---- point 12: the claims that name the test trade day and stay in a text are counted, not changed; none of their words or figures is printed ----
-def test_the_two_facts_of_a_claim_that_names_the_test_day_are_read_from_its_real_words(world):
-    store, dirs, root = world
-    q = {c["id"]: c["attrs"].get("quote") for c in store.nodes("Claim")}
-    for cid, want in (("claim:279bf1bed1f4", (False, False)),          # names the day, no other figure, no research day beside it
-                      ("claim:d0b94fec1063", (False, True)),           # a table's head: the four trade days in a row
-                      ("claim:c7b0d7a75c8b", (True, False))):          # a table's row of figures
-        assert research_home.test_day_facts(q[cid]) == want, cid
-
-
-ROW = re.compile(r"(claim:[0-9a-z-]+) \| (\w+) \| (src:[^|]+:\d+|no source) \| (not reached by the rules|not located|left: \w+) "
-                 r"\| other figure: (yes|no) \| research trade day beside it: (yes|no)")
-COUNT = re.compile(r"(\d+ claims name trade day 2023-10-18 and stay in a text|by (group|kind|other figure|research trade day beside it|source document|table head)  .+: \d+)")
+ROW = re.compile(r"(claim:[0-9a-z-]+) \| (\w+) \| (src:[^|]+:\d+|no source) \| named by: (own words|table head) \| number words: (yes|no)")
+COUNT = re.compile(r"(\d+ claims name trade day 2023-10-18 and hold no figure: they stay in a text|table head not readable here  \d+ claims.*|by (named by|kind|number words|source document)  .+: \d+)")
 
 
 def test_the_claims_naming_the_test_day_that_stay_in_a_text_are_printed_a_line_each_with_no_word_or_figure_of_theirs(world, capsys):
     store, dirs, root = world
     claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
-    marked = {m["claim"] for m in research_home.due(store, dirs)["marks"]}
-    seen = {}
-    want = {c for c, a in claims.items() if c not in marked
-            and (research_home.TEST_DAY.search((a.get("text") or "") + " \n " + (a.get("quote") or "")) or _head_names_the_day(a, dirs, seen))}
+    d = research_home.due(store, dirs)
+    want = {x["claim"] for x in d["stays"]}
     before = store.counts()
     platform = ["--platform", PLATFORM] if Path(PLATFORM).exists() else []
     assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), *platform, "test-day"]) == 0
@@ -649,13 +493,15 @@ def test_the_claims_naming_the_test_day_that_stay_in_a_text_are_printed_a_line_e
     rows = [ROW.fullmatch(l) for l in out if l.startswith("claim:")]
     assert want and all(rows) and sorted(m.group(1) for m in rows) == sorted(want)
     assert all(COUNT.fullmatch(l) for l in out if not l.startswith("claim:"))             # nothing else is printed: no text, no quote
-    assert f"{len(want)} claims name trade day 2023-10-18 and stay in a text" in out
+    assert f"{len(want)} claims name trade day 2023-10-18 and hold no figure: they stay in a text" in out
+    words = re.compile(r"\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|hundred|thousand)\b", re.I)
     for m in rows:
         a = claims[m.group(1)]
         assert m.group(2) == a["statement_kind"] and (m.group(3) == "no source") == (not a.get("source"))
-        yes = research_home.test_day_facts((a.get("text") or "") + " \n " + (a.get("quote") or ""))
-        assert (m.group(5), m.group(6)) == tuple("yes" if v else "no" for v in yes)
-    for i, name in ((2, "kind"), (4, "group"), (5, "other figure"), (6, "research trade day beside it")):
+        if m.group(5) == "no":
+            assert not words.search(_words(a)), m.group(1)
+    assert {m.group(1) for m in rows if m.group(5) == "yes"} >= {"claim:e1f9d339ff83"}
+    for i, name in ((2, "kind"), (4, "named by"), (5, "number words")):
         for v in {m.group(i) for m in rows}:
             assert f"by {name}  {v}: {sum(1 for m in rows if m.group(i) == v)}" in out
     print(*[l for l in out if l.startswith("by ") and not l.startswith("by source")], sep="\n")
@@ -673,12 +519,13 @@ def test_a_row_of_a_table_whose_head_names_the_test_day_is_a_test_day_claim(now)
     assert counts == {"EVIDENCE_COUNTS.md": 47, "EVIDENCE.md": 4, handoff: 30}, counts
     d = research_home.due(store, dirs)
     marks = {m["claim"]: m for m in d["marks"]}
-    for c in found["EVIDENCE_COUNTS.md"] | found["EVIDENCE.md"]:                  # reached by the head line of their document, none of them his
-        assert marks[c].get("kept_for") == "test_day", c
-    assert "claim:c4c1720c0c10" in found["EVIDENCE_COUNTS.md"]
-    rows = {r["claim"]: r["group"] for r in research_home.test_day_left(store, d, dirs)}
-    assert all(rows.get(c) == "not reached by the rules" for c in found[handoff])          # they stay in a text and are listed, not marked
-    assert "claim:06563d3cfd8e" in found[handoff]
+    stays = {x["claim"] for x in d["stays"]}
+    for c in set().union(*found.values()):              # reached by the old rules or not (handoff Q was not): kept out where its row holds a figure
+        if _digits_left(claims[c]):
+            assert marks[c]["by"] == "table head" and c not in stays, c
+        else:
+            assert c in stays, c
+    assert "claim:c4c1720c0c10" in marks and "claim:06563d3cfd8e" in marks
 
 
 def test_the_18th_written_alone_names_the_test_day(now):
@@ -686,7 +533,8 @@ def test_the_18th_written_alone_names_the_test_day(now):
     printed; they are asked about by id."""
     store, dirs, root = now
     claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
-    rows = {r["claim"] for r in research_home.test_day_left(store, research_home.due(store, dirs), dirs)}
+    d = research_home.due(store, dirs)
+    rows = {x["claim"] for x in d["marks"] + d["stays"]}
     for cid in ("claim:4305b714e447", "claim:b65c326f103f"):
         a = claims[cid]
         words = a.get("text", "") + " \n " + a.get("quote", "")

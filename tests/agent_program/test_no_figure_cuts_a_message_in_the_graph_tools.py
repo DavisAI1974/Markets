@@ -70,7 +70,6 @@ ALLOWED = {
     ('manifest_check.py', 'rec[3:]'): "parse",
     ('manifest_check.py', 'sys.argv[1:]'): "parse",
     ('manifest_check.py', 'spell[1:]'): "parse",
-    ('research_home.py', 'dec_commit[:7]'): "abbrev",
     ('research_home.py', "home['attrs']['commit'][:10]"): "abbrev",
     ('resolve.py', 'links[1:]'): "parse",
     ('rule_ties.py', "doc['commit'][:8]"): "abbrev",
@@ -108,8 +107,6 @@ def test_h13_every_slice_by_a_figure_is_named_here_with_its_class_and_none_that_
 
 BREAKS = {          # a loop that stops early, by file and function: why it cuts no data
     ("extract.py", "load_result"): "the ladder of ids for one claim: the first free id is taken, or the same return twice is counted once",
-    ("research_home.py", "dec_pointers"): "the first line of the one file that names the commit its DEC line numbers are of: found once, nothing after it is dropped",
-    ("research_home.py", "_place_of"): "the two ways a quote is looked for: the exact search's places are taken where there are any, all of them counted; nothing is dropped",
     ("ingest_artifacts.py", "authorship"): "the first field of a run's line that names the commit; the run is listed once",
     ("packet.py", "build_packet"): "THE DECIDER PACKET'S OWN fill to a budget (named in the hand-back, not lifted)",
     ("signal_packet.py", "fill"): "THE DECIDER PACKET'S OWN fill to a budget: signal_packet.py `fill` shares and the foot's 'the oldest first' (named, not lifted)",
@@ -149,7 +146,6 @@ def test_h13_the_non_literal_cuts_that_remain_are_the_decider_packets_own_and_na
             if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Slice) and n.slice.upper is not None and isinstance(n.slice.upper, ast.Name) and n.slice.lower is None:
                 hits.append(f"{f.name}:{ast.get_source_segment(src, n)}")
     # cands[:top]: a count a caller may ask for (none by default: every candidate is given); hexdigest()[:n]: a hash's length; parts[:i]: a path
-    # walked up one folder at a time; text.splitlines()[:HEAD_LINES]: the head of a document, where the line `> RESEARCH RESULTS ARE KEPT IN ONE FILE` must stand
-    # (a window of the rule, not a cut of data); the two ROW_CHARS cuts: the decider packet's own (named above)
-    assert sorted(hits) == sorted(["grounding.py:cands[:top]", "research_home.py:text.splitlines()[:HEAD_LINES]", "signal_packet.py:t[:ROW_CHARS]", "signal_packet.py:t[:PLANE_ROW_CHARS]",
+    # walked up one folder at a time; the two ROW_CHARS cuts: the decider packet's own (named above)
+    assert sorted(hits) == sorted(["grounding.py:cands[:top]", "signal_packet.py:t[:ROW_CHARS]", "signal_packet.py:t[:PLANE_ROW_CHARS]",
                                    "store.py:hashlib.sha256(canonical(obj).encode()).hexdigest()[:n]", "verify.py:parts[:i]"]), hits
