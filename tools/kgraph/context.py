@@ -289,7 +289,7 @@ def build(store: GraphStore, task: str | None, budget_tokens: int | None = None,
         k = (homed[c].get("kept_for") or "no reason", doc_of(c), homed[c].get("kept_why") or "no reason is written on their mark")
         by_why[k] = by_why.get(k, 0) + 1
     for (kept_for, d_, why), n_ in sorted(by_why.items()):
-        lead = "name the test trade day and are kept out of every text" if kept_for == "test_day" else f"are kept out of this text ({kept_for})"
+        lead = "name the test trade day and are kept out of this text" if kept_for == "test_day" else f"are kept out of this text ({kept_for})"
         foot.append(f"- {n_} claims of {d_} {lead}: {why}.")
     if not_read or changed:
         lines_left = sum(t.get("lines") or 0 for t in not_read)

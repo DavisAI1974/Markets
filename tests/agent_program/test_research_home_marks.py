@@ -264,7 +264,7 @@ def text_of_all(world, marked):
 
 ONE_FILE_LINE = re.compile(r"- (\d+) claims of (.+) are research results kept in ALL_RESEARCH_IN_ONE_PLACE\.md and are not written here; each is addressable by its id "
                            r"\(`python3 -m tools\.kgraph\.grounding claim claim:<id>` follows it to its file and line\), and the result is read in the one file\.")
-TEST_DAY_LINE = re.compile(r"- (\d+) claims of (.+) name the test trade day and are kept out of every text: (.+)\.")
+TEST_DAY_LINE = re.compile(r"- (\d+) claims of (.+) name the test trade day and are kept out of this text: (.+)\.")
 
 
 def _foot(text: str, shape) -> dict:
