@@ -368,7 +368,7 @@ def test_every_command_of_the_docstring_is_one_the_program_accepts(monkeypatch):
 
     monkeypatch.setattr(research_home, "GraphStore", stop)
     lines = [l.strip() for l in research_home.__doc__.splitlines() if l.strip().startswith("python3 -m tools.kgraph.research_home")]
-    assert len(lines) == 2
+    assert len(lines) == 3
     for l in lines:
         command = re.split(r"\s{3,}", l)[0].replace("[", " ").replace("]", " ")          # what follows three spaces is a remark, not the command
         with pytest.raises(Read):
@@ -597,3 +597,43 @@ def test_a_reason_the_foot_does_not_know_is_still_counted_with_its_own_words(wor
     mine = [l for l in foot if "change: its own words" in l]
     assert len(mine) == 1 and re.fullmatch(r"- 1 claims of .+ are kept out of this text \(change: another\): change: its own words\.", mine[0])
     assert (sum(v[0] for shape in (ONE_FILE_LINE, TEST_DAY_LINE) for v in _foot(out["text"], shape).values()) + 1) == len(out["kept_in_the_one_file"]) == len(real)
+
+
+# ---- point 12: the claims that name the test trade day and stay in a text are counted, not changed; none of their words or figures is printed ----
+def test_the_two_facts_of_a_claim_that_names_the_test_day_are_read_from_its_real_words(world):
+    store, dirs, root = world
+    q = {c["id"]: c["attrs"].get("quote") for c in store.nodes("Claim")}
+    for cid, want in (("claim:279bf1bed1f4", (False, False)),          # names the day, no other figure, no research day beside it
+                      ("claim:d0b94fec1063", (False, True)),           # a table's head: the four trade days in a row
+                      ("claim:c7b0d7a75c8b", (True, False))):          # a table's row of figures
+        assert research_home.test_day_facts(q[cid]) == want, cid
+
+
+ROW = re.compile(r"(claim:[0-9a-z-]+) \| (\w+) \| (src:[^|]+:\d+|no source) \| (not reached by the rules|not located|left: \w+) "
+                 r"\| other figure: (yes|no) \| research trade day beside it: (yes|no)")
+COUNT = re.compile(r"(\d+ claims name trade day 2023-10-18 and stay in a text|by (group|kind|other figure|research trade day beside it|source document)  .+: \d+)")
+
+
+def test_the_claims_naming_the_test_day_that_stay_in_a_text_are_printed_a_line_each_with_no_word_or_figure_of_theirs(world, capsys):
+    store, dirs, root = world
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    marked = {m["claim"] for m in research_home.due(store, dirs)["marks"]}
+    want = {c for c, a in claims.items() if c not in marked and research_home.TEST_DAY.search((a.get("text") or "") + " \n " + (a.get("quote") or ""))}
+    before = store.counts()
+    platform = ["--platform", PLATFORM] if Path(PLATFORM).exists() else []
+    assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), *platform, "test-day"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert store.counts() == before
+    rows = [ROW.fullmatch(l) for l in out if l.startswith("claim:")]
+    assert want and all(rows) and sorted(m.group(1) for m in rows) == sorted(want)
+    assert all(COUNT.fullmatch(l) for l in out if not l.startswith("claim:"))             # nothing else is printed: no text, no quote
+    assert f"{len(want)} claims name trade day 2023-10-18 and stay in a text" in out
+    for m in rows:
+        a = claims[m.group(1)]
+        assert m.group(2) == a["statement_kind"] and (m.group(3) == "no source") == (not a.get("source"))
+        yes = research_home.test_day_facts((a.get("text") or "") + " \n " + (a.get("quote") or ""))
+        assert (m.group(5), m.group(6)) == tuple("yes" if v else "no" for v in yes)
+    for i, name in ((2, "kind"), (4, "group"), (5, "other figure"), (6, "research trade day beside it")):
+        for v in {m.group(i) for m in rows}:
+            assert f"by {name}  {v}: {sum(1 for m in rows if m.group(i) == v)}" in out
+    print(*[l for l in out if l.startswith("by ") and not l.startswith("by source")], sep="\n")

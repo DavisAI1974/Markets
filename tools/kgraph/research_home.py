@@ -34,6 +34,8 @@ WHICH CLAIMS, decided from the files themselves (no list is typed here):
       is printed and listed with its count of claims, and so are the sources of a repository not checked out, the claims with no source and the claims of the
       decisions file that lie outside every range.
   python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] list     what would be marked, and what is left and why; writes nothing
+  python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] test-day     the claims that name the test trade day and stay in a text, one line each
+      with no word or figure of theirs, then the counts; writes nothing
 """
 
 from __future__ import annotations
@@ -161,6 +163,60 @@ def figures(text: str) -> list[str]:
     so a figure written with it and without it is the same figure."""
     found = (m.group(0).replace(",", "") for m in _FIGURE.finditer(_NOT_A_FIGURE.sub(" ", text)))
     return list(dict.fromkeys(f for f in found if len(f.replace(".", "")) >= 2))
+
+
+_DAY_HEAD = r"(?:\b2023-10-|\bOct(?:ober)?\.? +|(?<![\d-])10-)"
+_DAY_SEP = r"\s*(?:, and|,|/|\||and|&)\s*(?:and )?(?:2023-10-|Oct(?:ober)?\.? +|10-|-)?"
+# trade days written together, the first with its month: all dates, none a figure
+_DAY_LIST = re.compile(_DAY_HEAD + r"\d\d?(?!\d)(?:" + _DAY_SEP + r"(?:0?2|0?3|17|18)(?![\d,.]\d|\d))+", re.I)
+# a research trade day (the 2nd, 3rd or 17th) in a list that ends in the 18th, or a run of exactly four slash-separated figures (the counts of 2026-11-23)
+_BESIDE = re.compile(_DAY_HEAD + r"(?:0?2|0?3|17)(?!\d)(?:" + _DAY_SEP + r"\d\d?(?!\d))*?" + _DAY_SEP + r"18(?!\d)"
+                     r"|(?<![\d,./])(?<!/ )\d[\d,]*(?:\.\d+)?(?: */ *\d[\d,]*(?:\.\d+)?){3}(?![\d,.]*\d| */ *\d)", re.I)
+_RUN_OR_LINE = re.compile(r"\b(?:runs?|lines?)[ :-]+\d[\d,]*(?:\s*(?:,|and|to|-)\s*\d+(?![\d,.]\d|\d))*", re.I)
+
+
+def test_day_facts(words: str) -> tuple[bool, bool]:
+    """Two facts of a claim that names the test trade day, neither of them a figure of it: (does it hold a figure other than a date, a time of day, a run
+    number, a line number or a commit id; does it name a research trade day beside it). The first is the figure rule of `figures` (two digits or more; dates,
+    rule names, line references and commit ids out) with lists of trade days, "run N" and "line N" numbers and times of day taken out as well."""
+    rest = _RUN_OR_LINE.sub(" ", TEST_DAY.sub(" ", _DAY_LIST.sub(" ", words)))
+    return any(":" not in f for f in figures(rest)), bool(_BESIDE.search(words))
+
+
+test_day_facts.__test__ = False     # its name begins with test_: it is no check
+
+
+def test_day_left(store: GraphStore, d: dict) -> list[dict]:
+    """The claims that name the test trade day and are not marked (they stay in a text): counted, not changed. No word or figure of theirs is in a row."""
+    marked = {m["claim"] for m in d["marks"]}
+    group = {x["claim"]: f"left: {x['left_for']}" for x in d["left"]}
+    group.update({x["claim"]: "not located" for x in d["not_located"]})
+    rows = []
+    for c in store.nodes("Claim"):
+        a = c["attrs"]
+        words = (a.get("text") or "") + " \n " + (a.get("quote") or "")
+        if c["id"] in marked or not TEST_DAY.search(words):
+            continue
+        other, beside = test_day_facts(words)
+        rows.append({"claim": c["id"], "kind": a.get("statement_kind"), "source": a.get("source"),
+                     "at": f"{a['source']}:{a.get('line_start')}" if a.get("source") else "no source",
+                     "group": group.get(c["id"], "not reached by the rules"), "other figure": "yes" if other else "no",
+                     "research trade day beside it": "yes" if beside else "no"})
+    return sorted(rows, key=lambda r: (r["at"], r["claim"]))
+
+
+test_day_left.__test__ = False
+
+
+def _print_test_day_left(rows: list[dict]) -> None:
+    for r in rows:
+        print(f"{r['claim']} | {r['kind']} | {r['at']} | {r['group']} | other figure: {r['other figure']} | research trade day beside it: "
+              f"{r['research trade day beside it']}")
+    print(f"{len(rows)} claims name trade day 2023-10-18 and stay in a text")
+    for name, key in (("group", "group"), ("kind", "kind"), ("other figure", "other figure"), ("research trade day beside it", "research trade day beside it"),
+                      ("source document", "source")):
+        for v, n in sorted(Counter(r[key] or "no source" for r in rows).items()):
+            print(f"by {name}  {v}: {n}")
 
 
 def held_reason(a: dict, held: set[str]) -> tuple[str, str, list[str]] | None:
@@ -373,6 +429,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("mark")
     p.add_argument("--list", help="a folder: the list of marks is written there as research-home-marks-<n>.jsonl")
     sub.add_parser("list")
+    sub.add_parser("test-day")
     a = ap.parse_args(argv)
     store = GraphStore(a.data, graph_dir=a.graph_dir)
     dirs = repo_dirs(store.data_root, a.markets, a.platform)
@@ -390,6 +447,8 @@ def main(argv=None) -> int:
                   f"that is not in the one file, {r['left_by_reason']['no_figure']} with no figure to compare; {r['not_located']} not located and left; links written {r['written']}")
             if r["list"]:
                 print(f"the list is in {r['list']}")
+        elif a.verb == "test-day":
+            _print_test_day_left(test_day_left(store, due(store, dirs)))
         else:
             d = due(store, dirs)
             _print_passed_over(d)
