@@ -475,3 +475,15 @@ def test_a_hump_begun_on_no_trade_that_was_over_says_that_a_trade_on_the_start_t
         assert (len(over), on_the_tick) == want[BY_DAY[day]]
         text = {r["column"]: r["what"] for r in E.column_rows("hump-no-trade", list(L))}["hump_had_ended_before_the_start_tick"]
         assert "or was ended by the trade on the start tick itself" in text, text
+
+
+def test_the_tables_read_first_says_what_no_such_end_holds_and_whose_hump_is_under_way(built):
+    own, another, none = (1415, 1424, 1278), (393, 407, 339), (325, 332, 294)
+    for day, (_D, starts, lines) in built.items():
+        L, i = lines["hump-no-trade"], BY_DAY[day]
+        named = [(h, q["hump"]) for h, q in zip(L["hump_under_way_at_origin"], starts["hump-no-trade"])]
+        assert (sum(h == q for h, q in named), sum(h != "" and h != q for h, q in named), sum(h == "" for h, _q in named)) == (own[i], another[i], none[i])
+    for part in ("tables", "guard"):
+        text = " ".join((E.READ_FIRST.format(part=part) + E.READ_FIRST_PART[part]).split())
+        assert "no_such_end holds both the starts with no hump or move under way and those whose end never comes on the trade day" in text, part
+        assert "1415 | 1424 | 1278" in text and "393 | 407 | 339" in text and "325 | 332 | 294" in text, part

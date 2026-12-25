@@ -925,6 +925,9 @@ and direction; known only afterwards), each third's smallest and largest and its
 TWO READINGS OF E1 FOR THE PROGRAM'S STARTS. These tables hold the first: the first tick AFTER THE ORIGIN at which the exit state holds. The second, held in no table, is the first tick after the START
 tick at which it holds, the change counted from the origin, a start whose such tick falls before the origin left out; e1-two-readings.csv (beside this folder) lists the starts where the two name a
 different tick.
+WHAT no_such_end HOLDS. In these tables no_such_end holds both the starts with no hump or move under way and those whose end never comes on the trade day (the one-line-a-start files tell them apart:
+hump_end_side and the _direction columns say where nothing is under way). For hump-no-trade the hump under way at the origin is the start's OWN hump in only 1415 | 1424 | 1278 lines of 2023-10-02 | 03
+| 17, ANOTHER hump's in 393 | 407 | 339, and there is none in 325 | 332 | 294: its hump_end lines are not all the end of the hump that began.
 """,
     "guard": """FILES. ends-guard-counts-<kind>.csv and ends-guard-how-long-<kind>.csv: the tables of the tables part with a column `set`: real, and the starts moved along the trade day by 1, 2 and 3 of 4:
 any ticks (the same number of ticks along); like ticks (the same action and side with the same sign of the step of each best price at the tick); like ticks with the same gap (those, and the same
@@ -932,6 +935,9 @@ gap between bid and ask in price steps); for the program also every other trade 
 real start is, its origin the end of its own event. A moved tick is not a step of any move, so its move ends are those of the moves under way at its origin: for a move kind's OWN end the real line
 is the move's own (with the trade by construction) and the guard's is whatever is under way, so the two are not like for like there. The program's end has no guard. guard_ticks_on_the_real_tick:
 moved ticks that came out on the very tick of their real start (a code with few ticks).
+WHAT no_such_end HOLDS. In these tables no_such_end holds both the starts with no hump or move under way and those whose end never comes on the trade day (the one-line-a-start files tell them apart:
+hump_end_side and the _direction columns say where nothing is under way). For hump-no-trade the hump under way at the origin is the start's OWN hump in only 1415 | 1424 | 1278 lines of 2023-10-02 | 03
+| 17, ANOTHER hump's in 393 | 407 | 339, and there is none in 325 | 332 | 294: its hump_end lines are not all the end of the hump that began.
 """,
     "at-tick": """FILES. ends-at-tick-<kind>-<trade day>.parquet: one line a start of rule-CL14, rule-CL17, rule-CL04, rule-CL07 and leg-second-step, with what it is at its tick. ends-at-tick-columns-<kind>.csv: every
 column, what it is, when known (a same-event column is known only at the end of the start's own event). ends-at-tick-together.csv: of each kind's starts OUTSIDE the settlement window, how many also
