@@ -4,12 +4,13 @@ PROVISIONAL AND GROSS. Research on stored files: no rule, option, order, fill, t
 files and its own tables; trade day 2023-10-18 is refused before a path is built. No fixed count of ticks, tape trades or seconds is a start, an origin, a hold, an exit or an end: how long a result
 took is written beside it as a result, known only afterwards. What research_cases.py already codes is imported from it, never coded again.
 
-    python3 -m tools.decider.research_ends [days] --part starts|guard --out <folder>
+    python3 -m tools.decider.research_ends [days] --part starts|tables --out <folder>
 """
 from __future__ import annotations
 
 import argparse
 import bisect
+import collections
 from pathlib import Path
 
 import numpy as np
@@ -419,6 +420,70 @@ def column_rows(kind, names):
     return [dict(file=f"ends-starts-{kind}-<trade day>.parquet", column=c, what=own[c][1], known=own[c][0]) for c in names]
 
 
+# ====================================================================================================================== THE TABLES
+def not_overlapped(k, end, nothing, group):
+    """Of the starts in `group` (in tape order), those left when a start is not counted while the last counted one before it is still open to this end. An end that never comes on the trade day
+    stays open to the day's end; a start with no hump or move under way (`nothing`) has nothing to be open to and holds nothing open."""
+    keep = np.zeros(len(k), bool)
+    open_to = -1
+    for i, ki, ji, none in zip(group.tolist(), k[group].tolist(), end[group].tolist(), nothing[group].tolist()):
+        if ki >= open_to:
+            keep[i] = True
+            open_to = ji if ji >= 0 else ki if none else 2**62
+    return keep
+
+
+def thirds_of(values):
+    """0 | 1 | 2 (shortest, middle, longest) for each value by place, ties in the order given: research_combine.third_of's rule."""
+    n = len(values)
+    out = np.ones(n, np.int8)
+    order = np.argsort(values, kind="stable")
+    out[order[:n // 3]] = 0
+    out[order[n - n // 3:]] = 2
+    return out
+
+
+def table_rows(D, kind, R, names):
+    """(counts rows, how-long rows) of one set of starts of one trade day, outside the settlement window."""
+    counts, long = [], []
+    order = np.argsort(R["k"], kind="stable")
+    for d in ("up", "down"):
+        mine = order[R["direction"][order] == d]
+        group = mine[~R["inside"][mine]]
+        for name in names:
+            status, change, known, took = figures(D, R, name)
+            keep = not_overlapped(R["k"], R["end"][name], R["nothing"][name], group)
+            kept = group[keep[group]]
+            base = dict(start_kind=kind, trade_day=D.day, direction=d, end=name)
+            codes = {q: outcome_codes(status, change[q], known[q]) for q in QUOTES}
+            for q in QUOTES:
+                row = dict(base, quote=q, starts=len(mine), inside_settlement_window=len(mine) - len(group), starts_outside_window=len(group))
+                for pre, idx in (("", group), ("overlap_out_", kept)):
+                    if pre:
+                        row["overlap_out_starts"] = len(idx)
+                    c = np.bincount(codes[q][idx], minlength=len(OUTCOMES))
+                    row.update({pre + w: int(c[i]) for i, w in enumerate(OUTCOMES)})
+                    sized = idx[codes[q][idx] <= 2]
+                    far = collections.Counter(cases.size_bucket(v) for v in change[q][sized].tolist())
+                    row.update({f"{pre}far_{w}": far[i] for i, w in enumerate(cases.SIZES)})
+                counts.append(row)
+            ended = group[status[group] == AFTER]
+            for m in MEASURES:
+                third = thirds_of(took[m][ended])
+                for t, word in enumerate(rcm.THIRDS):
+                    idx = ended[third == t]
+                    row = dict(base, measure=m, third=word)
+                    for pre, sel in (("", idx), ("overlap_out_", idx[keep[idx]])):
+                        row[pre + "starts"] = len(sel)
+                        row[pre + "smallest"] = took[m][sel].min().item() if len(sel) else ""
+                        row[pre + "largest"] = took[m][sel].max().item() if len(sel) else ""
+                        for q in QUOTES:
+                            c = np.bincount(codes[q][sel], minlength=len(OUTCOMES))
+                            row.update({f"{pre}{q}_{OUTCOMES[x]}": int(c[x]) for x in (0, 1, 2, 5)})
+                    long.append(row)
+    return counts, long
+
+
 # ====================================================================================================================== THE PARTS
 def load(rows_root, day, t1):
     D = Day(rows_root, day, t1)
@@ -448,6 +513,12 @@ then and say so). The hump-no-trade starts were left out of the older tables (re
 READ_FIRST_PART = {
     "starts": """FILES. ends-starts-<kind>-<trade day>.parquet: one line a start (those inside the settlement window stay, marked). ends-starts-columns-<kind>.csv: every column, what it is, when known.
 """,
+    "tables": """FILES. ends-tables-counts-<kind>.csv: a line a trade day, direction, end and quote (bid, ask, both = the two changes added): with | no change | against, no such end, end at or before the origin,
+no quote, the same by size of the change (far_...), and every count again with overlap taken out (overlap_out_: a start is not counted while the last counted start before it, same kind and
+direction, is still open to that same end; an end that never comes on the trade day stays open to the day's end; a start with no hump or move under way holds nothing open). Made on the starts OUTSIDE the settlement window; inside_settlement_window says how many stood
+inside. ends-tables-how-long-<kind>.csv: the starts with an end after the origin in thirds by place (ticks, tape trades, seconds: each its own thirds, among that kind's starts of the trade day
+and direction; known only afterwards), each third's smallest and largest and its counts in price.
+""",
 }
 
 
@@ -457,18 +528,28 @@ def run(part, days, rows_root, t1, out, wanted=KINDS):
     rows_root, out = Path(rows_root).resolve(), Path(out).resolve()
     checks.need(rows_root not in out.parents and out != rows_root, f"--out {out} is inside --rows-root {rows_root}: nothing is written")
     out.mkdir(parents=True, exist_ok=True)
-    made, columns = {}, {}
+    made, counts, long, columns = {}, collections.defaultdict(list), collections.defaultdict(list), {}
     for day in days:
         D = load(rows_root, day, t1)
         for kind, starts in kinds_of(D, t1, wanted).items():
-            if starts:
-                cols = lines_of(D, kind, starts)
-                write_parquet(out / f"ends-starts-{kind}-{day}.parquet", cols)
-                columns.setdefault(kind, list(cols))
-            made[f"ends-starts-{kind}-{day}"] = len(starts)
+            if part == "starts":
+                if starts:
+                    cols = lines_of(D, kind, starts)
+                    write_parquet(out / f"ends-starts-{kind}-{day}.parquet", cols)
+                    columns.setdefault(kind, list(cols))
+                made[f"ends-starts-{kind}-{day}"] = len(starts)
+                continue
+            k = np.array([D.tick_of(q["position"]) for q in starts], np.int64)
+            direction = np.array([q["direction"] for q in starts], object)
+            got = table_rows(D, kind, read_ends(D, kind, k, direction, starts), ends_of(kind))
+            counts[kind] += got[0]
+            long[kind] += got[1]
         del D
     for kind, names in columns.items():
         made[f"ends-starts-columns-{kind}.csv"] = cases._write(out / f"ends-starts-columns-{kind}.csv", column_rows(kind, names))
+    for kind in counts:
+        for what, rows in (("counts", counts[kind]), ("how-long", long[kind])):
+            made[f"ends-{part}-{what}-{kind}.csv"] = cases._write(out / f"ends-{part}-{what}-{kind}.csv", rows)
     (out / f"ends-{part}-READ-FIRST.txt").write_text(READ_FIRST.format(part=part) + READ_FIRST_PART[part])
     return made
 
