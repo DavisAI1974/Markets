@@ -388,6 +388,17 @@ def test_g_one_every_table_row_of_the_one_file_can_carry_a_quote_and_the_tables_
 
 
 # ---- separated section: cases the real record does not hold today, each a real record with exactly the named thing changed ----
+def test_a_count_written_after_the_test_day_is_no_date(now):
+    """change: a real claim that names the day and holds no figure (claim:279bf1bed1f4) with a count put after its words, in the shapes a list of trade days
+    could swallow: a smaller number after the 18th, a colon after "lines", a number after "tickets:"; nothing else is changed."""
+    store, dirs, root = now
+    words = _words({c["id"]: c["attrs"] for c in store.nodes("Claim")}["claim:279bf1bed1f4"])
+    plain = research_home.holds_figure(words)
+    lost = [added for added in (" Oct 18, 3 in all.", " Oct 18, 17 trades.", " Oct 3, 17 ticks.", " Table 4 count in lines: 5.", " In lines: 12, 14.", " tickets: 7.")
+            if not research_home.holds_figure(words + added)]
+    assert (plain, lost) == (False, [])
+
+
 @pytest.mark.parametrize("error", [RuntimeError, UnicodeDecodeError])
 def test_a_source_git_cannot_give_is_counted_unread(world, monkeypatch, error):
     """change: git_text raises for one real document (EVIDENCE.md of strategy-20261123-claude), as it does for a file git does not hold and for one that is not
@@ -415,17 +426,18 @@ NOT_COUNTED = {          # real claims whose only digits are of the one kind: th
     "a line, table or item number": "claim:d6bd67f190d7", "a commit id": "claim:046c12b8caa7", "a name that holds digits": "claim:d479253a272f",
     "nothing but trade days, in a table's head": "claim:d0b94fec1063", "a result written only in words": "claim:e1f9d339ff83"}
 COUNTED = {"one-digit counts": "claim:802906dde33e", "a time of day that is no boundary": "claim:7de5715308e6", "figures in a table's row": "claim:c7b0d7a75c8b",
-           "a run of figures with thousands commas": "claim:289af0302c5e"}
+           "a run of figures with thousands commas": "claim:289af0302c5e",
+           "counts of lines, written after a table's number: no line reference": "claim:00056b2cf506"}
 
 
 def test_holds_a_figure_is_told_from_real_claims_of_each_kind(now):
     """A date, a run number, a ticket number, a line number and a commit id are not figures of the day (nor the other kinds listed); every other digit is."""
     store, dirs, root = now
     claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
-    for kind, cid in NOT_COUNTED.items():
-        assert not research_home.holds_figure(_words(claims[cid])), (kind, cid)
-    for kind, cid in COUNTED.items():
-        assert research_home.holds_figure(_words(claims[cid])), (kind, cid)
+    # the answers are taken first, so a failure names the kind and the id and prints none of a claim's words
+    wrong = [(kind, cid) for kind, cid in NOT_COUNTED.items() if research_home.holds_figure(_words(claims[cid]))]
+    wrong += [(kind, cid) for kind, cid in COUNTED.items() if not research_home.holds_figure(_words(claims[cid]))]
+    assert wrong == []
 
 
 # ---- point 8: a claim that names trade day 2023-10-18, the test, is kept out of a text under its own reason. No file of that trade day is opened; no

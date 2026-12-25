@@ -11,9 +11,11 @@ WHICH CLAIMS, asked of EVERY claim of the graph, whoever said it (his words too)
       it is a row of a markdown table whose head line names it (the head read in its source at its `source_commit`; a claim whose source cannot be read here is
       asked by its own words only, and how many, is said);
   (2) AND IT HOLDS A FIGURE. A figure is a run of digits left in its text and quote (one digit too; a number with commas or decimals, or a time of day, counted
-      once) after these are taken out: the day's own written forms and lists of trade days; dates and timestamps' dates; the years 2023 and 2026; the day
+      once) after these are taken out: the day's own written forms and lists of trade days (days in the calendar's order; a number that steps back, or says what it
+      counts, is a figure); dates and timestamps' dates; the years 2023 and 2026; the day
       ordinals 2nd, 3rd, 16th, 17th, 18th, and "on the <n>th"; the trade day's boundaries (5 pm, 6 pm, 17:00, 18:00); the number of a run of an agent or a run
-      record ("run 995", "builder 1008", "auditor 998"), of a ticket or a session, of a line, table or item ("lines 240 to 421", "L123", "file.md:12"); commit
+      record ("run 995", "builder 1008", "auditor 998"), of a ticket or a session, of a line, table or item ("lines 240 to 421", "L123", "file.md:12": one number or one range
+      after the word; what follows a colon or a comma is a figure); commit
       and claim ids (7 or more hex digits with a letter and a digit); names that hold digits (CL07, D-01, names that mix letters and digits). A number written
       in words is not a figure.
   A claim that names the day and holds no figure stays in a text; so does every claim that does not name it.
@@ -55,9 +57,25 @@ TEST_DAY_WHY = ("it names trade day 2023-10-18, the test, and may carry a figure
                 "says; reachable by its id")
 _MONTHS = r"(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)"
 _DAY_HEAD = r"(?:\b2023-10-|\bOct(?:ober)?\.? +|(?<![\d-])10-)"
-_DAY_SEP = r"\s*(?:, and|,|/|\||and|&)\s*(?:and )?(?:2023-10-|Oct(?:ober)?\.? +|10-|-)?"
-# trade days written together, the first with its month: all dates, none a figure
-_DAY_LIST = re.compile(_DAY_HEAD + r"\d\d?(?!\d)(?:" + _DAY_SEP + r"(?:0?2|0?3|17|18)(?![\d,.]\d|\d))+", re.I)
+_DAY_SEP = r"\s*(?:, and|,|/|and|&)\s*(?:and )?"
+_DAY_MONTH = r"(?:2023-10-|Oct(?:ober)?\.? +|10-|-)"
+_COUNTED_THING = r"(?! *(?:trades?|ticks?|lines?|times|of|steps?|claims?)\b)"
+
+
+def _day_after(rest: tuple[str, ...]) -> str:
+    """The pattern for what may follow one trade day in a list of them: any later one, once, in the calendar's order. A day written with its month may also follow a
+    table's "|"; a bare number may not (a table's next cell is its own figure), nor may one that says what it counts."""
+    out = ""
+    for i, day in reversed(list(enumerate(rest))):
+        written = rf"(?:\s*\|\s*{_DAY_MONTH}{day}|{_DAY_SEP}(?:{_DAY_MONTH}{day}|{day}{_COUNTED_THING}))(?![\d,.]\d|\d)"
+        out = rf"(?:{written}{_day_after(rest[i + 1:])}|{out})" if out else rf"(?:{written}{_day_after(rest[i + 1:])})?"
+    return out
+
+
+_DAYS = ("0?2", "0?3", "16", "17", "18")
+# trade days written together, the first with its month: all dates, none a figure; then the test day's own single forms
+_DAY_LIST = re.compile(_DAY_HEAD + "(?:" + "|".join(rf"{day}(?!\d){_day_after(_DAYS[i + 1:])}" for i, day in enumerate(_DAYS)) + ")", re.I)
+_TEST_DAY_ONE = re.compile(r"2023-10-18|20231018|\bOct(?:ober)?\.?[ -]*18\b|\b18[ -]+Oct(?:ober)?\b|(?<![\d-])10-18(?![\d-])|(?<![\d/])10/18(?![\d/])|\bthe 18th\b", re.I)
 # what is taken out of a claim's words before its figures are looked for (each of these is no figure of a trade day)
 _NOT_A_FIGURE = (
     ("date", re.compile(rf"\b\d{{4}}-\d{{2}}-\d{{2}}(?:T[\d:.]+Z?)?(?:\s*(?:,|/|and)\s*-\d{{2}}(?!\d))*|\b20\d{{6}}\b|\b{_MONTHS}\b\.? +\d{{1,2}}\b(?!:)"
@@ -65,10 +83,10 @@ _NOT_A_FIGURE = (
     ("year", re.compile(r"(?<![\d,.$])20(?:23|26)(?![\d,.]\d|\d)")),
     ("day ordinal", re.compile(r"\b(?:2nd|3rd|16th|17th|18th)\b|\bon the \d{1,2}(?:st|nd|rd|th)\b", re.I)),
     ("trade day boundary", re.compile(r"\b[56] ?pm\b|(?<![\d:])1[78]:00(?::00(?:\.0+)?)?(?![\d:])", re.I)),
-    ("run of an agent or of the run record", re.compile(r"\b(?:(?:builder|reviewer|auditor|scout|reader)s?(?: runs?)?[ #]+|run(?:[ #]+|:))"
+    ("run of an agent or of the run record", re.compile(r"\b(?:(?:builder|reviewer|auditor|scout|reader)s?(?: runs?)?[ #]+|run(?:[ #]+|:(?=\d{4})))"
                                                         r"\d{1,4}(?:\s*(?:,|and|to|-)\s*\d{1,4}(?![\d,.]\d|\d))*(?![\d,.]\d|\d)", re.I)),
-    ("ticket or session number", re.compile(r"\b(?:tickets?|sessions?)[ :#-]*\d+[a-z]?(?:\s*(?:,|and|to|-)\s*\d+(?![\d,.]\d|\d))*", re.I)),
-    ("line, table or item number", re.compile(r"\b(?:lines?|tables?|items?)[ :#-]*\d{1,5}(?![\d,.]\d|\d)(?:\s*(?:,|and|to|-)\s*\d+(?![\d,.]\d|\d))*"
+    ("ticket or session number", re.compile(r"\b(?:tickets?|sessions?)[ #]+\d+[a-z]?(?:\s*(?:,|and|to|-)\s*\d+(?![\d,.]\d|\d))*", re.I)),
+    ("line, table or item number", re.compile(r"\b(?:lines?|tables?|items?)[ #]+\d{1,5}(?![\d,.]\d|\d)(?:\s*(?:to|-)\s*\d+(?![\d,.]\d|\d))?"
                                               r"|\bL\d+(?:-L?\d+)?\b|\.(?:py|md|json|jsonl|txt|csv|parquet):\d+(?:-\d+)?", re.I)),
     ("commit or claim id", re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b")),
     ("name that holds digits", re.compile(r"\b[A-Z]{1,5}-?\d{1,3}\b|\b\d+[A-Za-z_]+\d[A-Za-z0-9_]*\b")),
@@ -78,7 +96,7 @@ _FIGURE = re.compile(r"(?<![A-Za-z_\d])(?<!\d[.,])(?:\d{1,2}(?::\d{2})+|\d{1,3}(
 
 def holds_figure(words: str) -> bool:
     """True when a run of digits is left in a claim's words once the day's written forms, the lists of trade days and the kinds of `_NOT_A_FIGURE` are out."""
-    rest = TEST_DAY.sub(" ", _DAY_LIST.sub(" ", words))
+    rest = _TEST_DAY_ONE.sub(" ", _DAY_LIST.sub(" ", words))
     for _, pattern in _NOT_A_FIGURE:
         rest = pattern.sub(" ", rest)
     return bool(_FIGURE.search(rest))
