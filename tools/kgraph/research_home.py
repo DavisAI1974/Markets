@@ -31,6 +31,7 @@ import bisect
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 from . import schema
@@ -133,7 +134,8 @@ def due(store: GraphStore, dirs: dict) -> dict:
     claims = store.nodes("Claim")
     marks, left, not_located = [], [], []
     # (a) the documents that carry the head line
-    heads, skipped = {}, []
+    heads, skipped, gone = {}, [], []
+    stands = Counter(c["attrs"].get("source") for c in claims)     # how many claims stand on each document: said for every document passed over
     for src in store.nodes("Source"):
         a = src["attrs"]
         parts = src["id"].split(":", 2)
@@ -141,11 +143,13 @@ def due(store: GraphStore, dirs: dict) -> dict:
         if not repo or not path or repo not in dirs or src["id"] == home["id"]:
             continue
         if not (Path(dirs[repo]) / path).exists():
+            gone.append({"passed_over": "path not there", "document": path, "source": src["id"], "claims": stands[src["id"]],
+                         "why": "its path is not there, so its head is not read for the head line"})
             continue
         try:
             cur = source_node(repo, dirs[repo], path)
         except RuntimeError as e:
-            skipped.append({"document": path, "why": str(e)})
+            skipped.append({"passed_over": "skipped", "document": path, "source": src["id"], "claims": stands[src["id"]], "why": str(e)})
             continue
         if _head_carries(_head_of(dirs[repo], cur["attrs"]["commit"], path)):
             heads[src["id"]] = path
@@ -186,7 +190,7 @@ def due(store: GraphStore, dirs: dict) -> dict:
         marks.append(row)
         per_doc[row["document"]] = per_doc.get(row["document"], 0) + 1
     greg = [x for x in left if x["left_for"] in ("said_by_greg", "names_greg")]
-    return {"marks": marks, "left": left, "greg": greg, "not_located": not_located, "documents": per_doc, "skipped_documents": skipped,
+    return {"marks": marks, "left": left, "greg": greg, "not_located": not_located, "documents": per_doc, "skipped_documents": skipped, "gone_documents": gone,
             "home": {"source": home["id"], "commit": home["attrs"]["commit"], "dec_commit": dec_commit, "pointers": len(pointers)}}
 
 
@@ -210,7 +214,7 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
     listed = None
     if list_to is not None:
         body = "".join(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n" for m in d["marks"] + [{**g, "left": True} for g in d["left"]]
-                       + [{**x, "left": True} for x in d["not_located"]])
+                       + [{**x, "left": True} for x in d["not_located"]] + d["skipped_documents"] + d["gone_documents"])
         folder = Path(list_to)
         folder.mkdir(parents=True, exist_ok=True)
         files = sorted(folder.glob("research-home-marks-*.jsonl"), key=lambda p: int(re.search(r"-(\d+)\.jsonl$", p.name).group(1)))
@@ -221,7 +225,17 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
             listed.write_text(body, encoding="utf-8")
     return {"marked": len(edges), "by_document": d["documents"], "greg_left": len(d["greg"]), "left_by_reason": {k: sum(1 for x in d["left"] if x["left_for"] == k) for k in ("said_by_greg", "names_greg", "decision", "kind")},
             "left_by_document": {doc: sum(1 for x in d["left"] if x["document"] == doc) for doc in {x["document"] for x in d["left"]}}, "not_located": len(d["not_located"]),
-            "written": res, "list": str(listed) if listed else None, "home_claims": n}
+            "written": res, "list": str(listed) if listed else None, "home_claims": n,
+            "skipped_documents": d["skipped_documents"], "gone_documents": d["gone_documents"]}
+
+
+def _print_passed_over(d: dict) -> None:
+    """One line for each document whose head was not read, so none is passed over unsaid."""
+    for x in d["skipped_documents"]:
+        print(f"skipped, not read for the head line  {x['document']} ({x['claims']} claims): {x['why']}")
+    for x in d["gone_documents"]:
+        print(f"path not there  {x['document']} ({x['claims']} claims): {x['why']}")
+    print(f"{len(d['skipped_documents'])} documents skipped, {len(d['gone_documents'])} whose path is not there")
 
 
 def kept(store: GraphStore) -> dict[str, dict]:
@@ -247,6 +261,7 @@ def main(argv=None) -> int:
     try:
         if a.verb == "mark":
             r = mark(store, dirs, Path(a.list) if a.list else None)
+            _print_passed_over(r)
             for doc, n in sorted(r["by_document"].items()):
                 print(f"{n:6d} claims marked  {doc}")
             for doc, n in sorted(r["left_by_document"].items()):
@@ -257,6 +272,7 @@ def main(argv=None) -> int:
                 print(f"the list is in {r['list']}")
         else:
             d = due(store, dirs)
+            _print_passed_over(d)
             for doc, n in sorted(d["documents"].items()):
                 print(f"{n:6d} claims would be marked  {doc}")
             by = {k: sum(1 for x in d["left"] if x["left_for"] == k) for k in ("said_by_greg", "names_greg", "decision", "kind")}

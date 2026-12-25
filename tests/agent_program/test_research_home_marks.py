@@ -130,6 +130,41 @@ def test_a_left_claim_keeps_why_it_was_reached_and_in_its_own_field_why_it_is_le
     assert all((x["left_for"], x["left_why"]) == research_home.left_reason(claims[x["claim"]]) for x in d["left"])
 
 
+def _passed_over(store, dirs, home):
+    """The Sources of the graph whose path is not there in the checked out repositories, each with its count of claims: counted here, not asked of the code."""
+    claims = {}
+    for c in store.nodes("Claim"):
+        claims[c["attrs"].get("source")] = claims.get(c["attrs"].get("source"), 0) + 1
+    out = {}
+    for src in store.nodes("Source"):
+        parts, path = src["id"].split(":", 2), src["attrs"].get("path")
+        if len(parts) == 3 and path and parts[1] in dirs and src["id"] != home and not (Path(dirs[parts[1]]) / path).exists():
+            out[src["id"]] = claims.get(src["id"], 0)
+    return out
+
+
+def test_a_document_whose_path_is_gone_has_a_line_of_its_own_printed_by_list_and_mark(world, monkeypatch, capsys):
+    store, dirs, root = world
+    d = research_home.due(store, dirs)
+    want = _passed_over(store, dirs, d["home"]["source"])
+    gone = {x["source"]: x["claims"] for x in d["gone_documents"]}
+    assert want and gone == want and len(gone) == len(d["gone_documents"]) and d["skipped_documents"] == []
+    assert all(x["why"] and x["document"] for x in d["gone_documents"])
+    monkeypatch.setattr(research_home, "due", lambda *a: d)
+    monkeypatch.setattr(research_home, "mark", lambda *a: {"by_document": {}, "left_by_document": {}, "marked": 0, "not_located": 0, "written": {}, "list": None,
+                                                         "left_by_reason": {k: 0 for k in ("said_by_greg", "names_greg", "decision", "kind")},
+                                                         "skipped_documents": d["skipped_documents"], "gone_documents": d["gone_documents"]})
+    for verb in ("list", "mark"):
+        assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), verb]) == 0
+        out = capsys.readouterr().out.splitlines()
+        for x in d["gone_documents"]:
+            assert sum(1 for l in out if l.startswith(f"path not there  {x['document']} ({x['claims']} claims)")) == 1, (verb, x["document"])
+        assert f"0 documents skipped, {len(gone)} whose path is not there" in out
+    real = [x for x in d["gone_documents"] if x["source"].startswith("src:markets-data:")
+            and subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{AT}:{x['document']}"], capture_output=True).returncode != 0]
+    print("path not there:", len(gone), "of them not in markets-data at", AT, len(real), "with claims", sum(x["claims"] for x in real))
+
+
 @pytest.fixture(scope="module")
 def marked(world, tmp_path_factory):
     """The graph with the one file read (stand-in) and the marks made, ONCE for the file: the sample of grounding answers before, the mark, the mark again, the
@@ -161,6 +196,14 @@ def test_g_one_marks_are_one_link_each_to_the_one_files_node_and_the_command_run
     assert research_home.RULE in one["attrs"]["rule"] and "kept_in" in one["attrs"]
     assert r2["written"] == {"new": 0, "revised": 0, "unchanged": r["marked"]} and marked["after_lines"] == marked["n_lines"]     # no link written again
     assert marked["files_after"] == marked["files"] and len(marked["files"]) == 1                                                    # no new list either
+
+
+def test_the_list_file_holds_a_line_for_each_document_passed_over(world, marked):
+    store, dirs, root = world
+    lines = [json.loads(l) for l in marked["files"][0].read_text(encoding="utf-8").splitlines()]
+    got = {x["source"]: x["claims"] for x in lines if x.get("passed_over") == "path not there"}
+    assert got and got == _passed_over(store, dirs, marked["d"]["home"]["source"])
+    assert marked["r"]["gone_documents"] == marked["d"]["gone_documents"] and marked["r"]["skipped_documents"] == []
 
 
 def test_g_one_every_marked_claim_is_still_followed_by_grounding_to_its_file_and_line(world, marked):
@@ -217,3 +260,25 @@ def test_g_one_every_table_row_of_the_one_file_can_carry_a_quote_and_the_tables_
         shown = [l for l in brief.splitlines() if "| [shown] " in l]
         assert any(l.endswith(lines[a - 1 - 1 - 0][:0] + "|---|---:|---:|---:|") or "|---" in l for l in shown) and "begins inside a table" in brief
     assert not [l for a, b in got for l in (lines[a - 1],) if re.fullmatch(r"\|[\s:\-|]+", l)]                                # no piece begins on a table's rule line
+
+
+# ---- separated section: cases the real record does not hold today, each a real record with exactly the named thing changed ----
+def test_a_document_that_cannot_be_read_is_printed_as_skipped(world, monkeypatch, capsys):
+    """change: source_node raises for one real document (the decisions file's EVIDENCE.md) as it does for a file git does not hold; nothing else is changed."""
+    store, dirs, root = world
+    path = f"{WORK}/strategy-20261123-claude/EVIDENCE.md"
+    real = research_home.source_node
+
+    def refuses(repo, repo_dir, p):
+        if p == path:
+            raise RuntimeError("change: not readable")
+        return real(repo, repo_dir, p)
+
+    monkeypatch.setattr(research_home, "source_node", refuses)
+    d = research_home.due(store, dirs)
+    n = sum(1 for c in store.nodes("Claim") if c["attrs"].get("source") == f"src:markets-data:{path}")
+    assert n and [(x["document"], x["why"], x["claims"]) for x in d["skipped_documents"]] == [(path, "change: not readable", n)]
+    assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), "list"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert f"skipped, not read for the head line  {path} ({n} claims): change: not readable" in out
+    assert any(l.startswith("1 documents skipped, ") for l in out)
