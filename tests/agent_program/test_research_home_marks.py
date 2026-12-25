@@ -50,8 +50,8 @@ def test_a_quote_that_runs_over_a_line_end_is_found_and_no_claim_is_given_a_reas
     several = [c for c in nowhere if re.fullmatch(r"its quote stands in \d+ places of the decisions file as it stood at 81ea0221, so its place there is not told",
                                                   lost.get(c, ""))]
     assert (len(not_there), len(nowhere) - len(lost.keys() & nowhere), len(several)) == (88, 736, 19)
-    marked = {m["claim"] for m in d["marks"]}
     left = {x["claim"]: x["left_for"] for x in d["left"]}
+    marked = {m["claim"] for m in d["marks"]} | {c for c, why in left.items() if why in ("figures_owed", "no_figure")}     # passed his name and the kinds
     assert (len(marked & nowhere), sum(1 for c in nowhere if left.get(c) in ("said_by_greg", "names_greg")),
             sum(1 for c in nowhere if left.get(c) in ("decision", "kind"))) == (32, 18, 37)
     assert {"claim:e04c81af7e3d", "claim:289af0302c5e"} <= marked
@@ -135,7 +135,7 @@ def test_m2_only_a_claim_of_a_result_kind_is_marked_and_every_kind_is_counted_wi
         if x["left_for"] == "kind":
             kinds[x["statement_kind"]] = kinds.get(x["statement_kind"], 0) + 1
     assert set(kinds) <= {"state", "plan", "rule", "definition", "open_question", "slip"} and kinds       # each left for its kind, none unnamed
-    assert all(x["why"] and x["left_why"] and x["left_for"] in ("said_by_greg", "names_greg", "decision", "kind") for x in d["left"])
+    assert all(x["why"] and x["left_why"] and x["left_for"] in ("said_by_greg", "names_greg", "decision", "kind", "figures_owed", "no_figure") for x in d["left"])
     print("left for kind:", kinds, "marked:", len(d["marks"]), "left:", len(d["left"]))
 
 
@@ -148,7 +148,7 @@ def test_a_left_claim_keeps_why_it_was_reached_and_in_its_own_field_why_it_is_le
     assert dec and other
     assert all(re.match(r"its lines \d+-\d+ \(of 81ea0221\) fall inside a range", x["why"]) for x in dec)                    # reached by (b), with the lines
     assert all(x["why"] == "its document carries the head line " + research_home.HEAD_LINE for x in other)                 # reached by (a)
-    assert all((x["left_for"], x["left_why"]) == research_home.left_reason(claims[x["claim"]]) for x in d["left"])
+    assert all((x["left_for"], x["left_why"]) == research_home.left_reason(claims[x["claim"]]) for x in d["left"] if x["left_for"] not in ("figures_owed", "no_figure"))
 
 
 def _passed_over(store, dirs, home):
@@ -173,7 +173,7 @@ def test_a_document_whose_path_is_gone_has_a_line_of_its_own_printed_by_list_and
     assert all(x["why"] and x["document"] for x in d["gone_documents"])
     monkeypatch.setattr(research_home, "due", lambda *a: d)
     monkeypatch.setattr(research_home, "mark", lambda *a: {"by_document": {}, "left_by_document": {}, "marked": 0, "not_located": 0, "written": {}, "list": None,
-                                                         "left_by_reason": {k: 0 for k in ("said_by_greg", "names_greg", "decision", "kind")},
+                                                         "left_by_reason": {k: 0 for k in research_home.LEFT_CODES},
                                                          "skipped_documents": d["skipped_documents"], "gone_documents": d["gone_documents"],
                                                          "outside_ranges": d["outside_ranges"], "home": d["home"],
                                                          "unchecked_repositories": d["unchecked_repositories"], "no_source": d["no_source"]})
@@ -425,3 +425,39 @@ def test_m1_his_name_is_read_in_capitals_and_in_small_letters(world):
         got = [(research_home.left_reason({**base, "text": s}) or ("marked",))[0] for s in real]                  # change: the text, to a real string of the graph
         assert got == ["names_greg"] * len(real), form
         assert research_home.left_reason({**base, "said_by": form})[0] == "said_by_greg", form                    # change: said_by, to that form
+
+
+# ---- point 7: a claim is marked only when its figures are in the one file ----
+def test_the_figures_of_a_claim_are_read_without_its_dates_and_rule_names_and_with_or_without_the_comma(world):
+    """Real quotes of the graph: the figures of two digits or more, dates and rule names taken out, a thousands comma not making another figure."""
+    store, dirs, root = world
+    q = {c["id"]: c["attrs"].get("quote") for c in store.nodes("Claim")}
+    for cid, want in (("claim:25995e5e57dd", ["359"]),                              # "on 2023-10-02 all 359 ... for CX14": the date and the rule name are out
+                      ("claim:17ffd8ccc3c0", []),                                   # "CL11 ... on 2023-10-02 and 2023-10-17 ... 2023-10-03": no figure
+                      ("claim:289af0302c5e", ["1794", "1895", "1672"]),             # "1,794 / 1,895 / 1,672"
+                      ("claim:a617ee7ed46b", ["72059", "32738"])):
+        assert research_home.figures(q[cid]) == want, cid
+
+
+def test_a_claim_is_marked_only_when_every_figure_of_it_is_in_the_one_file_and_the_rest_are_listed_as_owed(world):
+    store, dirs, root = world
+    d = research_home.due(store, dirs)
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    held = set(research_home.figures((root / research_home.HOME).read_text(encoding="utf-8")))
+    figs = lambda cid: research_home.figures(claims[cid]["text"] + " \n " + claims[cid]["quote"])
+    for m in d["marks"]:
+        assert figs(m["claim"]) and set(figs(m["claim"])) <= held, m["claim"]
+    owed = [x for x in d["left"] if x["left_for"] == "figures_owed"]
+    none = [x for x in d["left"] if x["left_for"] == "no_figure"]
+    assert owed and none and d["marks"]
+    for x in owed:
+        missing = [f for f in figs(x["claim"]) if f not in held]
+        assert missing and x["figures_not_found"] == missing and x["why"]
+        assert x["left_why"] == f"these figures of it are not in the one file: {', '.join(missing)}: owed to the one file, or a figure about the build"
+    for x in none:
+        assert not figs(x["claim"]) and x["left_why"] == "it holds no figure that can be compared with the one file" and "figures_not_found" not in x
+    for x in owed + none:
+        assert research_home.left_reason(claims[x["claim"]]) is None          # his words and the kinds are tested first
+    dec = research_home.DEC
+    print("marked", len(d["marks"]), "owed", len(owed), "no figure", len(none), "| decisions file:", sum(1 for m in d["marks"] if m["document"] == dec),
+          sum(1 for x in owed if x["document"] == dec), sum(1 for x in none if x["document"] == dec))

@@ -19,6 +19,10 @@ WHICH CLAIMS, decided from the files themselves (no list is typed here):
   NEVER MARKED (left, listed with the reason, and in every text as it is): a claim whose `said_by` names Greg in any form, or whose text or quote names him, or
   whose kind is a decision; and every claim whose kind is not a RESULT: only `measurement` is taken as one.
 
+  MARKED ONLY WHERE THE ONE FILE HOLDS ITS FIGURES: every figure of two digits or more in the claim's text and quote (dates and rule names taken out, a
+  thousands comma not counted) stands in the one file at its current commit; a claim with one that does not is left, with those figures (the list of such
+  claims is the list of what is owed to the one file); a claim with no such figure cannot be compared and is left. This is a match of DIGITS, not of meaning.
+
   python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] mark [--list FOLDER]
       refuses until the one file has been read into the graph at its current commit (so no result is ever without a home in the text); makes the marks;
       prints how many it marked for each document; writes the list (one JSON line each) to FOLDER/research-home-marks-<n>.jsonl. Run again it writes no
@@ -128,8 +132,35 @@ def _place_of(quote: str, exact, spaced) -> tuple[tuple[int, int] | None, int]:
     return (nums[first], nums[last]), 1
 
 
+LEFT_CODES = ("said_by_greg", "names_greg", "decision", "kind", "figures_owed", "no_figure")
 RESULT_KINDS = ("measurement",)     # a counted or measured figure, with its units and what it was measured on: a RESULT. Every other kind is left (below).
 _GREG = re.compile(r"\bGreg\b", re.I)     # in any case: the graph holds "GREG" and "greg" too
+
+
+_MONTHS = r"(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)"
+_NOT_A_FIGURE = re.compile(rf"\d{{4}}-\d{{2}}-\d{{2}}|\b20\d{{6}}\b|\b{_MONTHS}\b\.? +\d{{1,2}}\b|(?<![\d-])10-(?:02|03|17|18)(?![\d-])"   # dates
+                           r"|\b[A-Z]{1,5}-?\d{1,3}\b"                          # rule and entry names: CL07, CX15, D-01
+                           r"|\bL\d+(?:-\d+)?\b"                                 # line numbers
+                           r"|\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")              # commit ids
+_FIGURE = re.compile(r"(?<![A-Za-z_\d])(?<!\d[.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+
+
+def figures(text: str) -> list[str]:
+    """The figures of two digits or more a text holds, each once, in the order they stand, its dates and rule names taken out; a thousands comma is dropped,
+    so a figure written with it and without it is the same figure."""
+    found = (m.group(0).replace(",", "") for m in _FIGURE.finditer(_NOT_A_FIGURE.sub(" ", text)))
+    return list(dict.fromkeys(f for f in found if len(f.replace(".", "")) >= 2))
+
+
+def held_reason(a: dict, held: set[str]) -> tuple[str, str, list[str]] | None:
+    """None when every figure of a claim (text and quote) is among the one file's; else (why code, the reason in words, the figures not found)."""
+    mine = figures((a.get("text") or "") + " \n " + (a.get("quote") or ""))
+    if not mine:
+        return "no_figure", "it holds no figure that can be compared with the one file", []
+    missing = [f for f in mine if f not in held]
+    if missing:
+        return "figures_owed", f"these figures of it are not in the one file: {', '.join(missing)}: owed to the one file, or a figure about the build", missing
+    return None
 
 
 def left_reason(a: dict) -> tuple[str, str] | None:
@@ -155,6 +186,7 @@ def due(store: GraphStore, dirs: dict) -> dict:
     home = source_node("markets-data", root, HOME)
     home_lines = (root / HOME).read_text(encoding="utf-8").splitlines()
     dec_commit, pointers = dec_pointers(home_lines)
+    held = set(figures("\n".join(home_lines)))     # the figures the one file holds, as it stands at its current commit
     claims = store.nodes("Claim")
     marks, left, not_located = [], [], []
     # (a) the documents that carry the head line
@@ -219,6 +251,11 @@ def due(store: GraphStore, dirs: dict) -> dict:
         if why:
             left.append({**row, "left_for": why[0], "left_why": why[1], "statement_kind": a.get("statement_kind")})   # `why` stays why it was reached
             continue
+        not_held = held_reason(a, held)
+        if not_held:
+            left.append({**row, "left_for": not_held[0], "left_why": not_held[1], "statement_kind": a.get("statement_kind"),
+                         **({"figures_not_found": not_held[2]} if not_held[2] else {})})
+            continue
         marks.append(row)
         per_doc[row["document"]] = per_doc.get(row["document"], 0) + 1
     greg = [x for x in left if x["left_for"] in ("said_by_greg", "names_greg")]
@@ -261,7 +298,7 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
         else:
             listed = folder / f"research-home-marks-{(int(re.search(r'-(\d+)[.]jsonl$', files[-1].name).group(1)) + 1) if files else 1}.jsonl"
             listed.write_text(body, encoding="utf-8")
-    return {"marked": len(edges), "by_document": d["documents"], "greg_left": len(d["greg"]), "left_by_reason": {k: sum(1 for x in d["left"] if x["left_for"] == k) for k in ("said_by_greg", "names_greg", "decision", "kind")},
+    return {"marked": len(edges), "by_document": d["documents"], "greg_left": len(d["greg"]), "left_by_reason": {k: sum(1 for x in d["left"] if x["left_for"] == k) for k in LEFT_CODES},
             "left_by_document": {doc: sum(1 for x in d["left"] if x["document"] == doc) for doc in {x["document"] for x in d["left"]}}, "not_located": len(d["not_located"]),
             "written": res, "list": str(listed) if listed else None, "home_claims": n,
             "skipped_documents": d["skipped_documents"], "gone_documents": d["gone_documents"],
@@ -317,7 +354,8 @@ def main(argv=None) -> int:
             for doc, n in sorted(r["left_by_document"].items()):
                 print(f"{n:6d} claims left  {doc}")
             print(f"{r['marked']} claims marked in all; left: {r['left_by_reason']['said_by_greg']} whose said_by names Greg, {r['left_by_reason']['names_greg']} whose text or quote names him, "
-                  f"{r['left_by_reason']['decision']} decisions, {r['left_by_reason']['kind']} of a kind that is not a result; {r['not_located']} not located and left; links written {r['written']}")
+                  f"{r['left_by_reason']['decision']} decisions, {r['left_by_reason']['kind']} of a kind that is not a result, {r['left_by_reason']['figures_owed']} with a figure "
+                  f"that is not in the one file, {r['left_by_reason']['no_figure']} with no figure to compare; {r['not_located']} not located and left; links written {r['written']}")
             if r["list"]:
                 print(f"the list is in {r['list']}")
         else:
@@ -325,9 +363,9 @@ def main(argv=None) -> int:
             _print_passed_over(d)
             for doc, n in sorted(d["documents"].items()):
                 print(f"{n:6d} claims would be marked  {doc}")
-            by = {k: sum(1 for x in d["left"] if x["left_for"] == k) for k in ("said_by_greg", "names_greg", "decision", "kind")}
+            by = {k: sum(1 for x in d["left"] if x["left_for"] == k) for k in LEFT_CODES}
             print(f"{len(d['marks'])} in all; left: {by['said_by_greg']} whose said_by names Greg, {by['names_greg']} whose text or quote names him, {by['decision']} decisions, "
-                  f"{by['kind']} of a kind that is not a result; {len(d['not_located'])} not located and left; the one file's origin pointers: {d['home']['pointers']} "
+                  f"{by['kind']} of a kind that is not a result, {by['figures_owed']} with a figure that is not in the one file, {by['no_figure']} with no figure to compare; {len(d['not_located'])} not located and left; the one file's origin pointers: {d['home']['pointers']} "
                   f"(DEC lines of {d['home']['dec_commit']})")
     except schema.Refused as e:
         print(f"REFUSED: {e}", file=sys.stderr)
