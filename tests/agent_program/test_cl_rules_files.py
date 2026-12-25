@@ -11,6 +11,7 @@ import copy
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -65,11 +66,27 @@ def test_p5b_every_cl_rule_file_holds_its_rule_and_its_specification_is_word_for
         if then.returncode:
             pytest.skip(f"{REFERENCE_COMMIT} is not in {platform}")
         was = json.loads(then.stdout)
-        assert now["specification"] == was["specification"], f.name           # word for word
-        assert all(now[k] == was[k] for k in was), f.name                    # nothing it held is changed
+        expected = was["specification"]
+        if f.stem == "CL16":
+            # Greg's word of 2026-12-25, "Take sandbox counts out": the one clause holding the two counts of the
+            # recordings is taken out of CL16's specification, and nothing else.
+            expected, taken = re.subn(r" \(\d+ of \d+ and \d+ of \d+ steps of the quote on the\s+two recordings of 2026-11-23\)",
+                                      "", expected)
+            assert taken == 1, f.name
+        assert now["specification"] == expected, f.name                       # word for word
+        assert all(now[k] == was[k] for k in was if k != "specification"), f.name   # nothing else it held is changed
         assert set(now) - set(was) == set(FILE_KEYS), f.name                 # only the machine-read keys are added
         assert check_file(f.stem, now) is None
         assert "file" in now["logic_version"] and was["specification"].split("(")[1].split(")")[0].split(",")[0] in now["logic_version"]
+
+
+def test_p5b_no_rule_file_holds_a_count_of_the_recordings():
+    # Greg's word of 2026-12-25: "Take sandbox counts out"
+    files = sorted((_platform() / "paper_platform" / "rules").glob("C[LX]*.json"))
+    assert len(files) == 32, [f.name for f in files]
+    found = [(f.name, pat) for f in files for pat in (r"\d+ of \d+ steps of the quote", r"recordings of 2026-11-23")
+             if re.search(pat, f.read_text())]
+    assert not found, found
 
 
 # ======================================================================================= P5c: the code reads the files
