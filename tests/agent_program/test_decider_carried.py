@@ -518,3 +518,14 @@ def test_aa_only_a_rules_own_action_is_read_as_it_firing(real, kept):
     for row, rule, want in ((printed, "CX05", "stay"), (warned, "CX11", "no reading")):
         r = dict(row, rule=rule)
         assert rules[f"rule_{rule}_opening"].says(_at_row(ticks, by, r, [r]))[0] == want, rule
+
+
+# ======================================================================================================================= A-c
+def test_ac_cl15s_quote_holds_cl15s_own_figures_and_both_mechanisms_say_both_directions_at_the_humps_end():
+    from tools.decider import closing_pieces as cp
+    by_entry = {c["entry"]: json.dumps(c["claim"]) for c in cp.claims(base.PLATFORM)}
+    assert "and CL15 up (722/252/1,012; 898/340/1,020; 767/236/1,300)" in by_entry["other_side_of_CL15_start"]
+    assert "1,451/630/2,328" not in by_entry["other_side_of_CL15_start"]
+    for rule in ("CL06", "CL15"):
+        o = cp.PIECES[f"other_side_of_{rule}_start"]
+        assert "both directions at the end of the hump" in o.mechanism and "at the end of the hold state only up is on record" in o.mechanism
