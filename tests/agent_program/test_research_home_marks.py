@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from tools.kgraph import context, extract, grounding, research_home, schema
-from tools.kgraph.sources import source_node
+from tools.kgraph.sources import link, source_node
 from tools.kgraph.store import GraphStore
 
 from .realrecords import WORK, data_root, scratch_markets_data
@@ -313,6 +313,40 @@ def test_g_one_a_text_for_a_task_that_reaches_marked_claims_holds_none_of_them_a
     raise AssertionError("no one of these tasks reaches a marked claim in this graph")
 
 
+def test_a_standing_mark_that_is_no_longer_due_is_counted_and_withdrawn_and_no_other(world, marked, tmp_path, capsys):
+    """Reviewer 1000, point 7: the program only adds, so a mark it would no longer make stays until it is withdrawn. On a scratch copy of the marked graph (real
+    marks of real claims). change: two more marks, on claim:289af0302c5e (a measurement that names no test day) and claim:b65c326f103f (names the day, holds no
+    figure), each with the attrs a mark of the earlier program carried; neither is due."""
+    store, dirs, root = world
+    g = tmp_path / "graph"
+    shutil.copytree(store.dir, g)
+    s = GraphStore(root, graph_dir=g)
+    home = marked["d"]["home"]["source"]
+    stale = ["claim:289af0302c5e", "claim:b65c326f103f"]
+    assert not set(stale) & {m["claim"] for m in marked["d"]["marks"]}
+    s.write([], [link("MEMBER_OF", c, home, kept_in=research_home.KEPT_IN) for c in stale], written_by="code:tests")
+    due_marks = {m["claim"] for m in marked["d"]["marks"]}
+    assert set(research_home.kept(s)) == due_marks | set(stale)
+    args = ["--data", str(root), "--graph-dir", str(g), *(["--platform", PLATFORM] if Path(PLATFORM).exists() else [])]
+    line = "standing marks no longer due  "
+    for verb in ("list", "mark"):
+        assert research_home.main([*args, verb]) == 0
+        assert [l.split(":")[0] for l in capsys.readouterr().out.splitlines() if l.startswith(line)] == [line + "2"], verb
+    assert set(research_home.kept(GraphStore(root, graph_dir=g))) == due_marks | set(stale)      # listing and marking withdraw nothing
+    assert research_home.main([*args, "withdraw"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert sorted(l.split()[1] for l in out if l.startswith("withdrawn ")) == stale and "2 marks withdrawn" in out
+    after = GraphStore(root, graph_dir=g)
+    assert set(research_home.kept(after)) == due_marks
+    taken = [e for e in after.edges("MEMBER_OF", withdrawn=True) if e["src"] in stale and e["attrs"].get("withdrawn")]
+    assert len(taken) == 2 and all(e["attrs"]["withdrawn_reason"] for e in taken)                # the line stays, marked withdrawn
+    lines = after.counts()["edge_lines"]
+    assert research_home.main([*args, "withdraw"]) == 0 and research_home.main([*args, "mark"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "0 marks withdrawn" in out and any(l.startswith(line + "0:") for l in out)
+    assert GraphStore(root, graph_dir=g).counts()["edge_lines"] == lines
+
+
 def test_every_command_of_the_docstring_is_one_the_program_accepts(monkeypatch):
     """Each command line of research_home's docstring, its placeholders taken as written and its brackets as given, is read by the program's own parser."""
     class Read(Exception):
@@ -323,7 +357,7 @@ def test_every_command_of_the_docstring_is_one_the_program_accepts(monkeypatch):
 
     monkeypatch.setattr(research_home, "GraphStore", stop)
     lines = [l.strip() for l in research_home.__doc__.splitlines() if l.strip().startswith("python3 -m tools.kgraph.research_home")]
-    assert len(lines) == 3
+    assert len(lines) == 4
     for l in lines:
         command = re.split(r"\s{3,}", l)[0].replace("[", " ").replace("]", " ")          # what follows three spaces is a remark, not the command
         with pytest.raises(Read):

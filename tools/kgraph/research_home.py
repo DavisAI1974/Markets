@@ -25,6 +25,8 @@ WHICH CLAIMS, asked of EVERY claim of the graph, whoever said it (his words too)
   python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] list     what would be marked and what stays; writes nothing
   python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] test-day     the claims that name the test trade day and stay in a text, one line each
       with no word or figure of theirs, then the counts; writes nothing
+  python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] withdraw     takes back every standing mark that is no longer due (its line is kept, marked
+      withdrawn); `mark` and `list` print how many there are
 """
 
 from __future__ import annotations
@@ -168,7 +170,7 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
         else:
             listed = folder / f"research-home-marks-{(int(re.search(r'-(\d+)[.]jsonl$', files[-1].name).group(1)) + 1) if files else 1}.jsonl"
             listed.write_text(body, encoding="utf-8")
-    return {"marked": len(edges), "by_document": d["documents"], "stays": len(d["stays"]), "written": res, "list": str(listed) if listed else None,
+    return {"marked": len(edges), "no_longer_due": no_longer_due(store, d), "by_document": d["documents"], "stays": len(d["stays"]), "written": res, "list": str(listed) if listed else None,
             "home_claims": n, "unread": d["unread"], "home": d["home"], "test_day": len(d["marks"])}
 
 
@@ -199,6 +201,23 @@ def _print_test_day_left(rows: list[dict], unread: int) -> None:
             print(f"by {name}  {v}: {n}")
 
 
+def no_longer_due(store: GraphStore, d: dict) -> list[str]:
+    """The claims that carry a standing mark which `due` (d) does not name."""
+    return sorted(set(kept(store)) - {m["claim"] for m in d["marks"]})
+
+
+def withdraw(store: GraphStore, dirs: dict) -> list[str]:
+    """Take back every standing mark that is no longer due: a new line marked withdrawn, the old one kept. The claims, returned."""
+    stale = set(no_longer_due(store, due(store, dirs)))
+    for e in [e for e in store.edges("MEMBER_OF") if e["attrs"].get("kept_in") and e["src"] in stale]:
+        store.withdraw_edge(e["id"], reason="`research_home due` no longer names this claim", written_by=code_stamp("tools.kgraph.research_home"))
+    return sorted(stale)
+
+
+def _print_no_longer_due(stale: list[str]) -> None:
+    print(f"standing marks no longer due  {len(stale)}: they keep their claims out of a text until withdrawn (`python3 -m tools.kgraph.research_home withdraw`)")
+
+
 def kept(store: GraphStore) -> dict[str, dict]:
     """claim id -> the mark (its link's attrs) for every claim that carries a standing mark of this program."""
     def make():
@@ -217,6 +236,7 @@ def main(argv=None) -> int:
     p.add_argument("--list", help="a folder: the list of marks is written there as research-home-marks-<n>.jsonl")
     sub.add_parser("list")
     sub.add_parser("test-day")
+    sub.add_parser("withdraw")
     a = ap.parse_args(argv)
     store = GraphStore(a.data, graph_dir=a.graph_dir)
     dirs = repo_dirs(store.data_root, a.markets, a.platform)
@@ -227,8 +247,14 @@ def main(argv=None) -> int:
             for doc, n in sorted(r["by_document"].items()):
                 print(f"{n:6d} claims marked  {doc}")
             print(f"{r['marked']} claims marked in all; links written {r['written']}")
+            _print_no_longer_due(r["no_longer_due"])
             if r["list"]:
                 print(f"the list is in {r['list']}")
+        elif a.verb == "withdraw":
+            gone = withdraw(store, dirs)
+            for c in gone:
+                print(f"withdrawn {c}")
+            print(f"{len(gone)} marks withdrawn")
         elif a.verb == "test-day":
             d = due(store, dirs)
             _print_test_day_left(test_day_left(store, d), d["unread"])
@@ -238,6 +264,7 @@ def main(argv=None) -> int:
             for doc, n in sorted(d["documents"].items()):
                 print(f"{n:6d} claims would be marked  {doc}")
             print(f"{len(d['marks'])} claims would be marked in all")
+            _print_no_longer_due(no_longer_due(store, d))
     except schema.Refused as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 2
