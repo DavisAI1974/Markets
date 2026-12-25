@@ -11,6 +11,7 @@ a model; every figure is read from the transcript file, never typed in or estima
   python3 -m tools.kgraph.run_record report  --transcript <file> --out <path> --title "..."
   python3 -m tools.kgraph.run_record keep    --data <markets-data> --run N --transcript <file> --agent-id ID [--later-start EARLIER_ID[,ID]]
   python3 -m tools.kgraph.run_record missing --data <markets-data> [--live <folder of transcripts>]
+  python3 -m tools.kgraph.run_record correct-start --data <markets-data> [--dry-run]
 
 A RUN STARTED AGAIN after a stop (a run the user stopped cannot be sent on by message) has a second agent id. `append` and `keep` take
 `--later-start EARLIER_ID[,EARLIER_ID]`, said out loud and never guessed: it names the agent id or ids the run already has on record, all
@@ -19,8 +20,12 @@ over a kept file; a start that went on keeps its earlier bytes as `.part<n>`); `
 `later-starts.jsonl` (the transcript must be kept first and be the same bytes) and leaves `agent-runs.jsonl` as it is, so the run stays
 one run for `missing` and `auditor_called`. Without the flag the refusal of a second agent id stands exactly as before.
 
+`correct-start` appends one correcting line for each run whose latest line holds the start or wall clock the earlier rule
+gave (the earliest stamp of any line) and differs from the kept transcript's by more than 1,000 ms; a run that differs for
+another reason, and one with no usable transcript, is listed and not written. No earlier line is changed.
+
 `--data` names exactly the folder given; if it holds no agent-runs.jsonl the verb refuses (it never
-falls through to another checkout). Only `append` and `keep` write, and only new files or a new line.
+falls through to another checkout). Only `append`, `keep` and `correct-start` write, and only new files or a new line.
 
 THE TIE OF A TRANSCRIPT TO A RUN: `append` and `keep` need `--agent-id`, the id the main session was given when it
 started the agent. Every line of the transcript that carries `agentId` must hold it, else both refuse. When the
@@ -554,6 +559,15 @@ COMPARED = ("input_tokens", "input_tokens_fresh", "input_tokens_cache_written", 
             "output_tokens", "tool_calls", "model_replies", "wall_clock_ms")
 
 
+def _kept_runs(base: Path) -> set:
+    """The runs that have a kept transcript of their own (not a part, not a later start)."""
+    return _numbered(base / "transcripts", "run-*.jsonl.gz", r"run-(\d+)\.jsonl\.gz")
+
+
+def _kept_path(base: Path, run: int) -> Path:
+    return base / "transcripts" / f"run-{run:04d}.jsonl.gz"
+
+
 def _differences(r: dict, f: dict) -> list:
     """Each figure of the line that differs from the transcript's, both values shown."""
     out = []
@@ -587,7 +601,7 @@ def cmd_missing(a):
     newest = {}
     for r in _records(base):
         newest[r["run"]] = r
-    kept_runs = _numbered(base / "transcripts", "run-*.jsonl.gz", r"run-(\d+)\.jsonl\.gz")
+    kept_runs = _kept_runs(base)
     plan_runs = _numbered(base / "run-plans", "run-*.json", r"run-(\d+)\.json")
     live = {}  # run -> [(path, figures)]
     unnamed = []
@@ -609,7 +623,7 @@ def cmd_missing(a):
 
     def transcript_of(run):
         if run in kept_runs:
-            return figures_of(_read_bytes(base / "transcripts" / f"run-{run:04d}.jsonl.gz"))
+            return figures_of(_read_bytes(_kept_path(base, run)))
         if run in live and len(live[run]) == 1:
             return live[run][0][1]
         return None
@@ -678,6 +692,111 @@ def cmd_missing(a):
           f"live transcripts not kept {len(live_not_kept)}; figures that differ {differing}")
 
 
+def _apart_ms(a: str, b: str) -> float:
+    return abs((_ts(a) - _ts(b)).total_seconds()) * 1000
+
+
+def _old_rule(lines: list) -> tuple:
+    """(start, wall clock in ms) as they were taken before: the earliest stamp of any line to the latest. Used only to
+    know whether a stored figure came from that rule."""
+    stamps = [_ts(d["timestamp"]) for d in lines if d.get("timestamp")]
+    if not stamps:
+        return None, None
+    return min(stamps).isoformat().replace("+00:00", "Z"), round((max(stamps) - min(stamps)).total_seconds() * 1000)
+
+
+def _correcting_line(line: dict, f: dict) -> dict:
+    """The latest line with every field as it is, the start and the wall clock mended (the end only if it differs),
+    `start_taken_from` beside them and `corrects` saying what it replaces."""
+    what = ("the workflow's computed task, the run's own brief" if f["start_taken_from"].startswith("the workflow")
+            else "the run's own first message")
+    said = (f"the line before it for run {line['run']}: the same record, with the start and the wall clock taken from {what}; "
+            "the line before took them from the earliest stamp of any line of the transcript, which is before the run began "
+            f"(started_at {line.get('started_at')}, wall_clock_ms {line.get('wall_clock_ms')})")
+    mended = {"started_at": f["first"], "wall_clock_ms": f["wall_clock_ms"]}
+    if line.get("ended_at") and _apart_ms(line["ended_at"], f["last"]) > WALL_CLOCK_TOLERANCE_MS:
+        mended["ended_at"] = f["last"]
+    new = {}
+    for k, v in line.items():
+        if k == "carried_from_earlier_lines" and "corrects" not in new:
+            new["corrects"] = said
+        new[k] = said if k == "corrects" else mended.get(k, v)
+    for k, v in mended.items():
+        new.setdefault(k, v)
+    new.setdefault("corrects", said)
+    # start_taken_from stands after the last of the time fields, as the program's lines read
+    keys = [k for k in new if k != "start_taken_from"]
+    at = max(keys.index(k) for k in ("wall_clock_ms", "started_at", "ended_at") if k in keys) + 1
+    keys.insert(at, "start_taken_from")
+    new["start_taken_from"] = f["start_taken_from"]
+    return {k: new[k] for k in keys}
+
+
+def cmd_correct_start(a):
+    base = _paper(a.data)
+    newest = {}
+    for r in _records(base):
+        newest[r["run"]] = r
+    kept_runs = _kept_runs(base)          # the transcripts `missing` reads; neither reads a later start's
+    add, other, unusable, agrees = [], [], [], []
+    for run in sorted(set(newest) | kept_runs):
+        line = newest.get(run)
+        if line is None:
+            unusable.append((run, "has a kept transcript and no line in agent-runs.jsonl"))
+            continue
+        if run not in kept_runs:
+            unusable.append((run, "no kept transcript"))
+            continue
+        try:
+            f = figures_of(_read_bytes(_kept_path(base, run)))
+        except Exception as e:  # said on the run's own line, whatever it is
+            unusable.append((run, f"the kept transcript cannot be read ({type(e).__name__}: {e})"))
+            continue
+        if line.get("agent_id") and line["agent_id"] not in f["agent_ids"]:
+            unusable.append((run, f"not tied to its line: the line's agent id {line['agent_id']}, the transcript's {f['agent_ids'] or 'none'}"))
+            continue
+        if f["brief_run_numbers"] and f["brief_run_numbers"] != [run]:
+            unusable.append((run, f"not tied to its line: the transcript's brief names run {f['brief_run_numbers']}"))
+            continue
+        start, wall = line.get("started_at"), line.get("wall_clock_ms")
+        if f["first"] is None or (start is None and wall is None):
+            unusable.append((run, "no start or wall clock to set side by side (the line's or the transcript's)"))
+            continue
+        old_start, old_wall = _old_rule(f["_lines"])
+        try:
+            start_differs = start is not None and _apart_ms(start, f["first"]) > WALL_CLOCK_TOLERANCE_MS
+            start_is_old = start is not None and _apart_ms(start, old_start) <= WALL_CLOCK_TOLERANCE_MS
+        except (TypeError, ValueError, AttributeError):
+            unusable.append((run, f"the line's started_at cannot be read ({start})"))
+            continue
+        wall_differs = wall is not None and abs(wall - f["wall_clock_ms"]) > WALL_CLOCK_TOLERANCE_MS
+        wall_is_old = wall is not None and abs(wall - old_wall) <= WALL_CLOCK_TOLERANCE_MS
+        figures = (f"stored started_at {start} wall_clock_ms {wall} | mended started_at {f['first']} wall_clock_ms {f['wall_clock_ms']} "
+                   f"| start_taken_from {f['start_taken_from']}")
+        if not (start_differs or wall_differs):
+            agrees.append((run, figures))
+        elif (start_differs and not start_is_old) or (wall_differs and not wall_is_old):
+            other.append((run, figures))
+        else:
+            add.append((run, figures, _correcting_line(line, f)))
+    verb = "would append" if a.dry_run else "appended"
+    if add and not a.dry_run:
+        path = base / "agent-runs.jsonl"
+        ends = path.read_bytes().endswith(b"\n")
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(("" if ends else "\n") + "".join(json.dumps(x, ensure_ascii=False) + "\n" for _r, _f, x in add))
+    for run, figures, _x in add:
+        print(f"{verb} run {run} | {figures}")
+    for run, figures in other:
+        print(f"differs for another reason, not corrected run {run} | {figures}")
+    for run, why in unusable:
+        print(f"no usable transcript run {run} | {why}")
+    for run, figures in agrees:
+        print(f"agrees, nothing to write run {run} | {figures}")
+    print(f"COUNTS: correcting lines {len(add)}; differs for another reason, not corrected {len(other)}; "
+          f"no usable transcript {len(unusable)}; agrees, nothing to write {len(agrees)}; runs said {len(add) + len(other) + len(unusable) + len(agrees)}")
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="run_record")
     sub = p.add_subparsers(dest="verb", required=True)
@@ -701,6 +820,8 @@ def main(argv=None) -> int:
     s.set_defaults(fn=cmd_keep)
     s = sub.add_parser("missing"); s.add_argument("--data", required=True); s.add_argument("--live")
     s.set_defaults(fn=cmd_missing)
+    s = sub.add_parser("correct-start"); s.add_argument("--data", required=True); s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_correct_start)
     a = p.parse_args(argv)
     try:
         a.fn(a)

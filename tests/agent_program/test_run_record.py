@@ -591,6 +591,88 @@ def test_over_every_kept_transcript_no_named_run_changes_and_a_newly_named_one_i
     assert same and newly
 
 
+# ---- correct-start: correcting lines for the lines whose start and wall clock the old rule gave ------------------
+RECORD_AT = "6bfd1357"       # markets-data: the record before any correcting line of this kind
+
+
+@pytest.fixture(scope="module")
+def corrected(tmp_path_factory):
+    """The real agent-runs.jsonl as it was at RECORD_AT and a copy of the kept transcripts in a scratch folder; the verb
+    run dry, then for real, then again, then `missing`."""
+    import contextlib
+    import io
+    root = data_root()
+    d = tmp_path_factory.mktemp("correct") / "data"
+    (d / PAPER).mkdir(parents=True)
+    r = subprocess.run(["git", "-C", str(root), "show", f"{RECORD_AT}:{PAPER}/agent-runs.jsonl"], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"markets-data has no commit {RECORD_AT}")
+    rec = d / PAPER / "agent-runs.jsonl"
+    rec.write_bytes(r.stdout)
+    shutil.copytree(root / PAPER / "transcripts", d / PAPER / "transcripts")
+
+    def run(*argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert main(list(argv)) == 0
+        return out.getvalue()
+
+    got = {"before": r.stdout}
+    got["dry"] = run("correct-start", "--data", str(d), "--dry-run")
+    got["after_dry"] = rec.read_bytes()
+    got["wet"] = run("correct-start", "--data", str(d))
+    got["after"] = rec.read_bytes()
+    got["again"] = run("correct-start", "--data", str(d))
+    got["after_again"] = rec.read_bytes()
+    got["missing"] = run("missing", "--data", str(d))
+    got["added"] = {x["run"]: x for x in map(json.loads, got["after"][len(r.stdout):].decode().splitlines())}
+    got["prior"] = {x["run"]: x for x in map(json.loads, r.stdout.decode().splitlines())}
+    shutil.rmtree(d / PAPER / "transcripts")
+    return got
+
+
+def _runs_said(out, head):
+    return [int(m.group(1)) for l in out.splitlines() if (m := re.match(head + r" run (\d+) \|", l))]
+
+
+def test_correct_start_only_appends_as_many_lines_as_its_dry_run_said_and_nothing_the_second_time(corrected):
+    assert corrected["after_dry"] == corrected["before"]
+    assert corrected["after"].startswith(corrected["before"])
+    said = _runs_said(corrected["dry"], "would append")
+    lines = corrected["after"][len(corrected["before"]):].decode().splitlines()
+    assert said and len(lines) == len(said) == len(corrected["added"])
+    assert [json.loads(l)["run"] for l in lines] == said
+    assert f"COUNTS: correcting lines {len(said)};" in corrected["dry"]
+    assert corrected["after_again"] == corrected["after"] and "COUNTS: correcting lines 0;" in corrected["again"]
+
+
+def test_correct_start_leaves_missing_naming_no_corrected_run_and_lists_the_other_reasons(corrected):
+    named = {int(l.split()[2]) for l in corrected["missing"].splitlines()
+             if l.startswith("DIFFERS run ") and ("wall_clock_ms" in l or "started_at" in l)}
+    assert not named & set(corrected["added"])
+    other = _runs_said(corrected["dry"], "differs for another reason, not corrected")
+    assert {484, 916} <= set(other) and not {484, 916} & set(corrected["added"])
+    assert named <= set(other)
+    # every run of the record is said on one line
+    said = _runs_said(corrected["dry"], "would append") + other + _runs_said(corrected["dry"], "no usable transcript") + \
+        _runs_said(corrected["dry"], "agrees, nothing to write")
+    assert set(corrected["prior"]) <= set(said) and len(said) == len(set(said))
+
+
+@pytest.mark.parametrize("run", sorted(CARRIED) + [949])
+def test_correct_starts_line_is_the_line_before_it_with_the_start_and_wall_clock_mended(corrected, run):
+    old, new = corrected["prior"][run], corrected["added"][run]
+    changed = {"started_at", "wall_clock_ms", "start_taken_from", "corrects"}
+    assert {k: v for k, v in new.items() if k not in changed} == {k: v for k, v in old.items() if k not in changed}
+    assert str(old["started_at"]) in new["corrects"] and str(old["wall_clock_ms"]) in new["corrects"]
+    assert f"run {run}" in new["corrects"]
+    if run in CARRIED:
+        assert new["wall_clock_ms"] == CARRIED[run] and new["start_taken_from"] == "the first user message"
+    else:
+        assert new["started_at"] == "2026-12-25T10:13:32.557000Z"
+        assert new["start_taken_from"].startswith("the workflow's computed task")
+
+
 # ---------------------------------------------------------------------------------------------------------
 # CASES THE REAL RECORD DOES NOT HOLD: each uses a real transcript or a real line of the record with exactly
 # the change named in the case's own comment
