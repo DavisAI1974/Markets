@@ -520,3 +520,35 @@ def test_the_marks_of_the_test_trade_day_say_so_on_their_links_in_the_list_and_i
         assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), verb]) == 0
         out = capsys.readouterr().out.splitlines()
         assert sum(1 for l in out if l.startswith(f"trade day 2023-10-18  {len(test)} of the marked claims name it") and f"; {len(owed)} of them" in l) == 1, verb
+
+
+# ---- point 9: the mark holds nothing back from paper trading: it is read only where a session's text is built ----
+MARK_NAMES = re.compile(r"\bresearch_home\b|\bkept_in\b|\bKEPT_IN\b|\bkept_for\b|\bkept_why\b")
+CONTEXT_CALL = re.compile(r"\bfrom tools\.kgraph import [^\n#]*\bcontext\b|\bfrom \. import [^\n#]*\bcontext\b|\bfrom (?:tools\.kgraph|\.)\.?context import\b|\btools\.kgraph\.context\b")
+
+
+def _program_files(repo: Path) -> dict[str, str]:
+    """Every Python file git tracks in a tree, its tests apart: {path: its words}."""
+    names = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", "*.py"], capture_output=True, text=True, check=True).stdout.split("\0")
+    return {n: (repo / n).read_text(encoding="utf-8", errors="replace") for n in names
+            if n and not n.startswith("tests/") and not Path(n).name.startswith("test_") and (repo / n).is_file()}
+
+
+def test_the_mark_is_read_only_where_a_sessions_text_is_built_and_by_nothing_that_offers_to_a_decider():
+    """A file that names the mark, reads MEMBER_OF links or calls the text builder is named here; a new one fails this check until it is looked at and named."""
+    code = _program_files(Path(__file__).resolve().parents[2])
+    assert any(n.startswith("tools/decider/") for n in code) and "tools/kgraph/defend.py" in code
+    assert {n for n, t in code.items() if MARK_NAMES.search(t)} == {
+        "tools/kgraph/research_home.py",       # makes the mark
+        "tools/kgraph/context.py"}             # builds a session's text: the one reader
+    assert {n for n, t in code.items() if re.search(r"\bMEMBER_OF\b", t)} == {
+        "tools/kgraph/research_home.py", "tools/kgraph/schema.py",      # makes the mark; names the link type
+        "tools/kgraph/ingest_det.py",                                  # writes a manifest's own links, reads none
+        "tools/kgraph/platform_scope.py", "tools/kgraph/store.py"}       # read the links to the platform-scope node only
+    reads = [l.strip() for n in ("tools/kgraph/platform_scope.py", "tools/kgraph/store.py") for l in code[n].splitlines() if 'edges("MEMBER_OF")' in l]
+    assert len(reads) == 2 and all("SCOPE_ID" in l or "in scopes" in l for l in reads)
+    assert {n for n, t in code.items() if CONTEXT_CALL.search(t) and n != "tools/kgraph/context.py"} == {
+        "tools/ratchet/proposer.py", "tools/ratchet/file_proposer.py",      # build a text for the proposer of a change
+        "tools/token_test/trigger.py"}                                      # builds a text for the token test
+    if Path(PLATFORM).exists():
+        assert not [n for n, t in _program_files(Path(PLATFORM)).items() if MARK_NAMES.search(t) or re.search(r"\bMEMBER_OF\b", t)]
