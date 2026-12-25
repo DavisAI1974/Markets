@@ -7,6 +7,7 @@ Writes made by a check go to a scratch folder, never into markets-data.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 import tarfile
@@ -66,3 +67,11 @@ def scratch_markets_data(dest, commit, paths):
     if r.returncode:
         pytest.skip(f"commit {commit} lacks the records this check reads: {r.stderr.strip()[:200]}")
     return dest
+
+
+def piece_commit_held(dirs, piece: str) -> bool:
+    """True when the checkout given for the piece's repository holds the commit the piece's id names (`...@<10 hex>#L..`)."""
+    m = re.fullmatch(r"src:([^:@]+):.+@([0-9a-f]{10})#L\d+-L\d+", piece)
+    assert m, piece
+    return subprocess.run(["git", "-C", str(dirs[m.group(1)]), "cat-file", "-e", m.group(2) + "^{commit}"],
+                          capture_output=True).returncode == 0

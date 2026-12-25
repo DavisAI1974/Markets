@@ -7,9 +7,10 @@ import subprocess
 import pytest
 
 from tools.kgraph import extract, ingest_agent_runs, resolve, schema
+from tools.kgraph.sources import says_commit_not_held
 from tools.kgraph.store import GraphStore
 
-from .realrecords import PAPER, WORK, scratch_markets_data
+from .realrecords import PAPER, WORK, piece_commit_held, scratch_markets_data
 
 # These checks read markets-data AT A NAMED COMMIT in a scratch copy, never the live checkout (the live checkout's own records have uncommitted
 # lines while the main session writes them: that failed 7 and 4 of these checks in builder 910's chain on 568fc95).
@@ -104,10 +105,21 @@ def test_the_resolvers_real_merges_are_checked_held_under_the_cutoff_and_can_be_
     store = GraphStore(root, graph_dir=tmp_path / "graph")
     ingest_agent_runs.agent_runs(store)
     dirs = extract.repo_dirs(root, None, None)
+    loaded, left_out, lacking = [], [], []
     for f in sorted((root / "graph/reads").glob("run-*.json")):
         run = "run:" + f.name.split("-")[1]
         if run in READS_OF_RUN_25:
-            extract.load_result(store, dirs, json.loads(f.read_text(encoding="utf-8")), run)
+            result = json.loads(f.read_text(encoding="utf-8"))
+            if not all(piece_commit_held(dirs, p["piece"]) for p in result.get("pieces", [])):
+                lacking.append(f.name)
+            try:
+                extract.load_result(store, dirs, result, run)
+                loaded.append(f.name)
+            except schema.Refused as e:
+                assert says_commit_not_held(str(e)), (f.name, str(e))     # no other refusal is passed over
+                left_out.append((f.name, str(e)))
+    print(f"reads of run 25 left out: {len(left_out)} of {len(loaded) + len(left_out)}: {left_out}")
+    assert [n for n, _ in left_out] == lacking and loaded, (left_out, lacking)    # left out: exactly those with a commit this checkout lacks
     resolve.apply_rules(store, dirs)
     merges = json.loads((root / MERGES).read_text(encoding="utf-8"))["merges"]
     out = resolve.apply(store, merges, "run:0025", min_confidence=0.9)

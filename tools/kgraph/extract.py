@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 
 from . import schema
-from .sources import code_stamp, git, link, source_node, source_node_at
+from .sources import CUT_AT_NOT_HELD, code_stamp, git, link, source_node, source_node_at
 from .store import GraphStore, sha
 
 WORK = "tasks/family-research-20261022/research-union-current"
@@ -728,7 +728,7 @@ def _prepare_piece(dirs, piece) -> dict:
             lines = git_text(dirs[repo], read_at, rel).splitlines()
         except RuntimeError:
             raise schema.Refused(f"the brief of {rel} was cut at commit {cut_at}, which this checkout of {repo} "
-                                 "does not have: make the brief again")
+                                 f"{CUT_AT_NOT_HELD}")
     return {"piece": piece, "sid": sid, "repo": repo, "rel": rel, "first": first, "last": last,
             "src": src, "read_at": read_at, "lines": lines}
 

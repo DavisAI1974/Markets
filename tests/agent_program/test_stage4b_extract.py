@@ -8,9 +8,10 @@ import subprocess
 import pytest
 
 from tools.kgraph import extract, ingest_agent_runs, schema
+from tools.kgraph.sources import says_commit_not_held
 from tools.kgraph.store import GraphStore
 
-from .realrecords import PAPER, WORK, scratch_markets_data
+from .realrecords import PAPER, WORK, piece_commit_held, scratch_markets_data
 
 # markets-data commit these checks read the record at: agent-runs.jsonl, the kept reads, the handoffs and the decisions file as they stood when the
 # five reading scouts of the thirty-seventh session were recorded (the live working copy is added to all day and is never read here)
@@ -344,14 +345,16 @@ def test_a_figure_not_on_the_claims_entry_and_a_greg_not_named_on_his_lines_are_
         try:
             extract.load_result(store, dirs, result, "run:" + f.name.split("-")[1])
         except schema.Refused as e:
-            # the loader refuses a read whose brief was cut at a commit this clone of Markets does not have (run 24's read names
-            # cfea06b665, on a branch never fetched here); the check says which, and proves the commit is the one that is absent
-            piece = result["pieces"][0]["piece"]
-            repo, cut = re.fullmatch(r"src:([^:@]+):.+@([0-9a-f]{10})#L\d+-L\d+", piece).groups()
-            assert "does not have" in str(e) and subprocess.run(["git", "-C", str(dirs[repo]), "cat-file", "-e", cut + "^{commit}"],
-                                                                 capture_output=True).returncode != 0, (f.name, str(e))
-            left_out.append(f.name)
-    assert len(left_out) <= 1 and len(reads) - len(left_out) >= 20, left_out        # only that one read is left out; every other is checked below
+            # the loader refuses a read whose brief was cut at a commit a clone given here does not hold; the check says which, with
+            # the reason, and git (below) proves the commit is the one that is absent
+            assert says_commit_not_held(str(e)), (f.name, str(e))
+            left_out.append((f.name, str(e)))
+    print(f"reads left out: {len(left_out)} of {len(reads)}: {left_out}")
+    # left out are exactly the reads that hold a piece cut at a commit this checkout lacks: a read whose commits are all held is loaded
+    lacking = [f.name for f in reads
+               if not all(piece_commit_held(dirs, p["piece"]) for p in json.loads(f.read_text(encoding="utf-8")).get("pieces", []))]
+    assert [n for n, _ in left_out] == lacking, (left_out, lacking)
+    assert len(left_out) <= 1 and len(reads) - len(left_out) >= 20, left_out        # one read at most; every other is checked below
     evals = store.nodes("Evaluation")
     marked = {}
     for e in evals:

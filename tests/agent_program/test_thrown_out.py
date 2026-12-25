@@ -12,10 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from tools.kgraph import extract, read_driver
+from tools.kgraph import extract, read_driver, schema
+from tools.kgraph.sources import says_commit_not_held
 from tools.kgraph.store import GraphStore
 
-from .realrecords import data_root
+from .realrecords import data_root, piece_commit_held
 
 G = "87b3647b"
 
@@ -101,19 +102,25 @@ def test_the_named_test_admits_only_a_quote_that_is_on_the_pieces_lines_word_for
         assert extract.check_claim(r["claim"], pp["lines"], pp["first"], pp["last"])          # it was refused by the loader as returned
         assert extract.check_claim(new, pp["lines"], pp["first"], pp["last"]) is None        # and passes the loader's own checks as relocated
     # a claim refused for another reason is not admitted
-    checked = 0
+    checked, passed = 0, []
     for r in [r for r in recs if not r["test"]]:
         try:
             pp = extract._prepare_piece(dirs, {"piece": r["piece"]})
-        except Exception:
-            continue                                                                  # a piece cut at a commit this checkout lacks: listed, not tested here
+        except schema.Refused as e:
+            # a piece cut at a commit this checkout lacks: listed with its reason, not tested here. No other refusal is passed over.
+            assert says_commit_not_held(str(e)) and not piece_commit_held(dirs, r["piece"]), (r["piece"], str(e))
+            passed.append((r["piece"], str(e)))
+            continue
         assert extract.retry_claim(r["claim"], pp["lines"], pp["first"], pp["last"]) is None
         checked += 1
-    assert checked > 0
+    print(f"claims passed over for a commit this checkout lacks: {len(passed)} of {len(recs) - len(admitted)}: {passed}")
+    assert checked > 0 and checked + len(passed) == len(recs) - len(admitted)
     n0 = len(store.nodes("Claim"))
     lines = read_driver.retry_thrown_out(store, dirs, recs, reads)
     skipped = [x for x in lines if x["state"] != "loaded"]
-    assert all("does not have" in x["reason"] for x in skipped)                      # a piece cut at a commit this checkout lacks: listed with its reason
+    print(f"pieces not retried: {len(skipped)} of {len(lines)} lines: {skipped}")
+    # a piece cut at a commit this checkout lacks is listed with its reason; no other piece is left unloaded
+    assert all(says_commit_not_held(x["reason"]) and not piece_commit_held(dirs, x["piece"]) for x in skipped), skipped
     assert sum(x["admitted"] for x in lines if x["state"] == "loaded") == len(admitted)
     after = GraphStore(world["root"], graph_dir=g)
     new_claims = [c for c in after.nodes("Claim") if c["attrs"].get("admitted_by_test")]

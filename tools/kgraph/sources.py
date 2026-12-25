@@ -93,6 +93,18 @@ def source_node(repo: str, repo_dir, rel_path: str, *, extra: dict | None = None
     return {"id": source_id(repo, rel_path), "type": "Source", "attrs": attrs}
 
 
+# How a refusal says that the checkout does not hold a commit it needs: the two wordings, named here once, written by the
+# program (below, and extract._prepare_piece) and read back by `says_commit_not_held`. A file missing at a commit that IS held
+# says "is not in <repo> (clone <dir>) at commit ..." and is neither of them.
+NOT_IN_CLONE = "is not in the clone of"
+CUT_AT_NOT_HELD = "does not have: make the brief again"
+
+
+def says_commit_not_held(reason: str) -> bool:
+    """True when a refusal's reason is one of the two that say the checkout lacks the commit."""
+    return NOT_IN_CLONE in reason or CUT_AT_NOT_HELD in reason
+
+
 def source_node_at(repo: str, repo_dir, rel_path: str, commit: str, *, extra: dict | None = None) -> dict:
     """The Source node of one file AS IT STOOD AT a named commit: bytes, sha256 and line count from
     `git show <commit>:<path>`, the node carrying that commit, wherever the checkout's head sits.
@@ -101,7 +113,7 @@ def source_node_at(repo: str, repo_dir, rel_path: str, commit: str, *, extra: di
     r = subprocess.run(["git", "-C", str(repo_dir), "rev-parse", "--verify", "-q", commit + "^{commit}"],
                        capture_output=True, text=True)
     if r.returncode != 0:
-        raise RuntimeError(f"commit {commit} is not in the clone of {where}: {rel_path} cannot be read at it")
+        raise RuntimeError(f"commit {commit} {NOT_IN_CLONE} {where}: {rel_path} cannot be read at it")
     full = r.stdout.strip()
     s = subprocess.run(["git", "-C", str(repo_dir), "show", f"{full}:{rel_path}"], capture_output=True)
     if s.returncode != 0:
