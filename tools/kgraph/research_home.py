@@ -20,7 +20,8 @@ WHICH CLAIMS, decided from the files themselves (no list is typed here):
   whose kind is a decision; and every claim whose kind is not a RESULT: only `measurement` is taken as one (but see the test trade day below).
 
   NO RESULT MARK IS WRITTEN (Greg, 2026-12-25): no rule on digits decides that a claim's result is held in the one file; a research result stays in a
-  text as well as in the one file. ONLY THE CLAIMS OF TRADE DAY 2023-10-18, THE TEST, ARE MARKED: a claim the rules reach that names it, and is not his and
+  text as well as in the one file. ONLY THE CLAIMS OF TRADE DAY 2023-10-18, THE TEST, ARE MARKED: a claim the rules reach that names it (in its own words, as "the 18th" too, or as a row of a
+  markdown table whose head line does), and is not his and
   not a decision, is marked (`kept_for`: test_day), with its own reason. Every other claim reached is left, listed with why.
 
   python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] mark [--list FOLDER]
@@ -135,10 +136,10 @@ def _place_of(quote: str, exact, spaced) -> tuple[tuple[int, int] | None, int]:
 
 
 # trade day 2023-10-18, the test, in the forms it is written in (with its list forms: "Oct 2, 3, 17 and 18", "2023-10-02, -03, -17, -18")
-TEST_DAY = re.compile(r"2023-10-18|20231018|\bOct(?:ober)?\.?[ -]*18\b|\b18[ -]+Oct(?:ober)?\b|(?<![\d-])10-18(?![\d-])|(?<![\d/])10/18(?![\d/])"
+TEST_DAY = re.compile(r"2023-10-18|20231018|\bOct(?:ober)?\.?[ -]*18\b|\b18[ -]+Oct(?:ober)?\b|(?<![\d-])10-18(?![\d-])|(?<![\d/])10/18(?![\d/])|\bthe 18th\b"
                       r"|(?:\bOct(?:ober)?\.? +|\b2023-10-)\d\d?(?:\s*(?:,|/|and|&)\s*(?:and )?(?:-|10-)?\d\d?)*\s*(?:,|/|and|&)\s*(?:and )?(?:-|10-)?18\b", re.I)
-TEST_DAY_WHY = ("it carries a figure of trade day 2023-10-18, the test, which is not copied into the one file and stays unseen until Greg says; "
-                "reachable by its id")
+TEST_DAY_WHY = ("it names trade day 2023-10-18, the test, and may carry a figure of it; such a figure is not copied into the one file and stays unseen until Greg "
+                "says; reachable by its id")
 LEFT_CODES = ("said_by_greg", "names_greg", "decision", "kind", "result")
 RESULT_WHY = "a research result: it stays in a text as well as in the one file; no mark is written by a rule on digits"
 RESULT_KINDS = ("measurement",)     # a counted or measured figure, with its units and what it was measured on: a RESULT. No kind is marked for being one.
@@ -181,16 +182,49 @@ def test_day_facts(words: str) -> tuple[bool, bool]:
 test_day_facts.__test__ = False     # its name begins with test_: it is no check
 
 
-def test_day_left(store: GraphStore, d: dict) -> list[dict]:
+def _table_head(a: dict, dirs: dict, seen: dict) -> str | None:
+    """A claim whose first line, in its source as it stood at its `source_commit`, is a row of a markdown table (the line begins with "|") stands under that
+    table's head: the first line of the unbroken run of such lines. The head line; "" where the claim is no table row; None where its source cannot be read."""
+    parts = (a.get("source") or "").split(":", 2)
+    if len(parts) != 3 or parts[1] not in dirs or not a.get("source_commit"):
+        return None
+    key = (parts[1], parts[2], a["source_commit"])
+    if key not in seen:
+        try:
+            seen[key] = git_text(dirs[key[0]], key[2], key[1]).splitlines()
+        except (RuntimeError, ValueError, OSError):
+            seen[key] = None
+    lines, k = seen[key], (a.get("line_start") or 0) - 1
+    if lines is None or not 0 <= k < len(lines):
+        return None
+    if not lines[k].lstrip().startswith("|"):
+        return ""
+    while k > 0 and lines[k - 1].lstrip().startswith("|"):
+        k -= 1
+    return lines[k]
+
+
+def names_test_day(a: dict, dirs: dict, seen: dict) -> bool:
+    """A claim names the test trade day where its text or quote does, or where it is a row of a table whose head line does."""
+    return bool(TEST_DAY.search((a.get("text") or "") + " \n " + (a.get("quote") or "")) or TEST_DAY.search(_table_head(a, dirs, seen) or ""))
+
+
+def heads_unread(store: GraphStore, dirs: dict, seen: dict) -> int:
+    """The claims with a source that cannot be read at their commit here and whose own words do not name the day: not asked about a table head, and counted."""
+    return sum(1 for c in store.nodes("Claim") if c["attrs"].get("source") and _table_head(c["attrs"], dirs, seen) is None
+               and not TEST_DAY.search((c["attrs"].get("text") or "") + " \n " + (c["attrs"].get("quote") or "")))
+
+
+def test_day_left(store: GraphStore, d: dict, dirs: dict) -> list[dict]:
     """The claims that name the test trade day and are not marked (they stay in a text): counted, not changed. No word or figure of theirs is in a row."""
     marked = {m["claim"] for m in d["marks"]}
     group = {x["claim"]: f"left: {x['left_for']}" for x in d["left"]}
     group.update({x["claim"]: "not located" for x in d["not_located"]})
-    rows = []
+    rows, seen = [], {}
     for c in store.nodes("Claim"):
         a = c["attrs"]
         words = (a.get("text") or "") + " \n " + (a.get("quote") or "")
-        if c["id"] in marked or not TEST_DAY.search(words):
+        if c["id"] in marked or not names_test_day(a, dirs, seen):
             continue
         other, beside = test_day_facts(words)
         rows.append({"claim": c["id"], "kind": a.get("statement_kind"), "source": a.get("source"),
@@ -203,11 +237,12 @@ def test_day_left(store: GraphStore, d: dict) -> list[dict]:
 test_day_left.__test__ = False
 
 
-def _print_test_day_left(rows: list[dict]) -> None:
+def _print_test_day_left(rows: list[dict], unread: int) -> None:
     for r in rows:
         print(f"{r['claim']} | {r['kind']} | {r['at']} | {r['group']} | other figure: {r['other figure']} | research trade day beside it: "
               f"{r['research trade day beside it']}")
     print(f"{len(rows)} claims name trade day 2023-10-18 and stay in a text")
+    print(f"by table head  not readable here (only the claim's own words were asked): {unread}")
     for name, key in (("group", "group"), ("kind", "kind"), ("other figure", "other figure"), ("research trade day beside it", "research trade day beside it"),
                       ("source document", "source")):
         for v, n in sorted(Counter(r[key] or "no source" for r in rows).items()):
@@ -273,6 +308,7 @@ def due(store: GraphStore, dirs: dict) -> dict:
         exact = (*_flat(dec_lines), range(1, len(dec_lines) + 1))
         spaced = _spaced(dec_lines)
     per_doc: dict[str, int] = {}
+    seen: dict = {}         # the sources read for a claim's table head, once each
     outside = 0     # claims of the decisions file that are located and lie in no range the one file names: not reached, and counted
     for c in claims:
         a = c["attrs"]
@@ -299,7 +335,7 @@ def due(store: GraphStore, dirs: dict) -> dict:
             continue
         why = left_reason(a)
         # only a claim that names the test trade day is marked, whatever its kind; his words and a decision are not
-        if (why is None or why[0] == "kind") and TEST_DAY.search((a.get("text") or "") + " \n " + (a.get("quote") or "")):
+        if (why is None or why[0] == "kind") and names_test_day(a, dirs, seen):
             marks.append({**row, "kept_for": "test_day", "kept_why": TEST_DAY_WHY})
             per_doc[row["document"]] = per_doc.get(row["document"], 0) + 1
             continue
@@ -419,7 +455,7 @@ def main(argv=None) -> int:
             if r["list"]:
                 print(f"the list is in {r['list']}")
         elif a.verb == "test-day":
-            _print_test_day_left(test_day_left(store, due(store, dirs)))
+            _print_test_day_left(test_day_left(store, due(store, dirs), dirs), heads_unread(store, dirs, {}))
         else:
             d = due(store, dirs)
             _print_passed_over(d)
