@@ -118,7 +118,9 @@ from tools.ratchet.proposer import MailboxProposer, dump_plan
 PLATFORM = Path("/home/user/paper-trading-platform")
 PLAN = "paper_platform/execution_plans/loop-trial.json"
 # Real claims of the real graph. The first has no mark on it; the second a check marks "revise" today.
-CLAIM_PLAIN, CLAIM_REVISE = "claim:70038adffed2", "claim:e760a503259a"
+# The second was claim:e760a503259a until Greg's word of 2026-11-30 took the tastytrade sandbox's results out of the graph
+# (markets-data 053e169e); this one is of the same read (run:0023, the same document) and is marked the same way.
+CLAIM_PLAIN, CLAIM_REVISE = "claim:70038adffed2", "claim:ab1825c63727"
 # prints one count read from the plan file itself; starts no engine and touches no tape
 COUNT_CMD = ("python3 -c \"import json;d=json.load(open('" + PLAN + "'));"
              "print(json.dumps({'figures':{'rules_in_plan':len(d['rules'])}}))\"")

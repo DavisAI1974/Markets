@@ -18,13 +18,14 @@ import os
 import re
 import shutil
 import subprocess
+from datetime import datetime
 
 import pytest
 
 from tools.kgraph import run_plan
 from tools.swarm.plan import BUDGET_KEYS
 
-from .realrecords import PAPER, data_root
+from .realrecords import PAPER, data_root, graph_at_commit
 
 def _real_rc():
     """0, or 3 where the real markets-data checkout is itself shallow: `check` then says the order is not measured."""
@@ -195,12 +196,15 @@ def test_every_real_plan_is_unchanged_since_it_was_added(capsys):
     nums = sorted(int(re.search(r"(\d+)", p.name).group(1)) for p in (root / PAPER / "run-plans").glob("run-*.json"))
     nums = [n for n in nums if n >= 114]
     assert nums[0] == 114
+    changed = []    # every plan is read and every one that fails is named, not the first only
     for n in nums:
         run_plan.main(["check", "--data", str(root), "--run", str(n)])
         out = capsys.readouterr().out
-        if n == CHANGED_BY_THE_DELETION:
-            continue    # held exactly by the check below
-        assert "unchanged since it was added" in out, n
+        if n in (CHANGED_BY_THE_DELETION, CHANGED_BEFORE_ITS_START):
+            continue    # each is held exactly by its own check below
+        if "unchanged since it was added" not in out:
+            changed.append(n)
+    assert changed == []
 
 
 # change: ticket 49. On Greg's word ("delete all mentions") the thirty-second session replaced a deleted figure by the words
@@ -236,8 +240,60 @@ def test_the_one_plan_the_deletion_changed_is_held_to_exactly_that(capsys):
     assert re.fullmatch(pattern, added["task"], re.S)
 
 
-def test_check_96_with_no_plan_still_counts_its_graph_writes(capsys):
+# The plan of run 477 (the auditor of the thirty-seventh session) was added by c2f426da and changed once, by 9f97d0e4, nine
+# minutes later: five reading scouts were added to the runs it audits, before the run started. `check` has words for the change
+# and none for when it was made, so the time of the change is read here from git and the run's own start from the record.
+CHANGED_BEFORE_ITS_START = 477
+ADDED_477, CHANGED_477 = "c2f426da", "9f97d0e4"
+
+
+def test_the_one_plan_changed_before_its_run_started_is_held_to_exactly_that(capsys):
+    root = data_root()
+    rel = f"{PAPER}/run-plans/run-0477.json"
+    git = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True)
+    if git("cat-file", "-e", ADDED_477 + "^{commit}").returncode or git("cat-file", "-e", CHANGED_477 + "^{commit}").returncode:
+        pytest.skip(f"markets-data commit {ADDED_477} or {CHANGED_477} is not in {root}")
+    added_bytes = git("show", f"{ADDED_477}:{rel}").stdout
+    added, now = json.loads(added_bytes), json.loads((root / rel).read_text())
+    # (a) what `check` prints: changed after it was written, with both files' own sha256; the order of the add; exit 1
+    rc = run_plan.main(["check", "--data", str(root), "--run", str(CHANGED_BEFORE_ITS_START)])
+    out = capsys.readouterr().out
+    assert (f"plan in git: the plan was changed after it was written: sha256 of the file read "
+            f"{hashlib.sha256((root / rel).read_bytes()).hexdigest()}, sha256 at the add commit "
+            f"{hashlib.sha256(added_bytes).hexdigest()}") in out
+    assert "unchanged since it was added" not in out
+    assert "git order: committed 2026-11-30T07:35:32+00:00 before the run began 2026-11-30T07:55:08.126000+00:00" in out
+    assert rc == 1
+    # (b) one change in git, and the file as it stands is that change's file: nothing later
+    commits = git("log", "--format=%h %cI", "--", rel).stdout.decode().splitlines()
+    assert [c.split()[0][:8] for c in commits] == [CHANGED_477, ADDED_477]
+    assert git("show", f"{CHANGED_477}:{rel}").stdout == (root / rel).read_bytes()
+    # (c) the change is before the run's start: every line of the run in the record names this one start
+    starts = {d["started_at"] for d in map(json.loads, (root / PAPER / "agent-runs.jsonl").read_text().splitlines())
+              if d.get("run") == CHANGED_BEFORE_ITS_START}
+    assert starts == {"2026-11-30T07:55:08.126000Z"}
+    assert datetime.fromisoformat(commits[0].split()[1]) < datetime.fromisoformat(starts.pop())
+    # (d) what changed: the runs named in the task, and one key that says so; no limit and no other key
+    assert [k for k in now if k not in added] == ["amended_before_the_run_started"] and set(added) <= set(now)
+    assert [k for k in added if now[k] != added[k]] == ["task"]
+    assert now["task"] == added["task"].replace("474, 475 and 476 (", "474, 475 and 476 and of the five reading scouts 478 to 482 (")
+    assert now["amended_before_the_run_started"].endswith("the run had not started")
+
+
+# The 32 lines run 96 wrote into the graph (the later-over-earlier links between claims) were deleted by markets-data 9a224bdb on
+# Greg's word that nothing is ranked. So the count is 32 on the graph as it stood before that commit, and 0 on the record as it is.
+BEFORE_THE_RANKING_WAS_DELETED = "9a224bdb^"
+
+
+def test_check_96_with_no_plan_still_counts_its_graph_writes(tmp_path, capsys):
     rc = run_plan.main(["check", "--data", str(data_root()), "--run", "96"])
+    out = capsys.readouterr().out
+    assert "max_graph_writes: no plan, reached 0" in out    # no line of the graph as it stands holds written_by run:0096
+    assert "no plan file" in out
+    assert rc == 1
+    dst = _scratch(tmp_path)                                 # the real plans and record, with the graph as it stood
+    graph_at_commit(data_root(), dst, BEFORE_THE_RANKING_WAS_DELETED)
+    rc = run_plan.main(["check", "--data", str(dst), "--run", "96"])
     out = capsys.readouterr().out
     assert "max_graph_writes: no plan, reached 32" in out  # the reviewer counted 32 lines with written_by run:0096
     assert "no plan file" in out
