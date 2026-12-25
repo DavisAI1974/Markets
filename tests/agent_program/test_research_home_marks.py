@@ -115,8 +115,7 @@ def test_m1_on_the_real_graph_no_claim_whose_said_by_names_greg_is_marked(world)
     d = research_home.due(store, dirs)
     claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
     marked = {m["claim"] for m in d["marks"]}
-    named = [c for c, a in claims.items() if re.search(r"\bGreg\b", a.get("said_by") or "")
-             and (a.get("source") or "").endswith(("ROOT_GAMEPLAN_DECISIONS.md", "EVIDENCE.md", "FURTHER_RESEARCH_LIST.md"))]
+    named = [c for c, a in claims.items() if re.search(r"\bGreg\b", a.get("said_by") or "")]
     assert named and not marked & set(named)
     # "Greg Davis ..." and "Markets CLAUDE.md ... quotes Greg ..." (the forms the reviewer named) stand in NO claim's own said_by, so that set is empty, said here;
     # they stand in the rests_on of four registered claims, and those four are what is asked about.
@@ -326,7 +325,7 @@ def test_g_one_a_text_for_a_task_that_reaches_marked_claims_holds_none_of_them_a
 
 
 def test_every_command_of_the_docstring_is_one_the_program_accepts(monkeypatch):
-    """Each command line of research_home's docstring, its placeholders filled and its brackets taken as given, is read by the program's own parser."""
+    """Each command line of research_home's docstring, its placeholders taken as written and its brackets as given, is read by the program's own parser."""
     class Read(Exception):
         pass
 
@@ -366,15 +365,17 @@ def test_g_one_every_table_row_of_the_one_file_can_carry_a_quote_and_the_tables_
 
 
 # ---- separated section: cases the real record does not hold today, each a real record with exactly the named thing changed ----
-def test_a_document_that_cannot_be_read_is_printed_as_skipped(world, monkeypatch, capsys):
-    """change: source_node raises for one real document (the decisions file's EVIDENCE.md) as it does for a file git does not hold; nothing else is changed."""
+@pytest.mark.parametrize("error", [RuntimeError, IsADirectoryError])
+def test_a_document_that_cannot_be_read_is_printed_as_skipped(world, monkeypatch, capsys, error):
+    """change: source_node raises for one real document (EVIDENCE.md of strategy-20261123-claude), as it does for a file git does not hold (RuntimeError) and for
+    a folder where its file is expected (IsADirectoryError); nothing else is changed."""
     store, dirs, root = world
     path = f"{WORK}/strategy-20261123-claude/EVIDENCE.md"
     real = research_home.source_node
 
     def refuses(repo, repo_dir, p):
         if p == path:
-            raise RuntimeError("change: not readable")
+            raise error("change: not readable")
         return real(repo, repo_dir, p)
 
     monkeypatch.setattr(research_home, "source_node", refuses)

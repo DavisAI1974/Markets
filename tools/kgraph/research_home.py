@@ -22,7 +22,9 @@ WHICH CLAIMS, decided from the files themselves (no list is typed here):
   python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] mark [--list FOLDER]
       refuses until the one file has been read into the graph at its current commit (so no result is ever without a home in the text); makes the marks;
       prints how many it marked for each document; writes the list (one JSON line each) to FOLDER/research-home-marks-<n>.jsonl. Run again it writes no
-      link and no new list (the same marks, no doubles). A document it cannot read, or whose path is gone, is printed and listed with its count of claims.
+      link again; a new list only where a line of it differs (a mark, a reason, or a document passed over). A document it cannot read, or whose path is gone,
+      is printed and listed with its count of claims, and so are the sources of a repository not checked out, the claims with no source and the claims of the
+      decisions file that lie outside every range.
   python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] list     what would be marked, and what is left and why; writes nothing
 """
 
@@ -176,7 +178,7 @@ def due(store: GraphStore, dirs: dict) -> dict:
             continue
         try:
             cur = source_node(repo, dirs[repo], path)
-        except RuntimeError as e:
+        except (RuntimeError, OSError) as e:
             skipped.append({"passed_over": "skipped", "document": path, "source": src["id"], "claims": stands[src["id"]], "why": str(e)})
             continue
         if _head_carries(_head_of(dirs[repo], cur["attrs"]["commit"], path)):
