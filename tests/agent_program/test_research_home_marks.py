@@ -409,3 +409,19 @@ def test_m1_his_words_are_never_marked_in_each_form_of_his_name_the_graph_holds(
     assert research_home.left_reason({**base, "statement_kind": "decision"})[0] == "decision"           # change: the kind
     assert research_home.left_reason({**base, "said_by": None}) is None                                 # change: said_by, to none
     assert research_home.left_reason({**base, "said_by": "Gregory"}) is None                            # change: said_by, to another name
+
+
+def test_m1_his_name_is_read_in_capitals_and_in_small_letters(world):
+    """Reviewer 1000, point 10: the graph holds "GREG" and "greg" in its own strings. The base is the real record claim:289af0302c5e; its text is changed to a real
+    string of another claim of the graph that holds the one form and no "Greg"."""
+    store, dirs, root = world
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    base = claims["claim:289af0302c5e"]
+    assert research_home.left_reason(base) is None
+    for form in ("GREG", "greg"):
+        real = sorted(a[k] for a in claims.values() for k in ("text", "quote")
+                      if re.search(rf"\b{form}\b", a.get(k) or "") and not re.search(r"\bGreg\b", a.get(k) or ""))
+        assert real, form
+        got = [(research_home.left_reason({**base, "text": s}) or ("marked",))[0] for s in real]                  # change: the text, to a real string of the graph
+        assert got == ["names_greg"] * len(real), form
+        assert research_home.left_reason({**base, "said_by": form})[0] == "said_by_greg", form                    # change: said_by, to that form

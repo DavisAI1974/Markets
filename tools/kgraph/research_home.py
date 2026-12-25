@@ -129,7 +129,7 @@ def _place_of(quote: str, exact, spaced) -> tuple[tuple[int, int] | None, int]:
 
 
 RESULT_KINDS = ("measurement",)     # a counted or measured figure, with its units and what it was measured on: a RESULT. Every other kind is left (below).
-_GREG = re.compile(r"\bGreg\b")
+_GREG = re.compile(r"\bGreg\b", re.I)     # in any case: the graph holds "GREG" and "greg" too
 
 
 def left_reason(a: dict) -> tuple[str, str] | None:
