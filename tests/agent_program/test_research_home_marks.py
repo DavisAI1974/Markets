@@ -437,6 +437,10 @@ def test_the_figures_of_a_claim_are_read_without_its_dates_and_rule_names_and_wi
                       ("claim:289af0302c5e", ["1794", "1895", "1672"]),             # "1,794 / 1,895 / 1,672"
                       ("claim:a617ee7ed46b", ["72059", "32738"])):
         assert research_home.figures(q[cid]) == want, cid
+    # a date written on as ", -03, -17" is still a date, and a time of day is one figure, not two
+    assert q["claim:d4f911bcaa4f"].endswith("2023-10-02, -03, -17)")
+    assert research_home.figures(q["claim:d4f911bcaa4f"]) == ["58", "97", "47", "120", "48", "100"]
+    assert "2023-10-17, started 03:54 UTC" in q["claim:03b5e560a14c"] and research_home.figures(q["claim:03b5e560a14c"]) == ["03:54"]
 
 
 def test_a_claim_is_marked_only_when_every_figure_of_it_is_in_the_one_file_and_the_rest_are_listed_as_owed(world):

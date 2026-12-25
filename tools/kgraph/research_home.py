@@ -138,11 +138,11 @@ _GREG = re.compile(r"\bGreg\b", re.I)     # in any case: the graph holds "GREG" 
 
 
 _MONTHS = r"(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)"
-_NOT_A_FIGURE = re.compile(rf"\d{{4}}-\d{{2}}-\d{{2}}|\b20\d{{6}}\b|\b{_MONTHS}\b\.? +\d{{1,2}}\b|(?<![\d-])10-(?:02|03|17|18)(?![\d-])"   # dates
+_NOT_A_FIGURE = re.compile(rf"\d{{4}}-\d{{2}}-\d{{2}}(?:\s*(?:,|/|and)\s*-\d{{2}}(?!\d))*|\b20\d{{6}}\b|\b{_MONTHS}\b\.? +\d{{1,2}}\b|(?<![\d-])10-(?:02|03|17|18)(?![\d-])"   # dates
                            r"|\b[A-Z]{1,5}-?\d{1,3}\b"                          # rule and entry names: CL07, CX15, D-01
                            r"|\bL\d+(?:-\d+)?\b"                                 # line numbers
                            r"|\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")              # commit ids
-_FIGURE = re.compile(r"(?<![A-Za-z_\d])(?<!\d[.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+_FIGURE = re.compile(r"(?<![A-Za-z_\d])(?<!\d[.,])(?:\d{1,2}(?::\d{2})+|\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")     # a time of day is one figure
 
 
 def figures(text: str) -> list[str]:
