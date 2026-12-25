@@ -898,7 +898,8 @@ class Driver:
         """THE HAND-OVER (ticket 50, P3): the platform's hold call, asked at every tick of an open trade under the decider-call plan
         (paper_execution.ask_hold_calls). Every entry of the register (tools/decider/closing_options.py) is read at this tick (the
         readings the question carries) and the answer holds every entry with its disposition; HOW IT PICKS is
-        `closing_options.picking_as_run_9c738b13`, unchanged from the run 9c738b13. A stay is journaled by the platform like a close.
+        the picking chosen when the driver is set up (`closing_options.picking`; the default is `picking_as_run_9c738b13`, unchanged
+        from the run 9c738b13). A stay is journaled by the platform like a close.
         The record of the call, with the entries' sayings against the second decider's own answer on the whole packet at this tick,
         goes to holds.jsonl."""
         tick = self.tick

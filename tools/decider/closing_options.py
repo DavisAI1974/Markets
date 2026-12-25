@@ -5,9 +5,10 @@ its name, the columns it reads, its mechanism in the plan's words, the code it c
 tick (`AtTick`) to its SAYING (close, stay, or no reading), with the reading it rests on. Adding an option is adding an entry
 (`register`). An entry that names a column beginning `after.` (known only afterwards) is refused when it is registered.
 
-Every entry is read at every tick and none switches another off. HOW THE DECIDER PICKS is Greg's and is not decided: the one
-function `picking_as_run_9c738b13` does exactly what the run program did on run 9c738b13 (the give-back plan, 20 percent from the
-highest open profit, a rule's own close sending no order) and says so in words in every entry it returns.
+Every entry is read at every tick and none switches another off. HOW THE DECIDER PICKS is Greg's and is not decided: a picking is
+chosen by name when the driver is set up (`picking`, the names in `PICKINGS`) and says in words in every entry what it does. The
+default, `picking_as_run_9c738b13`, does exactly what the run program did on run 9c738b13 (the give-back plan, 20 percent from the
+highest open profit, a rule's own close sending no order).
 
 KINDS (ticket 50, run 489; Greg 2026-11-30: entry, hold and exit pieces): every entry says which kind or kinds of piece it is (`Option.kind`). The 13 here
 keep what they say (close, stay, no reading) and what `read_all` returns; the research pieces and the 32 rules' openings and closes are entries of the
