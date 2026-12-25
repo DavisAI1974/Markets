@@ -444,7 +444,7 @@ def test_nodes_of_either_type_of_ANOTHER_run_change_no_byte_of_the_packets_or_th
     from tools.kgraph.store import GraphStore
     plat = repo_dirs(world["root"], None, None)["paper-trading-platform"]
     plain = GraphStore(world["root"], graph_dir=_copy(world, tmp_path, "plain"))
-    monkeypatch.setattr(context, "now", lambda: "2023-10-02T00:00:00Z")     # the text says when it was built; that is the one thing that differs between two builds
+    monkeypatch.setattr(context, "code_stamp", lambda module: f"code:{module}@fixed")     # the text says which code built it (it said when, before d4a0724); that alone could differ between two builds
     _with_nodes_of_another_run(world, store)
     assert not plain.nodes("Decision") and not plain.nodes("Afterwards") and store.nodes("Decision")
     rows = sp.journal_from_file(world["journal"])

@@ -379,28 +379,55 @@ def test_session_text_without_artifacts_says_none_on_record(world):
     assert "artifact:" not in world["text_before"]
 
 
-def test_session_text_is_within_its_budget_with_the_block_counted(world):
+def test_session_text_holds_every_claim_and_the_whole_block_at_any_budget(world):
+    """(Was: the text is within its budget with the block counted.) Greg, 2026-11-30: "token budget doesn't apply to the build"
+    (commit d4a0724): the text holds every claim reached, whole, and the CURRENT VERSIONS block, and the budget argument changes
+    nothing. Held from the graph's own claims (not from the lists the program returns alone): every claim is written or is one
+    the one research file keeps, and each written claim's line is in the text, in exactly one part."""
+    block = ingest_artifacts.current_versions_lines(world["store"])
+    claims = {c["id"]: c["attrs"]["text"] for c in world["store"].nodes("Claim")}
+    first = None
     for budget in (2500, 3000, 4000, 6000):
         r = context.build(world["store"], None, budget, dirs=world["dirs"])
-        assert "CURRENT VERSIONS" in r["text"]
-        assert len(r["text"]) <= budget * context.CHARS_PER_TOKEN, budget
+        assert "\n".join(block) in r["text"], budget                                # the block whole, every line, in order
+        assert r["reached"] and sorted(r["included"] + r["kept_in_the_one_file"]) == sorted(claims), budget
+        assert not r["cut"] and not r["folded"] and not r["not_reached"], budget
+        if first is None:
+            first = r
+            tag = lambda c: f"[c:{c.split(':', 1)[1]} | "
+            lines = {}
+            for i, part in enumerate(r["parts"]):
+                for l in part.splitlines():
+                    for t in re.findall(r"\[c:[^ \]|]+ \| ", l):
+                        lines.setdefault(t, []).append(i)
+            for c in r["included"]:
+                assert f"{claims[c]} {tag(c)}" in r["text"], c                        # the claim's own words, whole, before its tag
+                assert len(lines.get(tag(c), [])) == 1, c                             # written in one part, once
+        else:
+            assert r["text"] == first["text"] and r["parts"] == first["parts"], budget
 
 
-def test_the_block_is_counted_in_the_room_the_claims_are_chosen_from(world, monkeypatch):
-    """The line that counts the block in `fixed` (context.py) decides which claims are chosen, where the claims
-    are chosen before the real text is cut and filled. Held here: with the block counted, the claims chosen at a
-    budget are those chosen with NO block at a budget smaller by exactly the block's characters (one character a
-    token, so the block's size is exact). Without the line, the first choice ignores the block and the two differ."""
-    block = ingest_artifacts.current_versions_lines(world["store"], 2500)
-    size = sum(len(l) + 1 for l in block)
+def test_the_block_takes_no_room_from_the_claims(world, monkeypatch):
+    """(Was: the block is counted in the room the claims are chosen from.) No room is chosen from any more (commit d4a0724):
+    with the block and without it, at the same budget, the claims written are the same and are every claim reached, and the two
+    texts differ by exactly the block's lines, in the whole text and in every part. Held at the two budgets near which the
+    reviewer once saw a difference."""
+    block = ingest_artifacts.current_versions_lines(world["store"])
+    assert len(block) > 8
+    everything = sorted(c["id"] for c in world["store"].nodes("Claim"))
+    joined = "".join(l + "\n" for l in block)
     monkeypatch.setattr(context, "CHARS_PER_TOKEN", 1)
-    for budget in (11000, 17000):                       # near the budgets (2,500 and 4,000 tokens) where the reviewer saw a difference
+    for budget in (11000, 17000):
         monkeypatch.setattr(context, "current_versions_lines", lambda store, b: list(block))
         with_block = context.build(world["store"], None, budget, dirs=world["dirs"])
         monkeypatch.setattr(context, "current_versions_lines", lambda store, b: [])
-        without = context.build(world["store"], None, budget - size, dirs=world["dirs"])
-        assert len(str(budget)) == len(str(budget - size))      # the head prints the budget: same width
+        without = context.build(world["store"], None, budget, dirs=world["dirs"])
         assert with_block["included"] == without["included"], budget
+        assert sorted(with_block["included"] + with_block["kept_in_the_one_file"]) == everything, budget
+        assert with_block["text"].count(joined) == 1 and with_block["text"].replace(joined, "") == without["text"], budget
+        assert len(with_block["parts"]) == len(without["parts"]), budget
+        for a, b in zip(with_block["parts"], without["parts"]):
+            assert a.count(joined) == 1 and a.replace(joined, "") == b, budget
 
 
 def test_at_any_budget_every_line_of_the_block_is_given_and_none_is_said_to_be_not_shown(world):
