@@ -1,11 +1,14 @@
 """G-ONE (builder run 910; Greg, 2026-12-01: "Do your graph plan."): the one research file in the graph.
 
-Only the claims of trade day 2023-10-18 are marked (Greg, 2026-12-25): every claim that names the day and holds a figure.
+Only the claims of trade day 2023-10-18 are marked (Greg, 2026-12-25): every claim that names the day and holds a figure, every row under a head line that names it,
+and a list by id.
 
 Real record: markets-data at d83c0398 (the one file, ALL_RESEARCH_IN_ONE_PLACE.md, as committed there, and its graph) and at b8d37514, in scratch copies;
 nothing is written into markets-data or the real graph. The one file has NOT been read into the real graph yet, so the check that needs its claims builds them
 in the separated section: three claims of the one file with their quotes taken from its own real lines by code (`# change:` below), loaded as a read of it by
-the loader. No claim's figure of the test trade day is printed: claims are asked about by their id."""
+the loader. No claim's figure of the test trade day is printed: claims are asked about by their id.
+
+RUN IT WITH `--tb=short --assert=plain`: without them a failing check prints a claim's words, its figures of the test trade day among them, on the screen."""
 
 import json
 import re
