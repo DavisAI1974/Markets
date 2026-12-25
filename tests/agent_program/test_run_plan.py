@@ -200,7 +200,7 @@ def test_every_real_plan_is_unchanged_since_it_was_added(capsys):
     for n in nums:
         run_plan.main(["check", "--data", str(root), "--run", str(n)])
         out = capsys.readouterr().out
-        if n in (CHANGED_BY_THE_DELETION, CHANGED_BEFORE_ITS_START):
+        if n in (CHANGED_BY_THE_DELETION, CHANGED_BEFORE_ITS_START, AMENDED_AROUND_ITS_START):
             continue    # each is held exactly by its own check below
         if "unchanged since it was added" not in out:
             changed.append(n)
@@ -278,6 +278,56 @@ def test_the_one_plan_changed_before_its_run_started_is_held_to_exactly_that(cap
     assert [k for k in added if now[k] != added[k]] == ["task"]
     assert now["task"] == added["task"].replace("474, 475 and 476 (", "474, 475 and 476 and of the five reading scouts 478 to 482 (")
     assert now["amended_before_the_run_started"].endswith("the run had not started")
+
+
+# The plan of run 486 (the performance auditor of the thirty-seventh session, sent on by message) is held as it is, all eight
+# commits, on Greg's word (2026-12-25, forty-first session: "held"). It was added by e987663f; four commits before its one start
+# added runs to what it audits (task, tickets, and the one key that says so); three after it each added one amended_* key and
+# changed nothing else. No limit is different at any of the eight. A ninth commit, or any other difference, fails this.
+AMENDED_AROUND_ITS_START = 486
+HELD_486 = (    # in git's order: commit, the keys it added, the keys it changed
+    ("e987663f", None, None),
+    ("0e4f0009", ["amended_before_the_run_started"], ["task"]),
+    ("c2e37ba9", [], ["amended_before_the_run_started", "task", "tickets"]),
+    ("e6db4c83", [], ["amended_before_the_run_started", "task"]),
+    ("ee692055", [], ["amended_before_the_run_started", "task"]),
+    ("88a30f2a", ["amended_before_these_runs_started"], []),
+    ("8b509b9e", ["amended_before_these_runs_started_2"], []),
+    ("b23ae8f6", ["amended_before_these_runs_started_3"], []),
+)
+
+
+def test_the_plan_of_run_486_is_held_to_its_eight_commits(capsys):
+    root = data_root()
+    rel = f"{PAPER}/run-plans/run-0486.json"
+    git = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, check=True).stdout
+    # (a) these eight commits and no other, and the file as it stands is the eighth's
+    log = [line.split() for line in git("log", "--format=%H %cI", "--", rel).decode().splitlines()][::-1]
+    assert [h[:8] for h, _ in log] == [c for c, _, _ in HELD_486]
+    blobs = [git("show", f"{h}:{rel}") for h, _ in log]
+    assert blobs[-1] == (root / rel).read_bytes()
+    # (b) what each commit changed, and no limit different at any of them
+    plans = [json.loads(b) for b in blobs]
+    for (commit, added, changed), before, after in zip(HELD_486[1:], plans, plans[1:]):
+        assert [k for k in before if k not in after] == [], commit
+        assert sorted(k for k in after if k not in before) == added, commit
+        assert sorted(k for k in before if before[k] != after[k]) == changed, commit
+    limits = [{k: v for k, v in p.items() if k.startswith("max_")} for p in plans]
+    assert limits[0] and limits == [limits[0]] * len(HELD_486)
+    # (c) the run has one start: the add and four changes are before it, three after it
+    starts = {d["started_at"] for d in map(json.loads, (root / PAPER / "agent-runs.jsonl").read_text().splitlines())
+              if d.get("run") == AMENDED_AROUND_ITS_START}
+    assert starts == {"2026-11-30T08:55:32.326000Z"}
+    start = datetime.fromisoformat(starts.pop())
+    assert [datetime.fromisoformat(when) < start for _, when in log] == [True] * 5 + [False] * 3
+    # (d) what `check` prints: changed after it was written, with both files' own sha256; the order of the add; exit 1
+    rc = run_plan.main(["check", "--data", str(root), "--run", str(AMENDED_AROUND_ITS_START)])
+    out = capsys.readouterr().out
+    assert (f"plan in git: the plan was changed after it was written: sha256 of the file read "
+            f"{hashlib.sha256(blobs[-1]).hexdigest()}, sha256 at the add commit {hashlib.sha256(blobs[0]).hexdigest()}") in out
+    assert "unchanged since it was added" not in out
+    assert "git order: committed 2026-11-30T08:14:58+00:00 before the run began 2026-11-30T08:55:32.326000+00:00" in out
+    assert rc == 1
 
 
 # The 32 lines run 96 wrote into the graph (the later-over-earlier links between claims) were deleted by markets-data 9a224bdb on
