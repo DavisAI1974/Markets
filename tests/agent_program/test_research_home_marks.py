@@ -302,16 +302,48 @@ def test_g_one_every_marked_claim_is_still_followed_by_grounding_to_its_file_and
     assert all(bool(after[c]["supporting_paths"]) == bool(before[c]["supporting_paths"]) for c in sample)
 
 
-def test_g_one_the_text_writes_no_marked_claim_as_a_line_and_names_their_count_by_document_at_the_foot(world, marked):
+@pytest.fixture(scope="module")
+def text_of_all(world, marked):
+    store, dirs, root = world
+    return context.build(store, None, dirs=dirs)
+
+
+ONE_FILE_LINE = re.compile(r"- (\d+) claims of (.+) are research results kept in ALL_RESEARCH_IN_ONE_PLACE\.md and are not written here; each is addressable by its id "
+                           r"\(`python3 -m tools\.kgraph\.grounding claim claim:<id>` follows it to its file and line\), and the result is read in the one file\.")
+TEST_DAY_LINE = re.compile(r"- (\d+) claims of (.+) name the test trade day and are kept out of every text: (.+)\.")
+
+
+def _foot(text: str, shape) -> dict:
+    """{document: (count, *the rest of the line)} for the foot's lines of one shape; a document with two lines of a shape fails here."""
+    found = [shape.fullmatch(l) for l in text.split("## NOT IN THIS TEXT")[1].splitlines()]
+    out = {m.group(2): (int(m.group(1)), *m.groups()[2:]) for m in found if m}
+    assert len(out) == sum(1 for m in found if m)
+    return out
+
+
+def test_g_one_the_text_writes_no_marked_claim_as_a_line_and_names_their_count_by_document_at_the_foot(world, marked, text_of_all):
     store, dirs, root = world
     kept = research_home.kept(store)
-    out = context.build(store, None, dirs=dirs)                                      # built once here
+    out = text_of_all
     text = out["text"]
     assert not any(f"[c:{c.split(':', 1)[1]} |" in text for c in kept)
     assert set(out["kept_in_the_one_file"]) == set(kept) and len(out["included"]) + len(out["not_reached"]) == store.counts()["nodes"]["Claim"]
-    foot = [l for l in text.splitlines() if "research results kept in ALL_RESEARCH_IN_ONE_PLACE.md" in l]
-    assert sum(int(re.match(r"- (\d+) claims", l).group(1)) for l in foot) == len(kept) and len(foot) == len(marked["r"]["by_document"])
-    assert "each is addressable by its id" in foot[0]
+    one_file, test_day = _foot(text, ONE_FILE_LINE), _foot(text, TEST_DAY_LINE)
+    results = [m for m in marked["d"]["marks"] if "kept_for" not in m]
+    assert len(one_file) == len({m["document"] for m in results})                          # one line a document for the results read in the one file
+    assert {d: n for d, (n,) in one_file.items()} == {d: sum(1 for m in results if m["document"] == d) for d in one_file}
+    assert sum(n for n, in one_file.values()) + sum(n for n, _ in test_day.values()) == len(kept)     # every claim kept out is counted, once
+    assert all("each is addressable by its id" in l for l in text.splitlines() if ONE_FILE_LINE.fullmatch(l))
+
+
+def test_the_foot_counts_the_claims_of_the_test_trade_day_apart_and_says_their_own_reason(world, marked, text_of_all):
+    """Point 11: a claim kept out for naming trade day 2023-10-18 is not said to be a result read in the one file."""
+    test = [m for m in marked["d"]["marks"] if m.get("kept_for") == "test_day"]
+    lines = _foot(text_of_all["text"], TEST_DAY_LINE)
+    assert test and len(lines) == len({m["document"] for m in test})
+    assert {d: n for d, (n, _) in lines.items()} == {d: sum(1 for m in test if m["document"] == d) for d in lines}
+    assert {why for _, why in lines.values()} == {research_home.TEST_DAY_WHY}
+    print("foot:", "\n".join(l for l in text_of_all["text"].split("## NOT IN THIS TEXT")[1].splitlines() if "claims of" in l), sep="\n")
 
 
 def test_g_one_a_text_for_a_task_that_reaches_marked_claims_holds_none_of_them_as_lines_and_names_their_count(world, marked):
@@ -321,7 +353,7 @@ def test_g_one_a_text_for_a_task_that_reaches_marked_claims_holds_none_of_them_a
         t = context.build(store, task, dirs=dirs)
         if t["kept_in_the_one_file"]:
             assert not any(f"[c:{c.split(':', 1)[1]} |" in t["text"] for c in kept)
-            assert sum(int(re.match(r"- (\d+) claims", l).group(1)) for l in t["text"].splitlines() if "research results kept in" in l) == len(t["kept_in_the_one_file"])
+            assert sum(v[0] for shape in (ONE_FILE_LINE, TEST_DAY_LINE) for v in _foot(t["text"], shape).values()) == len(t["kept_in_the_one_file"])
             return
     pytest.skip("none of the three tasks reaches a marked claim in this graph")
 
@@ -552,3 +584,16 @@ def test_the_mark_is_read_only_where_a_sessions_text_is_built_and_by_nothing_tha
         "tools/token_test/trigger.py"}                                      # builds a text for the token test
     if Path(PLATFORM).exists():
         assert not [n for n, t in _program_files(Path(PLATFORM)).items() if MARK_NAMES.search(t) or re.search(r"\bMEMBER_OF\b", t)]
+
+
+def test_a_reason_the_foot_does_not_know_is_still_counted_with_its_own_words(world, marked, monkeypatch):
+    """change: kept() answers one real mark's claim with kept_for and kept_why changed to values the foot does not know; nothing else is changed."""
+    store, dirs, root = world
+    real = research_home.kept(store)
+    one = sorted(c for c, a in real.items() if "kept_for" not in a)[0]
+    monkeypatch.setattr(research_home, "kept", lambda s: {**real, one: {**real[one], "kept_for": "change: another", "kept_why": "change: its own words"}})
+    out = context.build(store, None, dirs=dirs)
+    foot = out["text"].split("## NOT IN THIS TEXT")[1].splitlines()
+    mine = [l for l in foot if "change: its own words" in l]
+    assert len(mine) == 1 and re.fullmatch(r"- 1 claims of .+ are kept out of this text \(change: another\): change: its own words\.", mine[0])
+    assert (sum(v[0] for shape in (ONE_FILE_LINE, TEST_DAY_LINE) for v in _foot(out["text"], shape).values()) + 1) == len(out["kept_in_the_one_file"]) == len(real)
