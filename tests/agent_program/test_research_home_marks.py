@@ -103,20 +103,6 @@ def test_g_one_the_counts_marked_and_left_by_document_and_nothing_of_greg_is_mar
     print({k: v for k, v in docs.items()}, "left", len(d["left"]), "not located", len(d["not_located"]))
 
 
-def test_m1_his_words_are_never_marked_however_his_name_is_written():
-    """M1 (reviewer 911): the exemption was an exact match on said_by == "Greg" and missed said_by "Greg Davis, 2026-11-29, as recorded ..." and "Markets CLAUDE.md
-    ... quotes Greg ...". A claim is left where its said_by names him in any form, or its text or quote names him, or its kind is a decision. Real said_by
-    strings of the graph, each in a claim's attrs with exactly the one thing named changed (`# change:`)."""
-    base = {"statement_kind": "measurement", "text": "a count of 1,197 lines", "quote": "a count of 1,197 lines in all of them", "said_by": "Claude"}
-    assert research_home.left_reason(base) is None
-    for said in ("Greg", "Greg Davis, 2026-11-29, as recorded in the decisions file", "Markets CLAUDE.md (2026-11-30) quotes Greg"):
-        assert research_home.left_reason({**base, "said_by": said})[0] == "said_by_greg", said                       # change: said_by
-    assert research_home.left_reason({**base, "text": "Greg asked for a count of 1,197"})[0] == "names_greg"            # change: the text names him
-    assert research_home.left_reason({**base, "quote": 'Greg: "a count of 1,197 lines in all"'})[0] == "names_greg"      # change: the quote names him
-    assert research_home.left_reason({**base, "statement_kind": "decision"})[0] == "decision"                          # change: the kind
-    assert research_home.left_reason({**base, "said_by": None}) is None and research_home.left_reason({**base, "said_by": "Gregory"}) is None
-
-
 REGISTERED = ("claim:reg-a8a7513e5206", "claim:reg-cf84e8fe0ed3", "claim:reg-7462ce3792e0", "claim:reg-c10adfa966f0")
 
 
@@ -335,3 +321,26 @@ def test_a_document_that_cannot_be_read_is_printed_as_skipped(world, monkeypatch
     out = capsys.readouterr().out.splitlines()
     assert f"skipped, not read for the head line  {path} ({n} claims): change: not readable" in out
     assert any(l.startswith("1 documents skipped, ") for l in out)
+
+
+def test_m1_his_words_are_never_marked_in_each_form_of_his_name_the_graph_holds(world):
+    """M1 (reviewer 911): the exemption was an exact match on said_by == "Greg". A claim is left where its said_by names him in any form that holds the word Greg, or its
+    text or quote names him, or its kind is a decision. The base is a real record of the graph, claim:289af0302c5e (a measurement said by Claude), which may be marked.
+    The said_by strings are the graph's own, read from it here: "Greg" (a claim's own said_by) and those of the four registered claims' rests_on that name him (no claim's
+    own said_by). Each case is that base with exactly the one thing named changed."""
+    store, dirs, root = world
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    base = claims["claim:289af0302c5e"]
+    assert base["said_by"] == "Claude" and base["statement_kind"] == "measurement" and base["text"] and base["quote"]
+    assert research_home.left_reason(base) is None
+    nested = sorted({s for cid in REGISTERED for s in _nested_said_by(claims[cid]) if re.search(r"\bGreg\b", s)})
+    assert any(s.startswith("Greg Davis, 2026-11-29, as recorded in the questionnaire file line 173") for s in nested)
+    assert any(s.startswith("Markets CLAUDE.md as committed; the bullet quotes Greg on 2026-11-23") for s in nested)
+    assert any(a.get("said_by") == "Greg" for a in claims.values())
+    for said in ["Greg", *nested]:
+        assert research_home.left_reason({**base, "said_by": said})[0] == "said_by_greg", said          # change: said_by, to a real string of the graph
+    assert research_home.left_reason({**base, "text": "Greg: " + base["text"]})[0] == "names_greg"      # change: the text, his name put before it
+    assert research_home.left_reason({**base, "quote": "Greg: " + base["quote"]})[0] == "names_greg"    # change: the quote, his name put before it
+    assert research_home.left_reason({**base, "statement_kind": "decision"})[0] == "decision"           # change: the kind
+    assert research_home.left_reason({**base, "said_by": None}) is None                                 # change: said_by, to none
+    assert research_home.left_reason({**base, "said_by": "Gregory"}) is None                            # change: said_by, to another name
