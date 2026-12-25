@@ -57,6 +57,7 @@ class RulesSay:
     """`.tick(message)` -> the tick's line (a dict) for a message the platform marks in session, else None (the seat rows)."""
 
     def __init__(self, trade_day, platform_dir):
+        fr.refuse_the_test_day(trade_day)
         fr.load_engine(platform_dir)
         from databento_dbn import F_MAYBE_BAD_BOOK
         from paper_platform.cl_facts import FACTS, expire_hump
@@ -218,6 +219,7 @@ def _part_bounds(rows_folder, trade_day):
 
 def write_table(rows_folder, trade_day, platform_dir, instrument_id, out_dir, to_ns=None):
     """Write calc-rules_say-<day>-partNNN.parquet (one for each part of the daily rows) and the receipt. No order, fill or trade is made."""
+    fr.refuse_the_test_day(trade_day)
     import pyarrow as pa
     import pyarrow.parquet as pq
     out_dir = Path(out_dir)
@@ -289,6 +291,7 @@ def main(argv=None):
     ap.add_argument("--to-ns", type=int, default=None)
     a = ap.parse_args(argv)
     day = dt.date.fromisoformat(a.trade_day)
+    fr.refuse_the_test_day(day)
     iid = rf.instrument_id_of(Path(a.platform) / "paper_platform" / "execution_plans" / a.plan)
     r = write_table(a.rows, day, a.platform, iid, a.out, a.to_ns)
     print(json.dumps({k: r[k] for k in ("trade_day", "ticks", "columns", "files")}, indent=1))

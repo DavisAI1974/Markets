@@ -600,7 +600,8 @@ def end_of_first(rows_folder, trade_day: dt.date, from_ns: int, to_ns: int, n: i
 
 
 def resolve_warm(warm_ns, has_go: bool):
-    """The warm-up in nanoseconds: with a go file the default is from the trade day's first row (None); without one 60 s."""
+    """The warm-up in nanoseconds: with the main session's go (`has_go`) the default is from the trade day's first row (None);
+    without it (a check's go) 60 s."""
     return warm_ns if warm_ns is not None else (None if has_go else MAX_WARM_NS_WITHOUT_GO)
 
 
@@ -608,17 +609,72 @@ class GoRefused(Exception):
     pass
 
 
+TEST_DAY = dt.date(2023, 10, 18)          # the test's trade day: unseen until Greg says
+
+
+def refuse_the_test_day(trade_day) -> None:
+    """Trade day 2023-10-18 is refused by its PARSED date (WIRING_BUILD_PLAN C2), before the engine is loaded, a row is read,
+    a path is built or a folder made, with or without a go file. A date, a datetime or the date as text is read to its date;
+    what cannot be read as a date is refused too (it never passes by not being understood)."""
+    day = None
+    if isinstance(trade_day, dt.datetime):
+        day = trade_day.date()
+    elif isinstance(trade_day, dt.date):
+        day = trade_day
+    elif isinstance(trade_day, str):
+        try:
+            day = dt.date.fromisoformat(trade_day.strip())
+        except ValueError:
+            pass
+    if day is None:
+        raise SystemExit(f"refused: the trade day {trade_day!r} cannot be read as a date: nothing is read, loaded or made for it")
+    if day == TEST_DAY:
+        raise SystemExit(f"refused: trade day {TEST_DAY.isoformat()} is the test and unseen until Greg says: nothing is read, "
+                         "loaded or made for it")
+
+
+CHECK_ROWS = 50            # the most rows a check's go file is honoured for (WIRING_BUILD_PLAN C1)
+NEEDS_GO = ("without a go file every row is refused: a go file of the main session, on Greg's word, is needed (--go)")
+
+
+def go_limits(path, go: dict) -> dict:
+    """What a go file the platform's `read_go` took (`go`: go_id, sha256, file) holds the run to, read by this program:
+    `rows_at_most` (a whole number from 1, or None = the whole stretch) and `a_check` (its `given_by`, stripped, case-folded
+    and its repeated spaces joined, begins "a check").
+    A check's go is honoured only with `rows_at_most` of CHECK_ROWS or fewer. Raises GoRefused."""
+    raw = Path(path).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != go["sha256"]:
+        raise GoRefused(f"the go file {path} changed while it was read")
+    doc = json.loads(raw)
+    a_check = " ".join(doc["given_by"].split()).casefold().startswith("a check")   # however it is cased or spaced
+    rows = doc.get("rows_at_most")
+    if "rows_at_most" in doc and (type(rows) is not int or rows < 1):
+        raise GoRefused(f"the go {go['go_id']!r}: rows_at_most is a whole number from 1, not {rows!r}")
+    if a_check and (rows is None or rows > CHECK_ROWS):
+        raise GoRefused(f"the go {go['go_id']!r} is a check's: it is honoured only with rows_at_most of {CHECK_ROWS} or fewer"
+                        f" (it has {'none' if rows is None else rows})")
+    return dict(rows_at_most=rows, a_check=a_check)
+
+
+def rows_to_run(first, go: dict):
+    """The rows of the stretch a run stops at: the smaller of `--first` and the go's `rows_at_most`; None = the whole stretch."""
+    given = [n for n in (first, go["rows_at_most"]) if n is not None]
+    return min(given) if given else None
+
+
 def read_go_for(platform_dir, path, trade_day: dt.date, from_ns: int, to_ns: int) -> dict:
     """The go file read by the platform's own `read_go` (paper_platform/answers.py:328), for this program, this trade day
     and this stretch. The keys it must hold: go_id, given_by, his_words, given_at, allows = {program:
-    "tools.decider.feed_rows", trade_day: "YYYY-MM-DD", stretch: {from_ns: int, to_ns: int}, answers: true or false}."""
+    "tools.decider.feed_rows", trade_day: "YYYY-MM-DD", stretch: {from_ns: int, to_ns: int}, answers: true or false}.
+    Beside them it may hold `rows_at_most` (see `go_limits`, whose two figures are returned with the platform's)."""
     load_engine(platform_dir)
     from paper_platform.answers import GoRefused as PlatformRefused, read_go
     try:
-        return read_go(path, "tools.decider.feed_rows",
-                       dict(trade_day=trade_day.isoformat(), stretch=dict(from_ns=from_ns, to_ns=to_ns), answers=False))
+        go = read_go(path, "tools.decider.feed_rows",
+                     dict(trade_day=trade_day.isoformat(), stretch=dict(from_ns=from_ns, to_ns=to_ns), answers=False))
     except PlatformRefused as e:
         raise GoRefused(str(e)) from None
+    return dict(go, **go_limits(path, go))
 
 
 def inside_git(path: Path) -> bool:
@@ -629,45 +685,45 @@ def inside_git(path: Path) -> bool:
     return r.returncode == 0 and r.stdout.strip() == "true"
 
 
-MAX_WITHOUT_GO = 50
-
-
 def main(argv=None) -> int:
     import argparse
     a = argparse.ArgumentParser(
         prog="python3 -m tools.decider.feed_rows",
         description="Hand the stored rows of one trade day to the platform's 32 rules one tick at a time and write one line "
-                    "of ticks.jsonl for every tick. WITHOUT --go it refuses anything but --first N with N at most "
-                    f"{MAX_WITHOUT_GO}: a run of the whole stretch needs the go file the main session gives. Stored rows only: "
-                    "no tape file, no engine run of the platform's own, no model.")
+                    "of ticks.jsonl for every tick. WITHOUT --go it refuses every row: a go file of the main session, on "
+                    "Greg's word, is needed. Stored rows only: no tape file, no engine run of the platform's own, no model.")
     a.add_argument("--rows", required=True, help="folder that holds rows-<day>-partNNN.parquet and the column files")
     a.add_argument("--platform", required=True, help="folder that holds paper_platform/ (used as it stands, never written)")
     a.add_argument("--trade-day", required=True, help="YYYY-MM-DD")
     a.add_argument("--from-ns", required=True, type=int, help="received nanoseconds, included")
     a.add_argument("--to-ns", required=True, type=int, help="received nanoseconds, not included")
     a.add_argument("--out", required=True, help="folder outside every git work tree: ticks.jsonl and summary.json go here")
-    a.add_argument("--first", type=int, help=f"only the first N rows of the stretch (N at most {MAX_WITHOUT_GO} without --go)")
-    a.add_argument("--go", help="the go file of the main session (its sha256 is written into summary.json)")
+    a.add_argument("--first", type=int, help="only the first N rows of the stretch (never past the go file's rows_at_most)")
+    a.add_argument("--go", help="the go file of the main session (its sha256 is written into summary.json); without it "
+                               "every row is refused")
     a.add_argument("--expect-rows", type=int, help="the count of rows the stretch is told to hold; refuses to start if it differs")
     a.add_argument("--pace", choices=["tape"], help="tape: release each tick at its own received time from the first tick's; "
                                                     "without it the walk goes as fast as it can ('kept up' is written either way)")
     a.add_argument("--warm-ns", type=int,
-                   help="rows before the stretch that seat the rules' own state. With a go file the default is FROM THE TRADE "
-                        "DAY'S FIRST ROW; without one the default is 60 seconds and nothing above 60 seconds is accepted")
+                   help="rows before the stretch that seat the rules' own state. With the main session's go file the default is "
+                        "FROM THE TRADE DAY'S FIRST ROW; with a check's go file the default is 60 seconds and nothing above 60 "
+                        "seconds is accepted")
     a.add_argument("--scratch", help="folder for the walk's scratch copy of the stretch's rows (default: the system temp)")
     args = a.parse_args(argv)
     day = dt.date.fromisoformat(args.trade_day)
-    go = None
-    if args.go:
-        try:
-            go = read_go_for(args.platform, args.go, day, args.from_ns, args.to_ns)
-        except (GoRefused, FileNotFoundError) as e:
-            a.error(str(e))
-    elif args.first is None or not 0 < args.first <= MAX_WITHOUT_GO:
-        a.error(f"without a go file only --first N with N from 1 to {MAX_WITHOUT_GO} is run")
-    elif args.warm_ns is not None and args.warm_ns > MAX_WARM_NS_WITHOUT_GO:
-        a.error("without a go file --warm-ns is refused above 60 seconds")
-    warm = resolve_warm(args.warm_ns, go is not None)
+    refuse_the_test_day(day)
+    if not args.go:
+        a.error(NEEDS_GO)
+    try:
+        go = read_go_for(args.platform, args.go, day, args.from_ns, args.to_ns)
+    except (GoRefused, FileNotFoundError) as e:
+        a.error(str(e))
+    if args.first is not None and args.first < 1:
+        a.error("--first N takes a whole number from 1")
+    if go["a_check"] and args.warm_ns is not None and args.warm_ns > MAX_WARM_NS_WITHOUT_GO:
+        a.error("with a check's go file --warm-ns is refused above 60 seconds")
+    warm = resolve_warm(args.warm_ns, not go["a_check"])
+    first = rows_to_run(args.first, go)
     if inside_git(Path(args.out)):
         a.error(f"--out {args.out} is inside a git work tree: results go outside git")
     if args.expect_rows is not None:
@@ -675,16 +731,15 @@ def main(argv=None) -> int:
         if counted != args.expect_rows:
             a.error(f"the stretch holds {counted} rows, not the {args.expect_rows} it was told to hold: nothing is started")
         print(f"count proved before the start: {counted} rows in the stretch")
-    to_ns = args.to_ns if args.first is None else end_of_first(args.rows, day, args.from_ns, args.to_ns, args.first)
+    to_ns = args.to_ns if first is None else end_of_first(args.rows, day, args.from_ns, args.to_ns, first)
     walk_ = Walk(args.rows, day, args.from_ns, to_ns, warm_ns=warm, scratch=args.scratch)
     try:
-        summary = run(walk_, Feeder(args.platform, day), Path(args.out), pace=args.pace, first=args.first)
+        summary = run(walk_, Feeder(args.platform, day), Path(args.out), pace=args.pace, first=first)
     finally:
         walk_.close()
-    if go:
-        s = json.loads((Path(args.out) / "summary.json").read_text())
-        s["go_id"], s["go_file_sha256"] = go["go_id"], go["sha256"]
-        (Path(args.out) / "summary.json").write_text(json.dumps(s, indent=1, default=str) + "\n")
+    s = json.loads((Path(args.out) / "summary.json").read_text())
+    s["go_id"], s["go_file_sha256"], s["go_rows_at_most"] = go["go_id"], go["sha256"], go["rows_at_most"]
+    (Path(args.out) / "summary.json").write_text(json.dumps(s, indent=1, default=str) + "\n")
     print(json.dumps({k: summary[k] for k in ("ticks", "rows_in_stretch", "warm_ticks", "wall_s", "lines_compared",
                                               "lines_differ_beyond_1e9")}))
     return 0

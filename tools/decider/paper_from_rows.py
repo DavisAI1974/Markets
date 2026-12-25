@@ -13,8 +13,11 @@ stretch's first nanosecond, and a row before it only warms (paper_platform/sessi
 session's; `_take_answers` is not called; the engine's open ideas, managers and pending responses are cleared after every
 warming row), so no question, no order and no journal row of a trade is made before the stretch.
 
-WITHOUT A GO FILE it refuses to pass the first 50 rows of the stretch (`--first N`, N from 1 to 50). The go file is read by the
-platform's own `read_go` (paper_platform/answers.py), for this program, this trade day and this stretch.
+WITHOUT A GO FILE every row is refused: a go file of the main session, on Greg's word, is needed. The go file is read by the
+platform's own `read_go` (paper_platform/answers.py), for this program, this trade day and this stretch. It may carry
+`rows_at_most` (a whole number): the run stops at that many rows of the stretch (and `--first N` never passes it). A go whose
+`given_by` begins "a check" is honoured only with `rows_at_most` of 50 or fewer (`feed_rows.go_limits`); a go without
+`rows_at_most` is a go for the whole stretch.
 The count of the stretch's rows is proved against `--expect-rows` before the first tick of the stretch (before the session exists).
 Nothing is published unless `--publish-url` is given; the tape's own pace only with `--pace tape`.
 """
@@ -37,7 +40,6 @@ from tools.decider import after_stretch
 
 PROGRAM = "tools.decider.paper_from_rows"
 PLAN = "ngx3-12be6ea6e40347def5f574b1c2f36093bba99200-giveback20.json"
-MAX_WITHOUT_GO = 50
 LIFTED = 10 ** 15          # the message and event budgets (the session's own settings): lifted for this run
 
 
@@ -53,9 +55,10 @@ def read_go(platform_dir, path, trade_day, from_ns, to_ns):
     fr.load_engine(platform_dir)
     from paper_platform.answers import GoRefused, read_go as platform_read_go
     try:
-        return platform_read_go(path, PROGRAM, dict(trade_day=trade_day.isoformat(),
-                                                    stretch=dict(from_ns=from_ns, to_ns=to_ns), answers=True))
-    except GoRefused as e:
+        go = platform_read_go(path, PROGRAM, dict(trade_day=trade_day.isoformat(),
+                                                  stretch=dict(from_ns=from_ns, to_ns=to_ns), answers=True))
+        return dict(go, **fr.go_limits(path, go))
+    except (GoRefused, fr.GoRefused) as e:
         raise SystemExit(f"refused: {e}") from None
 
 
@@ -104,6 +107,8 @@ class Source:
 
 
 def build_session(args, day, plan, plan_source, source, go, decider=None, on_event=None, hold_call=None, hold_readings=None):
+    if go is None:
+        raise SystemExit(f"refused: {fr.NEEDS_GO}")
     fr.load_engine(args.platform)
     from paper_platform.session import Session
     return Session(args.data, day, message_budget=LIFTED, output_budget=LIFTED, execution_plan=plan, plan_source=plan_source,
@@ -203,8 +208,8 @@ def main(argv=None, _page=None) -> int:
     a.add_argument("--to-ns", required=True, type=int)
     a.add_argument("--expect-rows", required=True, type=int, help="the count of rows the stretch is told to hold (2271)")
     a.add_argument("--plan", default=PLAN, help="the execution plan file name in paper_platform/execution_plans/")
-    a.add_argument("--go", help="the go file of the main session; without it the run refuses to pass the first 50 rows")
-    a.add_argument("--first", type=int, help=f"only the first N rows of the stretch (N at most {MAX_WITHOUT_GO} without --go)")
+    a.add_argument("--go", help="the go file of the main session; without it every row is refused")
+    a.add_argument("--first", type=int, help="only the first N rows of the stretch (never past the go file's rows_at_most)")
     a.add_argument("--pace", choices=["tape"], help="off unless given: release each row at its own received time")
     a.add_argument("--publish-url", help="off unless given: publish the journal to the branch paper-runs/<run> of this push url")
     args = a.parse_args(argv)
@@ -213,16 +218,17 @@ def main(argv=None, _page=None) -> int:
 
 def run(args, parser, finish=None, _page=None) -> int:
     day = dt.date.fromisoformat(args.trade_day)
-    go = None
-    if args.go:
-        go = read_go(args.platform, args.go, day, args.from_ns, args.to_ns)
-    elif args.first is None or not 0 < args.first <= MAX_WITHOUT_GO:
-        parser.error(f"without a go file this run refuses to pass the first {MAX_WITHOUT_GO} rows of the stretch: "
-                     f"give --first N with N from 1 to {MAX_WITHOUT_GO}, or the go file the main session writes (--go)")
+    fr.refuse_the_test_day(day)
+    if not args.go:
+        parser.error(fr.NEEDS_GO)
+    go = read_go(args.platform, args.go, day, args.from_ns, args.to_ns)
+    if args.first is not None and args.first < 1:
+        parser.error("--first N takes a whole number from 1")
+    first = fr.rows_to_run(args.first, go)
     counted = fr.count_rows(args.rows, day, args.from_ns, args.to_ns)
     if counted != args.expect_rows:
         parser.error(f"the stretch holds {counted} rows, not the {args.expect_rows} it was told to hold: nothing is started")
-    to_bound = args.to_ns if args.first is None else fr.end_of_first(args.rows, day, args.from_ns, args.to_ns, args.first)
+    to_bound = args.to_ns if first is None else fr.end_of_first(args.rows, day, args.from_ns, args.to_ns, first)
     gate = rf.gate_places(args.rows, day, to_bound)
     plan, plan_source, plan_sha = read_plan(args.platform, args.plan)
     feed = rf.RowFeed(args.rows, day, args.platform, rf.instrument_id_of(Path(args.platform) / "paper_platform" /
@@ -279,7 +285,7 @@ def run(args, parser, finish=None, _page=None) -> int:
     header = dict(
         program=PROGRAM, run=session.run, trade_day=day.isoformat(), stretch=dict(from_ns=args.from_ns, to_ns=args.to_ns),
         run_to_ns=to_bound, journal_folder=str(session.folder), execution_plan=args.plan, execution_plan_sha256=plan_sha,
-        databento_instrument_id=feed.instrument_id, go=None if go is None else dict(go_id=go["go_id"], sha256=go["sha256"]),
+        databento_instrument_id=feed.instrument_id, go=dict(go_id=go["go_id"], sha256=go["sha256"], rows_at_most=go["rows_at_most"]),
         count_proved_before_the_first_tick=counted, rows_fed_from_place_0=feed.rows_fed, rows_in_stretch_run=source.rows_in_stretch_run,
         rules_saw_only_gate_places=feed.rules_saw_gate_places == gate, gate_places_before_the_end=len(gate),
         stopped=session.state, journal_rows_by_kind=kinds, pace=args.pace, published=bool(args.publish_url), page_posts=None if page is None else dict(events_sent_from_pending=True, prints_sent=page.sent, failures=page.failures),
