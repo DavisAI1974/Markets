@@ -106,6 +106,31 @@ def test_p2_the_second_deciders_entries_say_they_were_asked_on_the_carried_openi
                 assert "carried to this tick" in e["reason"] and "not a line of the tape" in e["reason"], e["name"]
 
 
+def test_a1_on_the_real_run_no_hold_call_is_carried_a_tick_later_than_its_own_and_reads_the_signals_since_the_call_before(run):
+    """THE REAL RECORD: for every hold call of the first 50 rows, every carried place is at or before the call's own tick, and the signal
+    rows it read are exactly the journal's signal rows written since the call before for the trade (or since its opening signal row)."""
+    _, rows, holds, _ = run
+    calls = [r for r in rows if r["kind"] == "hold call"]
+    assert calls and len(holds) == len(calls)
+    signals = [r for r in rows if r["kind"] == "signal"]
+    last, some_signal_read = {}, False
+    for c, h in zip(calls, holds):
+        now = [h["received"], h["position"]]
+        carried = h["carried"]
+        for name, place in carried.items():
+            if name not in ("ticks_held_count", "signal_sequences") and place is not None:
+                assert place <= now, (name, place, now, h["trade_id"])
+        parent = h["trade_id"].split("/")[0]
+        opening = next(s for s in signals if s["action"] == "open" and s["trade_id"] == parent)
+        since = last.get((c["rule"], c["trade_id"]), opening["sequence"])
+        want = [s["sequence"] for s in signals if since < s["sequence"] < c["sequence"]]
+        assert carried["signal_sequences"] == want, (c["trade_id"], since, c["sequence"])
+        some_signal_read = some_signal_read or bool(want)
+        last[(c["rule"], c["trade_id"])] = c["sequence"]
+        assert carried["opened_tick"] == [opening["received"], carried["opened_tick"][1]] and carried["ticks_held_count"] >= 0
+    assert some_signal_read, "no hold call read a signal of the tick before: the case is not held by these rows"
+
+
 def test_p3_every_call_is_journaled_a_stay_included_and_a_close_rests_on_the_give_back_alone(run):
     _, rows, holds, ticks = run
     calls = [r for r in rows if r["kind"] == "hold call"]
@@ -438,8 +463,9 @@ def _state(co, win, off, side, opened_off=0):
     if opened_off in ticks and off >= opened_off:
         signs = {(1 if v > 0 else -1) for o in range(opened_off, off + 1) if o in ticks
                  for v in [(ticks[o].per_tick["calc-research_columns"][0]["exhaustion_20s"])] if v}
+        now = (ticks[off].received_ns, ticks[off].position)
         kw = dict(opened_tick=ticks[opened_off], opened_before_tick=ticks.get(opened_off - 1), ticks_held=off - opened_off,
-                  line_signs_since_opening=frozenset(signs))
+                  line_signs_since_opening=frozenset(signs), carried_at=dict(ticks_held=now, line_signs_since_opening=now))
     q = dict(side=side) if side else {}       # trades 36 and 1071 are sells: the side is the trade's own; the pieces read no rule or trade id here
     return co.AtTick(question=q, tick=ticks[off], before_tick=ticks.get(off - 1), lines=None, rule_spec=None, stretch_end_ns=10 ** 30, **kw)
 
@@ -615,7 +641,7 @@ def test_p9_each_rule_entry_says_on_real_ticks_what_the_rules_say_table_holds_fo
                     now.append(dict(kind="signal", rule=rule, side=side, action=manager[rule] or "open", received=t.received_ns, trade_id="t"))
             if col == "closes" and v:
                 now.append(dict(kind="signal", rule=rule, action="close", received=t.received_ns, trade_id="t", side=None))
-        st = _at(co, ticks, i, "long", signals_now=now)
+        st = _at(co, ticks, i, "long", signals_now=now, carried_at=dict(signals_now=(t.received_ns, t.position)))
         got = {e["name"]: e for e in cp.read_pieces(st, rules=True)}
         for key, v in row.items():
             rule, col = key.split("__")

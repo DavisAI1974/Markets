@@ -72,6 +72,8 @@ def register(option: Option, into: dict | None = None) -> Option:
 
 
 # ----------------------------------------------------------------------------------------------- what stands at the tick
+CARRIED_FIELDS = ("before_tick", "opened_tick", "opened_before_tick", "ticks_held", "signals_now", "line_signs_since_opening", "origin_tick",
+                  "hump_at_origin", "hump_at_origin_ended_at", "hold_state_seen_since_origin", "opening_of_parent")
 @dataclass
 class AtTick:
     question: dict                  # the platform's hold-call question (rule_close and give_back readings, quote, side)
@@ -82,23 +84,48 @@ class AtTick:
     stretch_end_ns: int
     also_before_profit: Callable | None = None   # () -> (profit, peak, armed, closes) of the platform's _give_back_state(..., True)
     # what the run program carries to the tick for the pieces that need it (ticket 50, run 489): None where it does not carry it
-    opened_tick: object = None          # feed_rows.Tick of the tick the trade opened at
+    opened_tick: object = None          # feed_rows.Tick of the tick the trade opened at (a timer signal: the row before the signal)
     opened_before_tick: object = None   # the tick before it
     ticks_held: int | None = None       # the ticks of the walk since the opening tick
-    signals_now: list | None = None     # the journal's signal rows (kind signal) written at this tick
+    signals_now: list | None = None     # the journal's signal rows (kind signal). AT A HOLD CALL: those written SINCE THE HOLD CALL BEFORE for
+    #                                     this trade (or since its opening signal row): the platform makes a tick's hold calls before the engine writes
+    #                                     that tick's signals, so a signal of tick k is read at the next hold call. AT A START: those journaled at its
+    #                                     tick up to and including the start's own row.
     line_signs_since_opening: frozenset | None = None   # the signs (-1, 1) the 20-second line has had at any tick from the opening tick to this one
+    origin_tick: object = None          # the last row of the opening tick's own exchange event (the stored row's ends_exchange_event), once reached
+    hump_at_origin: int | None = None   # the sign (-1, 1) of the 20-second line's hump under way at the origin, or None
+    hump_at_origin_ended_at: dict | None = None   # the first READ of the 20-second line since the origin whose sign is not hump_at_origin
+    hold_state_seen_since_origin: bool | None = None   # the hold state (line with the trade, dipole against) has held at a tick since the origin
+    opening_of_parent: str | None = None   # a manager's trade is carried its parent's opening: the parent's trade id
+    carried_at: dict = field(default_factory=dict)   # carried field -> (received_ns, position) of the latest tick it was made from (the tick
+    #                                                  fields and the line's read carry their own place)
 
     def __post_init__(self):
-        """An opening tick later than this tick is refused: nothing known only afterwards is carried to a tick."""
-        if self.tick is not None:
-            now = (self.tick.received_ns, self.tick.position)
-            for what in ("opened_tick", "opened_before_tick"):
-                t = getattr(self, what)
-                if t is not None and (t.received_ns, t.position) > now:
-                    raise ValueError(f"{what} (position {t.position}) is later than the tick (position {self.tick.position}): it is known only afterwards")
+        """Nothing known only afterwards is carried to a tick: every carried field holds the place on the tape of the latest tick it was made
+        from, one later than the tick is refused, and a carried thing with no tick (or no place) is refused."""
+        now = None if self.tick is None else (self.tick.received_ns, self.tick.position)
+        for name in CARRIED_FIELDS:
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if now is None:
+                raise ValueError(f"{name} is carried with no tick: it is known only at a tick")
+            place = self._place(name, value)
+            if place is None:
+                raise ValueError(f"{name} is carried with no place on the tape: what it was made from is not known")
+            if place > now:
+                raise ValueError(f"{name} (position {place[1]}) is later than the tick (position {self.tick.position}): it is known only afterwards")
         if self.opened_tick is not None and self.opened_before_tick is not None and \
                 (self.opened_before_tick.received_ns, self.opened_before_tick.position) > (self.opened_tick.received_ns, self.opened_tick.position):
             raise ValueError("opened_before_tick is later than opened_tick")
+
+    def _place(self, name, value):
+        if name in ("before_tick", "opened_tick", "opened_before_tick", "origin_tick"):
+            return (value.received_ns, value.position)
+        if name == "hump_at_origin_ended_at":
+            p = value["position_on_tape"]
+            return (value["moment_received_ns"], -1 if p is None else p)
+        return self.carried_at.get(name)
 
     @property
     def long(self):

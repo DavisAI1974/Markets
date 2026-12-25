@@ -46,6 +46,7 @@ from tools.kgraph import signal_packet as sp
 
 BY = "decider_v2 from the stored rows"
 RESEARCH = "calc-research_columns"
+LINE_READS = "crypto-ng-tick-line-20s"      # the 20-second line's own reads (kind moment), handed at the tick by the walk
 ROWS_USED = ("best_bid", "best_ask", "best_bid_size", "best_bid_orders", "best_ask_size", "best_ask_orders", "price", "side", "action")
 
 
@@ -178,6 +179,23 @@ def reading_key(question, row):
     return (question["rule"], question["trade_id"], question["received"], None if row is None else row[rf.POSITION])
 
 
+def _sign(v):
+    """The sign of a stored line value: 0 where it is empty or zero (neither side)."""
+    return 0 if v is None or v == 0 else (1 if v > 0 else -1)
+
+
+def _place(tick):
+    return (tick.received_ns, tick.position)
+
+
+def carried_places(state):
+    """What was carried to the call, as places on the tape: the proof that nothing later than the tick was carried."""
+    out = {name: None if getattr(state, name) is None else list(state._place(name, getattr(state, name))) for name in co.CARRIED_FIELDS}
+    out["ticks_held_count"] = state.ticks_held
+    out["signal_sequences"] = None if state.signals_now is None else [r.get("sequence") for r in state.signals_now]
+    return out
+
+
 class Decider:
     """The platform's `decider`: `.ask(question)` -> the answer. The second decider's program, as it stands."""
 
@@ -249,9 +267,23 @@ class Driver:
         self.session = None
         self.covered = 0
         self.seat_rows = self.gate_ticks = 0
+        self._start_state()
+        source.on_message = self.on_message
+
+    def _start_state(self):
+        # WHAT IS CARRIED TO A TICK (wiring items 1 to 3), made from ticks at or before it only
+        self.trades: dict = {}          # (rule, trade_id) -> the trade's opening and its own cursor into signal_log
+        self.signal_log: list = []      # (journal signal row, place of the tick it was journaled at; a timer signal: the row before)
+        self.at_place, self.at_rows = None, []   # the signal rows journaled at one tick, in journal order
+        self.tick_no = 0                # ticks of the walk handed to the deciders so far
+        self.snaps: dict = {}           # position -> what stood at that tick, for the last three ticks
+        self.read_sign = 0              # the sign of the 20-second line's latest read
+        self.sign_changes: list = []    # every read whose sign differs from the read before it
+        self.last_sign = {1: 0, -1: 0}  # the latest tick number at which the line's value at the tick had that sign
+        self.last_hold = {"long": 0, "short": 0}   # the latest tick number at which the hold state held for that side
+        self.waiting_origin: list = []  # openings whose own exchange event has not ended
         self.line_compared = self.line_differences = 0
         self.timings = dict(max_wall_ns=0, total_wall_ns=0, not_kept_up=0)
-        source.on_message = self.on_message
 
     # --- the feed side
     def on_message(self, message):
@@ -261,19 +293,129 @@ class Driver:
         for column, made in (("best_bid", message["best_bid"]), ("best_ask", message["best_ask"])):
             if row[column] != made:
                 self.differences.append(dict(position=row[rf.POSITION], column=column, stored=row[column], platform=made))
-        self.prev_before = self.prev_tick if self.tick is None else self.prev_before
+        tick = None
         if message["in_session"]:
             tick = next(self.ticks_iter, None)
             if tick is None or tick.position != row[rf.POSITION]:
                 raise AlignmentError(f"the platform marked place {row[rf.POSITION]} in session; the rows gate's next place is "
                                      f"{None if tick is None else tick.position}")
-            self.prev_before, self.prev_tick = self.prev_tick, self.tick
-            self.tick = tick
-        else:
-            self.prev_before, self.prev_tick = self.prev_tick, self.tick
-            self.tick = None
+        self.advance(tick)
         self.fresh = True
         self.walk_ns += time.perf_counter_ns() - started
+
+    def advance(self, tick):
+        """The next message's tick (None where the message is not the rows gate's): the reads of the 20-second line it hands, the lines'
+        states at it and the trades waiting for the end of their own exchange event."""
+        self.prev_before, self.prev_tick, self.tick = self.prev_tick, self.tick, tick
+        if tick is None:
+            return
+        self.tick_no += 1
+        for layer, read in tick.facts:
+            if layer == LINE_READS:
+                sign = _sign(read["flow"])
+                if sign != self.read_sign:
+                    self.sign_changes.append(read)
+                    self.read_sign = sign
+        values = (tick.per_tick.get(RESEARCH) or [{}])[0]
+        line, dipole = _sign(values.get("exhaustion_20s")), _sign(values.get("dipole_60s"))
+        if line:
+            self.last_sign[line] = self.tick_no
+        if line == 1 and dipole == -1:
+            self.last_hold["long"] = self.tick_no
+        if line == -1 and dipole == 1:
+            self.last_hold["short"] = self.tick_no
+        self.snaps[tick.position] = dict(no=self.tick_no, tick=tick, changes=len(self.sign_changes), sign=self.read_sign,
+                                         last_sign=dict(self.last_sign), last_hold=dict(self.last_hold))
+        for position in list(self.snaps)[:-3]:
+            del self.snaps[position]
+        if tick.row.get("ends_exchange_event"):
+            for opening in self.waiting_origin:
+                opening["origin"] = self.snaps[tick.position]
+            self.waiting_origin.clear()
+
+    def _signal(self, row):
+        """A journal signal row: kept with the place of the tick it was journaled at (a timer signal: the row before it), and, for an
+        opening, the trade's own opening is kept from that tick."""
+        timer = self.tick is None or (row.get("received") is not None and row["received"] != self.tick.received_ns)
+        tick, before = (self.prev_tick, self.prev_before) if timer else (self.tick, self.prev_tick)
+        place = None if tick is None else _place(tick)
+        self.signal_log.append((row, place))
+        if place != self.at_place:
+            self.at_place, self.at_rows = place, []
+        self.at_rows.append(row)
+        if row.get("action") != "open" or row.get("trade_id") is None:
+            return
+        key = (row["rule"], row["trade_id"])
+        if key in self.trades:
+            return
+        opening = None
+        if tick is not None:
+            snap = self.snaps[tick.position]
+            opening = dict(tick=tick, before=before, no=snap["no"], signal=row, origin=None)
+            if tick.row.get("ends_exchange_event"):
+                opening["origin"] = snap
+            elif timer and self.tick is not None and self.tick.row.get("ends_exchange_event"):
+                opening["origin"] = self.snaps[self.tick.position]
+            else:
+                self.waiting_origin.append(opening)
+        self.trades[key] = dict(opening=opening, cursor=len(self.signal_log), parent=None)
+
+    def _trade(self, rule, trade_id):
+        """The carried record of an open trade. A MANAGER'S TRADE (`<parent's id>/<manager>`) has no opening signal line of its own: it is
+        carried its PARENT's opening; None where the parent's is not known."""
+        record = self.trades.get((rule, trade_id))
+        if record is not None or "/" not in str(trade_id):
+            return record
+        parent_id = str(trade_id).rsplit("/", 1)[0]
+        parents = [(r, t) for (r, t) in self.trades if t == parent_id]
+        if not parents:
+            return None
+        followers = getattr(getattr(self.session, "execution", None), "followers", {}) or {}
+        key = next((k for k in reversed(parents) if rule in followers.get(k[0], ())), parents[-1])
+        parent = self.trades[key]
+        first = next((n + 1 for n, (r, _) in enumerate(self.signal_log) if r.get("trade_id") == parent_id and r["rule"] == key[0]
+                      and r.get("action") == "open"), len(self.signal_log))
+        record = self.trades[(rule, trade_id)] = dict(opening=parent["opening"], cursor=first, parent=parent_id)
+        return record
+
+    def _carried(self, opening, tick, side):
+        """The carried fields that rest on a trade's opening, read at `tick` (at or after the opening tick); {} where there is none."""
+        if opening is None or tick is None:
+            return {}
+        snap, now = self.snaps[tick.position], _place(tick)
+        out = dict(opened_tick=opening["tick"], opened_before_tick=opening["before"], ticks_held=snap["no"] - opening["no"],
+                   line_signs_since_opening=frozenset(s for s in (1, -1) if snap["last_sign"][s] >= opening["no"]))
+        at = dict(ticks_held=now, line_signs_since_opening=now)
+        origin = opening["origin"]
+        if origin is not None and _place(origin["tick"]) <= now:
+            out["origin_tick"] = origin["tick"]
+            if origin["sign"]:
+                out["hump_at_origin"], at["hump_at_origin"] = origin["sign"], _place(origin["tick"])
+                if origin["changes"] < snap["changes"]:
+                    out["hump_at_origin_ended_at"] = self.sign_changes[origin["changes"]]
+            if side in ("long", "short"):
+                out["hold_state_seen_since_origin"], at["hold_state_seen_since_origin"] = snap["last_hold"][side] >= origin["no"], now
+        out["carried_at"] = at
+        return out
+
+    def hold_state(self, question, *, lines=None, rule_spec=None, also_before_profit=None):
+        """What stands at this hold call: the tick, what is carried of the trade's opening, and the signal rows journaled since the hold
+        call before for this trade (or since its opening). Asked once a call: it moves the trade's cursor."""
+        tick = self.tick
+        record = self._trade(question["rule"], question["trade_id"])
+        kw = {}
+        if tick is not None and record is not None:
+            kw = self._carried(record["opening"], tick, question.get("side"))
+            rows = self.signal_log[record["cursor"]:]
+            record["cursor"] = len(self.signal_log)
+            kw["signals_now"] = [r for r, _ in rows]
+            places = [p for _, p in rows if p is not None]
+            kw.setdefault("carried_at", {})["signals_now"] = max(places) if places else _place(tick)
+            if record["parent"] is not None and record["opening"] is not None:
+                kw["opening_of_parent"] = record["parent"]
+                kw["carried_at"]["opening_of_parent"] = _place(record["opening"]["tick"])
+        return co.AtTick(question=question, tick=tick, before_tick=None if tick is None else self.prev_tick, lines=lines, rule_spec=rule_spec,
+                         stretch_end_ns=self.to_ns, also_before_profit=also_before_profit, **kw)
 
     # --- the session side
     def attach(self, session):
@@ -295,6 +437,8 @@ class Driver:
 
     def on_event(self, event):
         self.rows.append(event)
+        if event.get("kind") == "signal":
+            self._signal(event)
 
     def _read(self, question):
         """Every entry of the register read at this tick: (state, lines, entries). Kept for the call's own `hold`, so that the
@@ -316,9 +460,8 @@ class Driver:
         venue = ex.venues[rule]
         held = venue.inventory[tid]
         quote = question["best_bid"] if held > 0 else question["best_offer"]
-        state = co.AtTick(question=question, tick=tick, before_tick=self.prev_tick, lines=lines, rule_spec=self._catalogue.get(rule),
-                          stretch_end_ns=self.to_ns,
-                          also_before_profit=lambda: ex._give_back_state(venue, tid, held, quote, ex.decider_give_back, True))
+        state = self.hold_state(question, lines=lines, rule_spec=self._catalogue.get(rule),
+                                also_before_profit=lambda: ex._give_back_state(venue, tid, held, quote, ex.decider_give_back, True))
         self._read_key, self._read_value = key, (state, lines, co.read_all(state))
         return self._read_value
 
@@ -341,7 +484,7 @@ class Driver:
         action, picked, options = co.picking_as_run_9c738b13(entries)
         record = dict(trade_id=key, rule=rule, position=None if tick is None else tick.position,
                       received=question["received"], entries=options,   # every entry with its saying, reason, columns read, reading and disposition: the platform's own journal line holds the same
-                      picking=co.PICKING_IN_FORCE, compared=lines is not None)
+                      picking=co.PICKING_IN_FORCE, compared=lines is not None, carried=carried_places(state))
         if lines is not None:
             record.update(co.compare_with_whole(state, entries))
         else:      # a manager's trade (id "<parent's>/<manager>") has no opening signal line of its own: its entries say so
