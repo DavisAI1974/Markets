@@ -452,3 +452,77 @@ def picking_as_run_9c738b13(entries):
                                 + ("" if close else " and the give-back says " + gb["says"]))
         out.append(e)
     return ("close" if close else "stay"), ("give_back" if close else None), out
+
+
+# THE TWO PICKINGS FOR THE FIRST PAPER TEST AND THE ONE OF A NAMED EXIT (his answer 2 and "we test every possibility"): beside the first, each
+# chosen by name. The exit state is the exit form of piece 16 in the options list (closing_pieces.read_forms).
+EXIT_STATE = "line_against_the_trade_once_the_dipole_is_with (exit)"
+DEFAULT_PICKING = "picking_as_run_9c738b13"
+OR_TEXT = "the picking in force: picking_exit_state_or_give_back (the exit state or the give-back closes)"
+ALONE_TEXT = "the picking in force: picking_exit_state_alone (the exit state alone closes; the give-back is journaled beside it)"
+ONE_TEXT = "the picking in force: picking_one_named_exit ({name} alone closes)"
+
+
+def _disposed(entries, text, picked, why):
+    """(action, picked, entries): `picked` is the one name picked or None; `why(entry)` says why every other one is not picked."""
+    out = [dict(e, picking=text, disposition="picked" if e["name"] == picked else f"not picked: {why(e)}") for e in entries]
+    return ("close" if picked else "stay"), picked, out
+
+
+def _says_of(entries, name):
+    return next(e for e in entries if e["name"] == name)["says"]
+
+
+def picking_exit_state_or_give_back(entries):
+    """Close when the exit state says close OR the give-back says close. When both say close the exit state is the one picked."""
+    state, give_back = _says_of(entries, EXIT_STATE), _says_of(entries, "give_back")
+    picked = EXIT_STATE if state == "close" else "give_back" if give_back == "close" else None
+
+    def why(e):
+        if e["name"] == "give_back":
+            return "the exit state says close at this tick too and is the one picked" if give_back == "close" else f"it says {give_back}"
+        if e["name"] == EXIT_STATE:
+            return f"it says {e['says']}"
+        return f"the picking in force closes on the exit state or the give-back alone; this option says {e['says']}"
+    return _disposed(entries, OR_TEXT, picked, why)
+
+
+def _one_named(entries, name, text, closes_on):
+    picked = name if _says_of(entries, name) == "close" else None
+
+    def why(e):
+        if e["name"] == name:
+            return f"it says {e['says']}"
+        return f"the picking in force closes on {closes_on} alone; this option says {e['says']}"
+    return _disposed(entries, text, picked, why)
+
+
+def picking_exit_state_alone(entries):
+    """Close when the exit state says close; the give-back's saying is kept and journaled beside it, not picked."""
+    return _one_named(entries, EXIT_STATE, ALONE_TEXT, "the exit state")
+
+
+def picking_one_named_exit(entries, name):
+    """Close when the ONE exit option named says close, by the name it has in the options list; every other option not picked, its saying
+    kept. The name is proved to be an option when the driver is set up (`picking`), never at a tick."""
+    return _one_named(entries, name, ONE_TEXT.format(name=name), name)
+
+
+PICKINGS = ("picking_as_run_9c738b13", "picking_exit_state_or_give_back", "picking_exit_state_alone", "picking_one_named_exit")
+
+
+def picking(name, exit_name=None, exit_names=None):
+    """(the words written with each hold call, the function of the entries) of the picking chosen by name. `picking_one_named_exit` takes
+    `exit_name`, one of `exit_names()`; anything else is refused here, when the driver is set up."""
+    if name not in PICKINGS:
+        raise ValueError(f"no picking is named {name!r}: the pickings are {', '.join(PICKINGS)}")
+    if name != "picking_one_named_exit":
+        if exit_name is not None:
+            raise ValueError(f"{name} takes no exit's name; {exit_name!r} was given")
+        fixed = dict(picking_as_run_9c738b13=(PICKING_IN_FORCE, picking_as_run_9c738b13),
+                     picking_exit_state_or_give_back=(OR_TEXT, picking_exit_state_or_give_back),
+                     picking_exit_state_alone=(ALONE_TEXT, picking_exit_state_alone))
+        return fixed[name]
+    if exit_name not in (names := exit_names()):
+        raise ValueError(f"{exit_name!r} is not among the exit options: {', '.join(names)}")
+    return ONE_TEXT.format(name=exit_name), lambda entries: picking_one_named_exit(entries, exit_name)

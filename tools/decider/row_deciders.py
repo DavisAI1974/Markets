@@ -254,7 +254,10 @@ class Driver:
     """The tick-by-tick side of the run: the walk (known-at handing), the venue's position, the journal rows since the tick
     before, the second decider, one record line per tick."""
 
-    def __init__(self, rows_folder, trade_day, from_ns, to_ns, feed, source, scratch=None):
+    def __init__(self, rows_folder, trade_day, from_ns, to_ns, feed, source, scratch=None, picking=co.DEFAULT_PICKING, picked_exit=None):
+        # HOW THE DECIDER PICKS, chosen by name (the default: run 9c738b13's); a name that is not one is refused here, never at a tick
+        self.picking_name, self.picked_exit = picking, picked_exit
+        self.picking_text, self.pick = co.picking(picking, picked_exit, cp.exit_option_names)
         self.walk = fr.Walk(rows_folder, trade_day, from_ns, to_ns, warm_ns=None, scratch=scratch)
         self.to_ns = to_ns
         self.holds, self._catalogue = [], None
@@ -525,16 +528,16 @@ class Driver:
         tick = self.tick
         rule, key = question["rule"], question["trade_id"]
         state, lines, entries, entry_readings = self._read(question)
-        action, picked, options = co.picking_as_run_9c738b13(entries)
+        action, picked, options = self.pick(entries)
         record = dict(trade_id=key, rule=rule, position=None if tick is None else tick.position,
                       received=question["received"], entries=options,   # every entry with its saying, reason, columns read, reading and disposition: the platform's own journal line holds the same
-                      picking=co.PICKING_IN_FORCE, compared=lines is not None, carried=carried_places(state), entry_readings=entry_readings)
+                      picking=self.picking_text, compared=lines is not None, carried=carried_places(state), entry_readings=entry_readings)
         if lines is not None:
             record.update(co.compare_with_whole(state, entries))
         else:      # a manager's trade (id "<parent's>/<manager>") has no opening signal line of its own: its entries say so
             record["not_compared"] = "no opening signal line of the trade's own to ask the second decider with"
         self.holds.append(record)
-        return dict(action=action, picked=picked, options=options, picking=co.PICKING_IN_FORCE)
+        return dict(action=action, picked=picked, options=options, picking=self.picking_text)
 
     def position_now(self):
         return [dict(rule=rule, trade=str(key), quantity=qty) for rule, venue in self.session.execution.venues.items()

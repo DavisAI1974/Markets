@@ -280,3 +280,102 @@ def test_a4_the_two_ends_say_no_reading_before_the_starts_own_event_has_ended(re
     for i in range(k + 1, j + 1):
         d.advance(ticks[i])
     assert d.hold_state(_ask()).origin_tick is ticks[j]
+
+
+# ======================================================================================================================= A5
+def _hold_call(d, question, lines=None, also_before_profit=None):
+    """One hold call of the driver on the real tick in hand: the entries read and the picking in force, as Driver.hold makes them. The two
+    readings the platform makes itself (rule_close, give_back) are not signalled here."""
+    from tools.decider import closing_options as co, closing_pieces as cp
+    cp.load_rules(base.PLATFORM)
+    st = d.hold_state(question)
+    forms, _ = cp.read_forms(st)
+    return co.read_all(st) + forms
+
+
+def _platform_question(tick, rule, trade_id, side):
+    # change: the platform's own hold-call question, written here for the real tick: its quotes are the tick's; no rule close is signalled
+    # and the give-back holds no profit, so neither of the two says close
+    return dict(rule=rule, trade_id=trade_id, side=side, contracts=1, received=tick.received_ns, best_bid=tick.row["best_bid"],
+                best_offer=tick.row["best_ask"], rule_close=dict(signalled=False, reason=None, received=None),
+                give_back=dict(fraction="0.2", open_profit=0, highest_open_profit=0, armed=False, would_close=False))
+
+
+def _close_on(d0, ticks, by, name):
+    """The first real hold call, walking openings of the warm-up, at which the option `name` says close: (entries, question)."""
+    start = by[HUMP_TICK] - 1500
+    d = _fresh(d0, ticks, start - 1)
+    opened = None
+    for i in range(start, by[HUMP_TICK] + 1):
+        d.advance(ticks[i])
+        if opened is None or i - opened > 400:
+            tid = f"t{i}"
+            opened = i
+        rule = name.split("_")[1] if name.startswith("rule_") else "CL11"
+        if i > opened:
+            q = _platform_question(ticks[i], rule, tid, "long")
+            entries = _hold_call(d, q)
+            if next(e for e in entries if e["name"] == name)["says"] == "close":
+                return entries, q
+        if i == opened:
+            d.on_event(_signal(ticks[i], len(d.signal_log) + 1, rule=rule, side="buy", trade_id=tid))
+        elif name.startswith("rule_"):
+            # change: the rule's own close written in the journal's form for the open trade at this real tick
+            d.on_event(_signal(ticks[i], len(d.signal_log) + 1, rule=rule, trade_id=tid, action="close"))
+    raise AssertionError(f"{name} said close at no tick of these")
+
+
+def test_a5_each_of_three_named_exits_closes_on_that_one_and_no_other_through_the_platforms_refusal(real):
+    from tools.decider import closing_options as co, closing_pieces as cp
+    from paper_platform.paper_execution import PaperExecution
+    d0, ticks, by = real
+    rules = cp.load_rules(base.PLATFORM)
+    rule_exit = next(f"{n} (exit)" for n, o in rules.items() if n.endswith("_close") and o.kind == ("exit",))
+    for name in ("o4_step_against", "step_with_the_20s_line_on_its_side (exit)", rule_exit):
+        entries, q = _close_on(d0, ticks, by, name)
+        text, pick = co.picking("picking_one_named_exit", name, cp.exit_option_names)
+        action, picked, options = pick(entries)
+        assert (action, picked) == ("close", name) and [e["name"] for e in options if e["disposition"] == "picked"] == [name]
+        assert all(e["says"] == o["says"] and o["picking"] == text and name in text for e, o in zip(entries, options))
+        offered = ["rule_close", "give_back"] + [e["name"] for e in entries if e["name"] not in ("rule_close", "give_back")]
+        assert PaperExecution._refusal(dict(action=action, picked=picked, options=options), offered) is None, name
+
+
+def test_a5_the_two_pickings_of_the_paper_test_on_real_entries(real):
+    from tools.decider import closing_options as co
+    from paper_platform.paper_execution import PaperExecution
+    d0, ticks, by = real
+    entries, _ = _close_on(d0, ticks, by, co.EXIT_STATE)
+    offered = ["rule_close", "give_back"] + [e["name"] for e in entries if e["name"] not in ("rule_close", "give_back")]
+    # change: the give-back's saying is set to close on the real entries, so that both say close
+    both = [dict(e, says="close") if e["name"] == "give_back" else e for e in entries]
+    for pick, want in ((co.picking_exit_state_or_give_back, "the exit state says close at this tick too and is the one picked"),
+                       (co.picking_exit_state_alone, "the picking in force closes on the exit state alone; this option says close")):
+        action, picked, options = pick(both)
+        gb = next(e for e in options if e["name"] == "give_back")
+        assert (action, picked, gb["says"], gb["disposition"]) == ("close", co.EXIT_STATE, "close", "not picked: " + want)
+        assert PaperExecution._refusal(dict(action=action, picked=picked, options=options), offered) is None
+    # change: the exit state's saying set to stay and the give-back's to close: the give-back closes under `or` only
+    only = [dict(e, says="stay") if e["name"] == co.EXIT_STATE else e for e in both]
+    action, picked, options = co.picking_exit_state_or_give_back(only)
+    assert (action, picked) == ("close", "give_back") and PaperExecution._refusal(dict(action=action, picked=picked, options=options), offered) is None
+    action, picked, options = co.picking_exit_state_alone(only)
+    assert (action, picked) == ("stay", None) and PaperExecution._refusal(dict(action=action, picked=picked, options=options), offered) is None
+
+
+def test_a5_the_driver_takes_the_picking_by_name_the_default_is_run_9c738b13s_and_a_wrong_name_is_refused_when_it_is_set_up():
+    from tools.decider import closing_options as co, closing_pieces as cp, row_deciders as rd
+    cp.load_rules(base.PLATFORM)
+    mk = lambda **kw: rd.Driver(DAY_FOLDER, base.DAY, FROM_NS, FROM_NS + 1_000_000_000, None, types.SimpleNamespace(pace=None), **kw)
+    d = mk()
+    assert (d.picking_name, d.picking_text, d.pick) == ("picking_as_run_9c738b13", co.PICKING_IN_FORCE, co.picking_as_run_9c738b13)
+    d.walk.close()
+    d = mk(picking="picking_exit_state_alone")
+    assert d.pick is co.picking_exit_state_alone and "picking_exit_state_alone" in d.picking_text
+    d.walk.close()
+    for kw in (dict(picking="picking_that_is_not"), dict(picking="picking_one_named_exit"),
+               dict(picking="picking_one_named_exit", picked_exit="hold_state_has_ended"),        # the name it has is `... (exit)`
+               dict(picking="picking_one_named_exit", picked_exit="size_larger_at_the_best_quotes (hold)"),
+               dict(picking="picking_exit_state_alone", picked_exit="give_back")):
+        with pytest.raises(ValueError):
+            mk(**kw)

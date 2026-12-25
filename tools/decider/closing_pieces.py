@@ -660,6 +660,12 @@ def read_forms(state):
     return options, read_by_kind(state, "entry", rules=True, thirteen=False)
 
 
+def exit_option_names(platform=None):
+    """The names an exit may be picked by: the 13 of the register and every exit form of a piece or a rule entry, as the options list holds them."""
+    rules = load_rules(platform)
+    return list(co.REGISTER) + [f"{n} (exit)" for reg in (PIECES, rules) for n, o in reg.items() if "exit" in o.kind]
+
+
 def load_rules(platform=None):
     """The 32 rules' entries, made once from the rule files of the platform the run loaded."""
     if not RULES:
