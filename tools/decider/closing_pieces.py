@@ -519,12 +519,12 @@ _AGAINST = ("where a start leans against on all three research trade days, the o
 _put("other_side_of_CL06_start", "the other side of CL06's start", ("entry",), _SIGNALS,
      "N-20 (g): CL06's starts lean against their own direction (up: at the end of the hold state and at the end of the hump). " + _AGAINST,
      "up where a CL06 start among the signals is a sell, down where it is a buy, no reading with no such start or with both sides",
-     _other_side_of_cl06, (RESEARCH_FILE, 844, 844, "AGAINST, CL06 up", "the main session"),
+     _other_side_of_cl06, (RESEARCH_FILE, 844, 844, "AGAINST, CL06 up (1,459/753/2,125; 1,756/965/1,889; 1,451/630/2,328)", "the main session"),
      "the quote goes the way opposite to CL06's start to the ends N-20 counted", "the quote goes CL06's own way after its start as often as the other")
 _put("other_side_of_CL15_start", "the other side of CL15's start", ("entry",), _SIGNALS,
      "N-20 (g): CL15's starts lean against their own direction (up: at the end of the hold state and at the end of the hump). " + _AGAINST,
      "up where a CL15 start among the signals is a sell, down where it is a buy, no reading with no such start or with both sides",
-     _other_side_of_cl15, (RESEARCH_FILE, 844, 844, "and CL15 up", "the main session"),
+     _other_side_of_cl15, (RESEARCH_FILE, 844, 844, "1,756/965/1,889; 1,451/630/2,328) and CL15 up (722/252/1,012;", "the main session"),
      "the quote goes the way opposite to CL15's start to the ends N-20 counted", "the quote goes CL15's own way after its start as often as the other")
 _put("other_side_of_the_programs_start", "the other side of the stored program's start", ("entry",), ("run.known_at_entry_of_the_programs_trades",),
      "N-20 (g): the stored program's own starts lean against its direction at the end of the hold state, of the hump, of each move and of its own trade; its "
