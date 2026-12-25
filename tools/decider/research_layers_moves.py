@@ -696,11 +696,12 @@ def _lay_start(layers, out, kinds=KINDS):
     already found (the larger size at the best quote; the 20-second line's side at the tick before the first step). Moves whose step lay in the same exchange event as the step before are a group of their own (`n_same_event_*`)."""
     out = Path(out) / AFTERWARDS                  # everything laid is made against how a move ended: it is known only afterwards
     out.mkdir(parents=True, exist_ok=True)
-    tables, log, own = [], [], []
+    tables, log, own, aside = [], [], [], []
     for kind in kinds:
         days = {d: MoveDay(layers, d, kind) for d in DAYS}
         R = lay.Readings(days)
         own.extend(state_own_facts(kind, R, days))
+        aside.extend(set_aside_lines(kind, R.aside_by_day))
         for direction in ("up", "down"):
             for went, over, comp in COMPARISONS:
                 for state in all_states():
@@ -724,6 +725,7 @@ def _lay_start(layers, out, kinds=KINDS):
         w = csv.DictWriter(fh, ["move_kind", "reading", "state_kind", "the_reading_is"], lineterminator="\n")
         w.writeheader()
         w.writerows(own)
+    write_set_aside(out, aside)
     (out / "research-layers-start-READ-FIRST.txt").write_text(START_READ_FIRST + "\n" + lay.DIRECTION_NOTE + "\nCODES: " + json.dumps(lay.CODES) + "\n")
     with open(out / "research-layers-start-groups.csv", "w", newline="") as fh:
         w = csv.writer(fh, lineterminator="\n")
@@ -732,7 +734,7 @@ def _lay_start(layers, out, kinds=KINDS):
             w.writerow([kind, direction, comp, state[0], state[1]] + [c[d][i] for d in DAYS for i in range(3)])
     dire = lay_direction(layers, out.parent, kinds)
     return {"research-layers-start-laid.parquet": table.num_rows, "research-layers-start-direction.parquet": dire["lines"], "research-layers-start-own-facts.csv": len(own),
-            "research-layers-start-groups.csv": len(log)}
+            "research-layers-start-groups.csv": len(log), SET_ASIDE_FILE: len(aside)}
 
 
 def lay_start(layers, out, kinds=KINDS, trade_days=None):
@@ -802,8 +804,24 @@ def lay_group_day(layers, out, day, kind):
         (out / f"{kind.replace(' ', '_')}-{day}.json").write_text(json.dumps(meta))
         own = own_fact_record(kind, R, D)
         (out / f"{kind.replace(' ', '_')}-{day}-own-facts.json").write_text(json.dumps(own))
+        (out / f"{kind.replace(' ', '_')}-{day}-set-aside.json").write_text(json.dumps(R.aside))          # what never became a reading, with why: the merge writes it as a csv
         n = sum(t.num_rows for t in tables)
     return dict(groups=len(specs), lines=n, peak_memory_mb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+
+
+SET_ASIDE_FILE = "research-layers-start-set-aside.csv"
+
+
+def set_aside_lines(kind, by_day):
+    """The lines of the set-aside csv for one kind of move: every column of every trade day that never became a reading of the laying, with its rule and why."""
+    return [dict(trade_day=d, move_kind=kind, reading=n, rule=lay.ASIDE_RULE[why], why=why) for d, aside in by_day.items() for n, why in sorted(aside.items())]
+
+
+def write_set_aside(out, lines):
+    with open(Path(out) / SET_ASIDE_FILE, "w", newline="") as fh:
+        w = csv.DictWriter(fh, ["trade_day", "move_kind", "reading", "rule", "why"], lineterminator="\n")
+        w.writeheader()
+        w.writerows(lines)
 
 
 def lay_merge(groups, out, kinds=KINDS, trade_days=None):
@@ -859,10 +877,12 @@ def lay_merge(groups, out, kinds=KINDS, trade_days=None):
             w.writerow(["move_kind", "move_direction", "took_step_number", "state_kind", "state_value"] + [f"{x}_{d}" for d in trade_days for x in ("went_on", "over", "same_exchange_event")])
             for kind, dr, comp, state, c in log:
                 w.writerow([kind, dr, comp, state[0], state[1]] + [c[d][i] for d in trade_days for i in range(3)])
-        own = []
+        own, aside = [], []
         for kind in kinds:
             stem = kind.replace(" ", "_")
             own += own_facts_merged(kind, {d: json.loads((groups / f"{stem}-{d}-own-facts.json").read_text()) for d in trade_days})
+            aside += set_aside_lines(kind, {d: json.loads((groups / f"{stem}-{d}-set-aside.json").read_text()) for d in trade_days})
+        write_set_aside(out, aside)
         with open(out / "research-layers-start-own-facts.csv", "w", newline="") as fh:
             w = csv.DictWriter(fh, ["move_kind", "reading", "state_kind", "the_reading_is"], lineterminator="\n")
             w.writeheader()
@@ -870,7 +890,7 @@ def lay_merge(groups, out, kinds=KINDS, trade_days=None):
         (out / "research-layers-start-READ-FIRST.txt").write_text(START_READ_FIRST + "\n" + lay.DIRECTION_NOTE + "\nCODES: " + json.dumps(lay.CODES) + "\n")
         (out / "research-layers-start-direction-READ-FIRST.txt").write_text("READ FIRST (JOB DIRECTION, from the START readings)\n" + SHAPE_NOTE + "\n" + lay.DIRECTION_NOTE + "\n")
     return {"research-layers-start-laid.parquet": n_laid, "research-layers-start-direction.parquet": n_direction,
-            "research-layers-start-own-facts.csv": len(own), "research-layers-start-groups.csv": len(log)}
+            "research-layers-start-own-facts.csv": len(own), "research-layers-start-groups.csv": len(log), SET_ASIDE_FILE: len(aside)}
 
 
 START_READ_FIRST = """READ FIRST (JOB START; research-layers-start-laid.parquet)
