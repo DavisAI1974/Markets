@@ -4,7 +4,7 @@ PROVISIONAL AND GROSS. Research on stored files: no rule, option, order, fill, t
 files and its own tables; trade day 2023-10-18 is refused before a path is built. No fixed count of ticks, tape trades or seconds is a start, an origin, a hold, an exit or an end: how long a result
 took is written beside it as a result, known only afterwards. What research_cases.py already codes is imported from it, never coded again.
 
-    python3 -m tools.decider.research_ends [days] --part starts|tables|guard --out <folder>
+    python3 -m tools.decider.research_ends [days] --part starts|tables|guard|at-tick|cells --out <folder>
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.csv as csv
 import pyarrow.parquet as pq
 
 from root import checks
@@ -686,6 +687,194 @@ def split_tables(D, kind, R, lines):
     return counts, long
 
 
+# ====================================================================================================================== THE CELLS ON EVERY START, A LEAN FOUND ON ONE TRADE DAY TRIED ON THE OTHERS
+BASES = (("every start", None), ("the larger size at the best quote at the start tick", "size_at_start_tick"), ("the larger size at the best quote at the origin", "size_at_origin"),
+         ("N-03's cell", "cell_n03"), ("ST-01's cell, tape speed placed among the program's trades so far by their stored H-16 figures", "cell_st01_speed_among_program_so_far"),
+         ("ST-01's cell, tape speed placed among the program's trades so far strictly at the tick (program starts only)", ST01_STRICT),
+         ("ST-01's cell, tape speed placed among this kind's own starts so far", "cell_st01_speed_among_own_kind_so_far"), ("ST-03's cell", "cell_st03"))
+QUANTITIES = QUOTES + MEASURES                                     # a lean in price (with | against, a quote) or in how long (shortest | longest, a measure)
+N_OUT = len(OUTCOMES)
+# the columns of one cell's numbers: starts, inside the window; outcomes of each quote; overlap-out starts and their outcomes; thirds of each measure
+C_STARTS, C_INSIDE, C_OUT, C_KEPT = 0, 1, 2, 2 + 3 * N_OUT
+C_KOUT, C_THIRD = C_KEPT + 1, C_KEPT + 1 + 3 * N_OUT
+N_FIELDS = C_THIRD + 3 * 3
+
+
+def speed_strictly_among_program(D, k, direction):
+    """The tape's speed word of each start (in tape order) placed among the program's trades of the trade day and direction so far, every figure the one at its own tick's last read."""
+    figures = [D.speed_at(t) for t in D.program_tick]
+    order = sorted(range(len(D.program)), key=lambda i: D.program_tick[i])
+    so_far, at, out = {"up": [], "down": []}, 0, []
+    for t, d in zip(k.tolist(), direction.tolist()):
+        while at < len(order) and D.program_tick[order[at]] <= t:
+            i = order[at]
+            if figures[i] is not None:
+                bisect.insort(so_far["up" if D.program[i]["side"] == "buy" else "down"], figures[i])
+            at += 1
+        v = D.speed_at(t)
+        out.append("no reading" if v is None else rcm.SPEED_WORDS[rcm.THIRDS.index(rcm.third_of(bisect.bisect_right(so_far[d], v) + 1, len(so_far[d]) + 1))])
+    return out
+
+
+def cell_numbers(D, kind, starts, k, direction, real):
+    """{(direction, end, base): (cell names, numbers)} of one set of starts of one trade day."""
+    order = np.argsort(k, kind="stable")
+    k, direction = k[order], direction[order]
+    names = ends_of(kind) if real else ENDS
+    mine_starts = [starts[i] for i in order.tolist()] if real else [None] * len(k)
+    R = read_ends(D, kind, k, direction, mine_starts if real else None)
+    found = readings(D, kind if real else "moved along", R, mine_starts)
+    if kind == "program":
+        if not real:                                                        # for the real starts readings made the column (each program start's own so far)
+            found[ST01_STRICT] = [f"{c} & {w}" for c, w in zip(found["cell_n03"], speed_strictly_among_program(D, k, direction))]
+    labels = {}
+    for base, column in BASES:
+        if column is not None and column not in found:
+            continue
+        values = np.array(["every start"] * len(k) if column is None else found[column], dtype=str)
+        labels[base] = np.unique(values, return_inverse=True)
+    out = {}
+    for d in ("up", "down"):
+        of_d = direction == d
+        group = np.nonzero(of_d & ~R["inside"])[0]
+        for name in names:
+            status, change, known, took = figures(D, R, name)
+            codes = [outcome_codes(status, change[q], known[q])[group] for q in QUOTES]
+            kept = not_overlapped(R["k"], R["end"][name], R["nothing"][name], group)[group]
+            ended = status[group] == AFTER
+            third = []
+            for m in MEASURES:
+                t = np.full(len(group), -1, np.int64)
+                t[ended] = thirds_of(took[m][group][ended])
+                third.append(t)
+            for base, (cells, ids) in labels.items():
+                n = len(cells)
+                got = np.zeros((n, N_FIELDS), np.int64)
+                got[:, C_STARTS] = np.bincount(ids[of_d], minlength=n)
+                got[:, C_INSIDE] = np.bincount(ids[of_d & R["inside"]], minlength=n)
+                g = ids[group]
+                got[:, C_KEPT] = np.bincount(g[kept], minlength=n)
+                for x, c in enumerate(codes):
+                    got[:, C_OUT + x * N_OUT:C_OUT + (x + 1) * N_OUT] = np.bincount(g * N_OUT + c, minlength=n * N_OUT).reshape(n, N_OUT)
+                    got[:, C_KOUT + x * N_OUT:C_KOUT + (x + 1) * N_OUT] = np.bincount(g[kept] * N_OUT + c[kept], minlength=n * N_OUT).reshape(n, N_OUT)
+                for x, t in enumerate(third):
+                    got[:, C_THIRD + x * 3:C_THIRD + (x + 1) * 3] = np.bincount(g[t >= 0] * 3 + t[t >= 0], minlength=n * 3).reshape(n, 3)
+                have = got[:, C_STARTS] > 0
+                out[d, name, base] = (cells[have], got[have].astype(np.int32))
+    return out
+
+
+class Columns:
+    """A table gathered as blocks of columns."""
+
+    def __init__(self):
+        self.blocks = collections.defaultdict(list)
+
+    def add(self, n, **cols):
+        for name, v in cols.items():
+            self.blocks[name].append(v if isinstance(v, np.ndarray) else np.full(n, v, object if isinstance(v, str) else np.int64))
+
+    def table(self):
+        return pa.table({name: pa.array(np.concatenate(v)) if v[0].dtype != object else pa.array(np.concatenate(v).tolist()) for name, v in self.blocks.items()})
+
+
+def three_of(got, quantity):
+    """(first, middle, second) of each cell for a quantity: with | no change | against for a quote; shortest | middle | longest for a measure."""
+    x = QUANTITIES.index(quantity)
+    at = C_OUT + x * N_OUT if x < 3 else C_THIRD + (x - 3) * 3
+    return got[:, at], got[:, at + 1], got[:, at + 2]
+
+
+def words_for(quantity):
+    return ("with", "against") if quantity in QUOTES else (rcm.THIRDS[0], rcm.THIRDS[2])
+
+
+def cell_tables(kind, counted):
+    """(counts, pairs, would-take) of one kind: `counted` is {set: {day: cell_numbers}}."""
+    counts, pairs, take = Columns(), Columns(), Columns()
+    for set_name, by_day in counted.items():
+        keys = sorted({key for day in by_day for key in by_day[day]}, key=str)
+        for d, end, base in keys:
+            head = dict(start_kind=kind, set=set_name, direction=d, end=end, base=base)
+            names = np.array(sorted({c for day in DAYS for c in by_day[day][d, end, base][0].tolist()}), dtype=str)
+            got = {}
+            for day in DAYS:
+                cells, numbers = by_day[day][d, end, base]
+                got[day] = np.zeros((len(names), N_FIELDS), np.int64)
+                got[day][np.searchsorted(names, cells)] = numbers
+            for day in DAYS:
+                have = got[day][:, C_STARTS] > 0
+                g, n = got[day][have], int(have.sum())
+                cols = dict(trade_day=day, cell=names[have].astype(object), starts=g[:, C_STARTS], inside_settlement_window=g[:, C_INSIDE], starts_outside_window=g[:, C_STARTS] - g[:, C_INSIDE])
+                for x, q in enumerate(QUOTES):
+                    cols.update({f"{q}_{w}": g[:, C_OUT + x * N_OUT + y] for y, w in enumerate(OUTCOMES)})
+                cols["overlap_out_starts"] = g[:, C_KEPT]
+                for x, q in enumerate(QUOTES):
+                    cols.update({f"overlap_out_{q}_{w}": g[:, C_KOUT + x * N_OUT + y] for y, w in enumerate(OUTCOMES)})
+                for x, m in enumerate(MEASURES):
+                    cols.update({f"{m}_{w}_third": g[:, C_THIRD + x * 3 + y] for y, w in enumerate(rcm.THIRDS)})
+                counts.add(n, **head, **cols)
+            outside = {day: got[day][:, C_STARTS] - got[day][:, C_INSIDE] for day in DAYS}
+            for quantity in QUANTITIES:
+                first, second = words_for(quantity)
+                three = {day: three_of(got[day], quantity) for day in DAYS}
+                lean = {day: np.where(three[day][0] > three[day][2], 1, np.where(three[day][2] > three[day][0], -1, 0)) for day in DAYS}
+                word = np.array([second, "none", first], object)
+                for a, b in cases.lay.PAIRS:
+                    have = (got[a][:, C_STARTS] > 0) | (got[b][:, C_STARTS] > 0)
+                    n = int(have.sum())
+                    la, (af, am, al), (bf, bm, bl) = lean[a][have], (v[have] for v in three[a]), (v[have] for v in three[b])
+                    pairs.add(n, **head, found_on=a, taken_on=b, lean_known_in_time="yes" if a < b else "no", quantity=quantity, cell=names[have].astype(object), lean_on_a=word[la + 1],
+                              a_starts_outside_window=outside[a][have], a_first=af, a_middle=am, a_second=al, b_starts_outside_window=outside[b][have], b_first=bf, b_middle=bm, b_second=bl,
+                              b_no_result=outside[b][have] - bf - bm - bl, b_with_the_lean=np.where(la > 0, bf, np.where(la < 0, bl, 0)), b_against_the_lean=np.where(la > 0, bl, np.where(la < 0, bf, 0)))
+                for b in DAYS:
+                    others = [x for x in DAYS if x != b]
+                    both = np.where((lean[others[0]] == lean[others[1]]), lean[others[0]], 0)
+                    bf, bm, bl = three[b]
+                    placed = outside[b]
+                    for floor_name, floor in zip(cases.FLOORS, (1, cases.PLAN_FLOOR)):
+                        taken = (both != 0) & (outside[others[0]] >= floor) & (outside[others[1]] >= floor)
+                        up, down = taken & (both > 0), taken & (both < 0)
+                        with_ = int(bf[up].sum() + bl[down].sum())
+                        against = int(bl[up].sum() + bf[down].sum())
+                        middle = int(bm[taken].sum())
+                        took = int(placed[taken].sum())
+                        take.add(1, **head, taken_on=b, lean_found_on=" and ".join(others), lean_known_in_time="yes" if all(x < b for x in others) else "no", quantity=quantity, floor=floor_name,
+                                 cells_taken=int(taken.sum()), starts_taken=took, with_the_lean=with_, middle=middle, against_the_lean=against, taken_with_no_result=took - with_ - middle - against,
+                                 taken_in_cells_leaning_first=int(placed[up].sum()), taken_in_cells_leaning_second=int(placed[down].sum()), starts_skipped=int(placed.sum()) - took,
+                                 all_starts_outside_window=int(placed.sum()), all_first=int(bf.sum()), all_middle=int(bm.sum()), all_second=int(bl.sum()))
+    return counts.table(), pairs.table(), take.table()
+
+
+def run_cells(days, rows_root, t1, out, wanted):
+    """One trade day in memory at a time; only the cells' numbers of the days are held for the pairs."""
+    checks.need(days == DAYS, "the cells are counted on the three research trade days together (the pairs)")
+    family = tuple(dict.fromkeys("rule" if w.startswith("rule-") else w for w in wanted))
+    counted = {}
+    for day in days:
+        D = load(rows_root, day, t1)
+        codes = like_codes(D)
+        for kind, starts in kinds_of(D, t1, family).items():
+            if kind.startswith("rule-") and "rule" not in wanted and kind not in wanted:
+                continue
+            k = np.array([D.tick_of(q["position"]) for q in starts], np.int64)
+            direction = np.array([q["direction"] for q in starts], object)
+            for set_name, (moved, ways) in moved_sets(D, kind, k, direction, codes).items():
+                counted.setdefault(kind, {}).setdefault(set_name, {})[day] = cell_numbers(D, kind, starts, moved, ways, set_name == "real")
+            print("cells:", day, kind, "counted", flush=True)
+        del D
+    made = {}
+    for kind in list(counted):
+        for what, table in zip(("counts", "pairs", "would-take"), cell_tables(kind, counted.pop(kind))):
+            pq.write_table(table, out / f"ends-cells-{what}-{kind}.parquet", compression="zstd")
+            made[f"ends-cells-{what}-{kind}.parquet"] = table.num_rows
+            if kind in AT_TICK + ("program",):
+                csv.write_csv(table, out / f"ends-cells-{what}-{kind}.csv")
+        print("cells:", kind, "written", flush=True)
+    (out / "ends-cells-READ-FIRST.txt").write_text(READ_FIRST.format(part="cells") + READ_FIRST_PART["cells"])
+    return made
+
+
 # ====================================================================================================================== THE PARTS
 def load(rows_root, day, t1):
     D = Day(rows_root, day, t1)
@@ -740,6 +929,19 @@ stand with a start of each other kind at the same tick and in the same exchange 
 whether the other of the two stands at the same tick / in the same event (alone | with it the same way | with it the other way only); overlap is taken out within each group.
 THE QUOTE HIT. Only a trade row hits a quote; a start whose row is no trade has no hit quote and its hit_quote_ and other_quote_ columns are empty. The bid_ and ask_ columns stand for every start.
 """,
+    "cells": """FILES, one set of three a kind: ends-cells-counts-<kind>, -pairs-<kind>, -would-take-<kind> (.parquet; for program, rule-CL14, rule-CL17, rule-CL04, rule-CL07 and leg-second-step also .csv, the same rows).
+counts: a line a trade day, set, direction, end, base and cell. starts, inside_settlement_window, starts_outside_window; for bid, ask and both: with | no change | against, no such end, end at or before the origin,
+no quote (the starts OUTSIDE the window); the same with overlap taken out (made among all the kind's starts of the direction as in the tables, then counted by cell); and for ticks, tape trades and
+seconds how many of the cell's starts stand in the shortest, middle and longest third of the tables' thirds (among the set's starts of the trade day and direction with an end after the origin).
+pairs: the six pairs of trade days: a cell's lean on a (found_on) and b's (taken_on) counts. quantity bid | ask | both: the lean is the side with more starts, with or against (no change apart; a tie is
+none); quantity ticks | tape_trades | seconds: shortest or longest (the middle third apart). b_with_the_lean | b_middle | b_against_the_lean are of b's starts in the cell; b_no_result: no such end, at or
+before the origin, or no quote (for a length, no end after the origin).
+would-take: trade day b's starts in the cells whose lean is the SAME on BOTH other trade days, with two floors: every cell; at least 15 starts (outside the window) in the cell on each of the two other
+trade days. The 15 is a count of starts, a choice of ours and not a finding. Overlap is not taken out in pairs and would-take.
+set: real, and the guard's moved-along starts of the guard part (the same cells worked out at the moved tick; a moved tick's speed is placed among the program's stored figures, or for the strict base the
+program's figures made at the tick, and among its own set). The program's end has no guard.
+A LEAN IS KNOWN IN TIME ONLY FOR 2023-10-17 (would-take: both leans come from earlier trade days). For 2023-10-02 both leans come from later trade days and for 2023-10-03 one does.
+""",
 }
 
 
@@ -781,6 +983,8 @@ def run(part, days, rows_root, t1, out, wanted=KINDS):
     out.mkdir(parents=True, exist_ok=True)
     if part == "at-tick":
         return run_at_tick(days, rows_root, t1, out)
+    if part == "cells":
+        return run_cells(days, rows_root, t1, out, wanted)
     made, counts, long, columns = {}, collections.defaultdict(list), collections.defaultdict(list), {}
     for day in days:
         D = load(rows_root, day, t1)

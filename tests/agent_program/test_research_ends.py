@@ -35,7 +35,7 @@ def test_the_test_day_is_refused_before_a_path_is_built():
     D = E.Day.__new__(E.Day)
     openers = [lambda: E.Day(None, "20231018"), lambda: E.Day(None, "2023-10-18"), lambda: E.load(None, "20231018", None), lambda: E.run("starts", ("20231018",), None, None, None),
                lambda: E.run("tables", ("20231002", "20231018"), None, None, None), lambda: E.run("guard", ("20231018",), None, None, None),
-               lambda: E.run("at-tick", ("20231018",), None, None, None), lambda: E.main(["20231018", "--part", "starts", "--out", "/nowhere"])]
+               lambda: E.run("at-tick", ("20231018",), None, None, None), lambda: E.run("cells", ("20231018",), None, None, None), lambda: E.main(["20231018", "--part", "starts", "--out", "/nowhere"])]
     for opener in openers:                                      # no path can be built from None: only the refusal can come first
         with pytest.raises(Exception, match="2023-10-18 is the test and is refused"):
             opener()
@@ -327,3 +327,100 @@ def test_the_split_groups_of_cl14_and_cl17_add_up_to_their_tables(built, at_tick
     for r in together:
         for by in ("tick", "event"):
             assert sum(int(r[f"same_{by}_{w}"]) for w in ("same_direction", "both_directions", "other_direction", "no")) == int(r["starts_outside_window"])
+
+
+CELL_KINDS = ("program", "rule-CL07", "rule-CL17", "rule-CX01")
+
+
+@pytest.fixture(scope="module")
+def cells(tmp_path_factory):
+    out = tmp_path_factory.mktemp("cells")
+    E.run("cells", E.DAYS, ROWS, E.T1, out, CELL_KINDS)
+    return {kind: {what: pq.read_table(out / f"ends-cells-{what}-{kind}.parquet").to_pylist() for what in ("counts", "pairs", "would-take")} for kind in CELL_KINDS}
+
+
+def test_every_bases_cells_add_up_to_the_tables_and_the_guards_tables(built, cells):
+    day = "20231017"
+    D, starts, _lines = built[day]
+    codes = E.like_codes(D)
+    for kind in CELL_KINDS:
+        q = starts[kind]
+        k = np.array([D.tick_of(x["position"]) for x in q], np.int64)
+        direction = np.array([x["direction"] for x in q], object)
+        sets = E.moved_sets(D, kind, k, direction, codes)
+        assert {r["set"] for r in cells[kind]["counts"]} == set(sets)
+        for set_name, (moved, ways) in sets.items():
+            if not (set_name == "real" or set_name.endswith("by 1 of 4") or set_name.startswith("every other")):
+                continue
+            R = E.read_ends(D, kind, moved, ways, q if set_name == "real" else None)
+            names = E.ends_of(kind) if set_name == "real" else E.ENDS
+            whole, _long = E.table_rows(D, kind, R, names)
+            mine = [r for r in cells[kind]["counts"] if r["trade_day"] == day and r["set"] == set_name]
+            bases = {r["base"] for r in mine}
+            assert len(bases) == (8 if kind == "program" else 7)
+            added = collections.Counter()
+            for r in mine:
+                for quote in E.QUOTES:
+                    for c in E.OUTCOMES:
+                        added[r["base"], r["direction"], r["end"], quote, c] += r[f"{quote}_{c}"]
+                        added[r["base"], r["direction"], r["end"], quote, "overlap_out_" + c] += r[f"overlap_out_{quote}_{c}"]
+                for c in ("starts", "inside_settlement_window"):
+                    added[r["base"], r["direction"], r["end"], "bid", c] += r[c]
+            for base in bases:
+                for w in whole:
+                    for c in E.OUTCOMES + tuple("overlap_out_" + x for x in E.OUTCOMES) + (("starts", "inside_settlement_window") if w["quote"] == "bid" else ()):
+                        assert added[base, w["direction"], w["end"], w["quote"], c] == w[c], (kind, set_name, base, w["end"], c)
+
+
+def test_the_program_cells_counts_are_the_lines_counted_by_plain_hand(built, cells):
+    columns = dict((base, column) for base, column in E.BASES if column)
+    for day, (_D, _starts, lines) in built.items():
+        L = lines["program"]
+        for base, column in columns.items():
+            for end in ("exit_state", "hump_end", "program_end"):
+                want = collections.Counter()
+                for i, d in enumerate(L["direction"]):
+                    if L["start_tick_in_settlement_window"][i] == "no" and L[f"{end}_status"][i] == "after the origin" and L[f"{end}_bid_change"][i] != "":
+                        v = L[f"{end}_bid_change"][i]
+                        want[d, L[column][i], "with_the_trade" if v > 0 else "against_the_trade" if v < 0 else "no_change"] += 1
+                got = collections.Counter()
+                for r in cells["program"]["counts"]:
+                    if (r["trade_day"], r["set"], r["base"], r["end"]) == (day, "real", base, end):
+                        for c in ("with_the_trade", "no_change", "against_the_trade"):
+                            if r[f"bid_{c}"]:
+                                got[r["direction"], r["cell"], c] += r[f"bid_{c}"]
+                assert got == want, (day, base, end)
+
+
+def test_the_pairs_and_the_would_take_say_what_the_cells_say(cells):
+    for kind in CELL_KINDS:
+        by = {(r["set"], r["direction"], r["end"], r["base"], r["trade_day"], r["cell"]): r for r in cells[kind]["counts"]}
+        first = {q: (f"{q}_with_the_trade", f"{q}_no_change", f"{q}_against_the_trade") for q in E.QUOTES}
+        first.update({m: tuple(f"{m}_{w}_third" for w in E.rcm.THIRDS) for m in E.MEASURES})
+        leans = {}
+        for r in cells[kind]["pairs"]:
+            for side, day in (("a", r["found_on"]), ("b", r["taken_on"])):
+                c = by.get((r["set"], r["direction"], r["end"], r["base"], day, r["cell"]))
+                want = (0, 0, 0) if c is None else tuple(c[x] for x in first[r["quantity"]])
+                assert (r[f"{side}_first"], r[f"{side}_middle"], r[f"{side}_second"]) == want
+            words = E.words_for(r["quantity"])
+            lean = words[0] if r["a_first"] > r["a_second"] else words[1] if r["a_second"] > r["a_first"] else "none"
+            assert r["lean_on_a"] == lean
+            assert r["b_with_the_lean"] == {words[0]: r["b_first"], words[1]: r["b_second"], "none": 0}[lean]
+            leans[r["set"], r["direction"], r["end"], r["base"], r["quantity"], r["cell"], r["found_on"]] = (lean, r["a_starts_outside_window"])
+        for r in cells[kind]["would-take"]:
+            if r["set"] != "real" or r["end"] not in ("exit_state", "hump_end"):
+                continue
+            key = (r["set"], r["direction"], r["end"], r["base"])
+            others = r["lean_found_on"].split(" and ")
+            floor = 1 if r["floor"] == cases.FLOORS[0] else 15
+            words = E.words_for(r["quantity"])
+            taken = with_ = 0
+            for c in {k[5] for k in by if k[:4] == key}:
+                on = [leans.get(key + (r["quantity"], c, x), ("none", 0)) for x in others]
+                if on[0][0] != "none" and on[0][0] == on[1][0] and min(n for _l, n in on) >= floor:
+                    b = by.get(key + (r["taken_on"], c))
+                    if b is not None:
+                        taken += b["starts_outside_window"]
+                        with_ += b[first[r["quantity"]][0 if on[0][0] == words[0] else 2]]
+            assert (r["starts_taken"], r["with_the_lean"]) == (taken, with_), (kind, key, r["taken_on"], r["quantity"], r["floor"])
