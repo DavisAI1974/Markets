@@ -331,6 +331,17 @@ def price_or_empty(v):
     return "" if v == NO_PRICE else int(v)
 
 
+def keys_of(kind):
+    """What a kind of start says of itself (the columns it has with or without a start on the trade day)."""
+    if kind == "program":
+        return ("trade",)
+    if kind.startswith("rule-"):
+        return ("rule", "rule_said")
+    if kind.startswith("hump-"):
+        return ("hump",) if kind == "hump-on-trade" else ("hump", "hump_had_ended_before_the_start_tick")
+    return ("move_number", "move_kind")
+
+
 def lines_of(D, kind, starts):
     """One line a start, as columns."""
     R = read_ends(D, kind, [D.tick_of(q["position"]) for q in starts], [q["direction"] for q in starts], starts)
@@ -338,9 +349,8 @@ def lines_of(D, kind, starts):
     k, o, me = R["k"], R["o"], R["me"]
     bid, ask, step = D.price["bid"], D.price["ask"], D.step
     cols = dict(trade_day=[D.day] * n, start_kind=[kind] * n)
-    for x in ("trade", "move_number", "move_kind", "rule", "rule_said", "hump", "hump_had_ended_before_the_start_tick"):
-        if starts and x in starts[0]:
-            cols[x] = [q[x] for q in starts]
+    for x in keys_of(kind):
+        cols[x] = [q[x] for q in starts]
     cols["direction"] = list(R["direction"])
     cols["side"] = ["buy" if m > 0 else "sell" for m in me]
     cols["start_position_on_tape"] = [int(x) for x in D.pos[k]]
@@ -1001,16 +1011,17 @@ def run(part, days, rows_root, t1, out, wanted=KINDS):
         return run_at_tick(days, rows_root, t1, out)
     if part == "cells":
         return run_cells(days, rows_root, t1, out, wanted)
-    made, counts, long, columns = {}, collections.defaultdict(list), collections.defaultdict(list), {}
+    made, counts, long, columns, none_found = {}, collections.defaultdict(list), collections.defaultdict(list), {}, []
     for day in days:
         D = load(rows_root, day, t1)
         codes = like_codes(D) if part == "guard" else None
         for kind, starts in kinds_of(D, t1, wanted).items():
             if part == "starts":
-                if starts:
-                    cols = lines_of(D, kind, starts)
-                    write_parquet(out / f"ends-starts-{kind}-{day}.parquet", cols)
-                    columns.setdefault(kind, list(cols))
+                cols = lines_of(D, kind, starts)                             # a kind with no start still gets its file: the columns and no line
+                write_parquet(out / f"ends-starts-{kind}-{day}.parquet", cols)
+                columns.setdefault(kind, list(cols))
+                if not starts:
+                    none_found.append(f"NO START: {kind} has no start on {day}; its file holds the columns and no line.\n")
                 made[f"ends-starts-{kind}-{day}"] = len(starts)
                 continue
             k = np.array([D.tick_of(q["position"]) for q in starts], np.int64)
@@ -1034,7 +1045,7 @@ def run(part, days, rows_root, t1, out, wanted=KINDS):
     for kind in counts:
         for what, rows in (("counts", counts[kind]), ("how-long", long[kind])):
             made[f"ends-{part}-{what}-{kind}.csv"] = cases._write(out / f"ends-{part}-{what}-{kind}.csv", rows)
-    (out / f"ends-{part}-READ-FIRST.txt").write_text(READ_FIRST.format(part=part) + READ_FIRST_PART[part])
+    (out / f"ends-{part}-READ-FIRST.txt").write_text(READ_FIRST.format(part=part) + READ_FIRST_PART[part] + "".join(none_found))
     return made
 
 

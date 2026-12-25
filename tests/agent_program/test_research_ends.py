@@ -487,3 +487,12 @@ def test_the_tables_read_first_says_what_no_such_end_holds_and_whose_hump_is_und
         text = " ".join((E.READ_FIRST.format(part=part) + E.READ_FIRST_PART[part]).split())
         assert "no_such_end holds both the starts with no hump or move under way and those whose end never comes on the trade day" in text, part
         assert "1415 | 1424 | 1278" in text and "393 | 407 | 339" in text and "325 | 332 | 294" in text, part
+
+
+def test_a_kind_with_no_start_on_a_trade_day_still_gets_its_file_and_is_said(tmp_path, monkeypatch):
+    monkeypatch.setattr(E, "kinds_of", lambda D, t1, wanted=E.KINDS: {"rule-CX04": []})         # the run's own path with an empty list of starts: no row is made up
+    E.run("starts", ("20231002",), ROWS, E.T1, tmp_path)
+    t = pq.read_table(tmp_path / "ends-starts-rule-CX04-20231002.parquet")
+    assert t.num_rows == 0 and {"rule", "rule_said", "direction", "start_position_on_tape", "exit_state_status"} <= set(t.column_names)
+    assert "NO START: rule-CX04 has no start on 20231002" in (tmp_path / "ends-starts-READ-FIRST.txt").read_text()
+    assert (tmp_path / "ends-starts-columns-rule-CX04.csv").is_file()
