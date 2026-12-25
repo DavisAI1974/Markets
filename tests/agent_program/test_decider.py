@@ -670,10 +670,15 @@ def _build_p(world, planes, q):
 def test_stored_planes_hold_only_rows_known_by_the_moment_and_every_layer_of_the_day_is_placed_or_named(world, planes):
     from tools.kgraph import known_at as ka
     commit, groups, _ = sp.plane_catalog(planes, "2023-10-02")
-    assert set(groups) == EXPECTED_ROOT_LAYERS, (sorted(set(groups) - EXPECTED_ROOT_LAYERS),
-                                                 sorted(EXPECTED_ROOT_LAYERS - set(groups)))
+    apart = {k for k, ps_ in groups.items() if any(p.startswith("afterwards/") for p in ps_)}
+    beside = set(groups) - apart
+    assert beside == EXPECTED_ROOT_LAYERS, (sorted(beside - EXPECTED_ROOT_LAYERS), sorted(EXPECTED_ROOT_LAYERS - beside))
+    assert len(groups) == 622 and len(apart) == 559
     by_entry = {k for k in groups if ka.placing_entry(k) is not None}        # the layers the table places in the packet
-    assert len(by_entry) == 50   # 49 before reviewer run 286 F2: the trade-legs trades table is now placed
+    # 50 of the 63 before, the program's trades with them now; 8 stored apart, two of those as CSV, which the packet does not read
+    assert len(by_entry & beside) == 51 and len(by_entry & apart) == 8
+    unread = {k for k in by_entry if sp.plane_layer(planes, commit, k, groups[k]) is None}
+    assert unread == {"research-cases-price.csv", "research-cases.csv"}
     for s in world["picks"]:
         q = _stand_in_question(world, s)
         pk = _build_p(world, planes, q)
@@ -681,14 +686,18 @@ def test_stored_planes_hold_only_rows_known_by_the_moment_and_every_layer_of_the
         placed = set(pk["planes"])
         named = {p["layer"] for p in pk["planes_not_placed"]}
         assert placed | named >= EXPECTED_ROOT_LAYERS and not placed & named
-        assert placed == by_entry and EXPECTED_ROOT_LAYERS - by_entry <= named        # each of the 63 layers: placed by its entry, or named
+        assert placed == by_entry - unread and EXPECTED_ROOT_LAYERS - by_entry <= named   # each of the 63 layers: placed by its entry, or named
+        assert not named & (apart - placed)                     # one stored apart and not placed is not named in a packet
         foot = "\n".join(pk["foot"])
         # a layer is in the foot by its name; a receipt or picture by its folder (said once, then "{") and its file name
         assert all((n in foot) if "/" not in n else (n.rpartition("/")[0] + "/{" in foot and n.rpartition("/")[2] in foot)
                    for n in named)
         assert {"crypto-ng-tick-lean-60s", "research-humps", "calc-quote_runs-facts", "calc-resting-facts",
                 "calc-leg_peaks-facts", "calc-research_columns", "rows", "book-pictures"} <= placed
-        assert "crypto-ng-tick-program-trades" in named   # the program's own trades: observation only
+        assert "crypto-ng-tick-program-trades" in placed and "trade-renders-index" in named    # prices and fees stay out
+        program_line = next(l["text"] for l in pk["lines"] if l.get("plane") == "crypto-ng-tick-program-trades")
+        assert not [c for c in ("program_open_px", "program_close_px", "program_close_maker", "program_gross_bps",
+                                "program_net_bps", "program_swing_bps", "end_received_ns") if f"{c}=" in program_line]
         plane_lines = [l for l in pk["lines"] if l["section"] == "planes"]
         assert {l["plane"] for l in plane_lines} == placed          # every placed layer: a line, its head
         assert [l["plane"] for l in plane_lines] == sorted(placed, key=sp.plane_order)      # the sheet's order
@@ -1169,8 +1178,13 @@ def test_every_group_the_table_sends_to_the_afterwards_layer_is_kept_and_the_pro
     after = sp.plane_afterwards(planes, pk["trade_day"], pk["moment_ns"], ps, pk["moment_position"])
     commit, groups, _ = sp.plane_catalog(planes, "2023-10-02")
     copied = by_ref = 0
-    for layer in ka.layers():
+    unread = 0
+    for layer in sorted(groups):                             # every layer of the trade day's branch
         lay = sp.plane_layer(planes, commit, layer, groups[layer])
+        if lay is None:                                      # not rows the packet reads: named in the afterwards file
+            unread += 1
+            assert layer in after, layer
+            continue
         want = ka.split(layer, lay.all_columns)
         if want["afterwards"]:
             e = after[layer]
@@ -1189,12 +1203,14 @@ def test_every_group_the_table_sends_to_the_afterwards_layer_is_kept_and_the_pro
             assert layer not in after or not any(c in json.dumps(after[layer]) for c in (f'"{x}"' for x in want["out"])), layer
             name = next(p for p in pk["planes_not_placed"] if p["layer"] == layer) if layer not in pk["planes"] else None
             assert name is None or name["reason"] == sp.PLANE_OUT_WHY
-    assert copied > 0 and by_ref > 0
-    # the program's own trades: in no entry of the afterwards file, named in the foot with the rule as the reason
-    assert "crypto-ng-tick-program-trades" not in after and "trade-renders-index" not in after
-    assert {"crypto-ng-tick-program-trades", "trade-renders-index"} <= {p["layer"] for p in pk["planes_not_placed"]}
+    assert copied > 0 and by_ref > 0 and unread > 0
+    # made with the fill rule or the fees: in no entry of the afterwards file, named in the foot with that as the reason
+    assert "trade-renders-index" not in after and "crypto-ng-tick-program-trades" in after and "crypto-ng-tick-program-trades" in pk["planes"]
+    named = {p["layer"] for p in pk["planes_not_placed"]}
+    assert "trade-renders-index" in named and "crypto-ng-tick-program-trades" not in named
     foot = "\n".join(pk["foot"])
     assert sp.PLANE_OUT_WHY in foot and "crypto-ng-tick-turns (" in foot and "crypto-ng-tick-tape-trades (" in foot
+    assert "crypto-ng-tick-program-trades (" in foot
     # one copied layer against pyarrow's own read of the stored file: dipoles-pinned (741 rows, 24 columns, all afterwards)
     e = after["dipoles-pinned"]
     stored = pq.ParquetFile(io.BytesIO(planes.blob(commit, groups["dipoles-pinned"][0]))).read().to_pylist()

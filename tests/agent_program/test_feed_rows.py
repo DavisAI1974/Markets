@@ -109,7 +109,7 @@ def test_no_column_the_table_keeps_afterwards_or_out_is_yielded(first_ticks):
     assert all(c.startswith(("leg__", "bid_run__", "ask_run__", "hump__", "hump_between_ticks__"))
                for c in w.kept_back["calc-research_columns"]["afterwards"])
     assert "what_became_of_it" in w.kept_back["crypto-ng-tick-turns"]["afterwards"]
-    assert "starts_program_trade" in w.kept_back["crypto-ng-tick-tape-trades"]["out"]
+    assert w.kept_back["crypto-ng-tick-tape-trades"] == {"afterwards": ["program_trade_under_way"]}   # the start and end marks are handed
 
 
 def _key(entry, row):

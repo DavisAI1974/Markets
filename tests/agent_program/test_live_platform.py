@@ -281,9 +281,6 @@ def test_every_column_of_the_2023_10_02_daily_sheets_is_placed_in_one_of_three_p
             put("peaks", c, "b", "a Peak: the graph holds the time of a peak's high, not when it became known")
         else:
             put("peaks", c, "x", "not a cell of any Peak node of the trade day")
-    # the crypto and ng program's own trades: observation and verification only (CLAUDE.md), kept out of both
-    for c in _headers(pinned, "crypto and ng 2023-10-02"):
-        put("crypto and ng", c, "c", _crypto_ng_reason())
     # the stored rows of the day: the packet's `rows` layer holds all 408 columns (known_at.py: placed by the row's own tick). The
     # packet is REALLY BUILT here, for the first real opening signal, with the stored planes of the trade day; its plane source
     # names the columns of each placed layer.
@@ -300,8 +297,25 @@ def test_every_column_of_the_2023_10_02_daily_sheets_is_placed_in_one_of_three_p
     seq = sp.open_sequences(rows)[0]
     sig = next(r for r in rows if r["sequence"] == seq)
     question = {"sequence": seq, "tape_received_ns": sig["received"], "state": None, "lines": None, "exchange_ns": None}
-    pk = sp.build(rows, seq, 12000, store=store, platform_dir=_platform(root), question=question, planes=src)
+    pk = sp.build(rows, seq, store=store, platform_dir=_platform(root), question=question, planes=src)     # no budget given
+    assert pk["budget_tokens"] is None and pk["cut"] and not any(pk["cut"].values()), pk["cut"]
     assert sp.leakage_check(pk, store=store, journal_rows=rows, planes=src) == []
+    # the crypto and ng sheet against the stored layer of the program's trades, column by name: at the start tick (a), at the
+    # trade's end (b), and (c) the prices the program's fill rule made and the sheet's own columns the layer does not hold
+    key = "crypto-ng-tick-program-trades"
+    commit, groups, _ = sp.plane_catalog(src, "2023-10-02")
+    lay = sp.plane_layer(src, commit, key, groups[key])
+    for c in _headers(pinned, "crypto and ng 2023-10-02"):
+        if c in lay.columns:
+            put("crypto and ng", c, "a", "plane of the program's trades, placed by the trade's own start tick (known_at.py)")
+        elif c in lay.columns_afterwards:
+            put("crypto and ng", c, "b", "made at the trade's end: the afterwards file")
+        elif c in lay.all_columns:
+            put("crypto and ng", c, "c", _crypto_ng_reason())
+        else:
+            put("crypto and ng", c, "c", "the daily sheet's own column: the stored layer holds none of this name")
+    assert sorted(c for (sheet, c), (pl, _) in placed.items() if sheet == "crypto and ng" and pl == "c") == [
+        "bought_price", "exhaustion_20s_at_start", "picture", "sold_price", "start_eastern"]
     in_packet = set(pk["plane_source"]["layers"]["rows"]["columns"])
     assert "dipoles" in pk["lines_in"]                                   # the packet really built has the dipoles section
     aw = sp.afterwards_layers(store, "2023-10-02", pk["moment_ns"])
@@ -323,11 +337,12 @@ def test_every_column_of_the_2023_10_02_daily_sheets_is_placed_in_one_of_three_p
     counts = {pl: sum(1 for v in placed.values() if v[0] == pl) for pl in "abcx"}
     per_sheet = {s: {pl: sum(1 for k, v in placed.items() if k[0] == s and v[0] == pl) for pl in "abcx"}
                  for s in ("dipoles", "peaks", "crypto and ng", "rows")}
-    print("\ncolumn placement of the 2023-10-02 daily sheets (a packet, b afterwards layer, c the program's own, x any other):",
+    print("\ncolumn placement of the 2023-10-02 daily sheets (a packet, b afterwards layer, c not placed, x any other):",
           counts, per_sheet)
     # the figures. Command: python3 -c "import openpyxl; ..." header counts of the sheets of the two workbooks: dipoles 25
-    # (17 in packet.py's SHOWN, 8 in its HELD_BACK or AFTERWARDS), peaks 5, crypto and ng 20, the stored rows 408 = 458.
-    assert counts == {"a": 425, "b": 13, "c": 20, "x": 0}, counts          # the three places 425 + 13 + 20 = 458; no other reason: 0
+    # (17 in packet.py's SHOWN, 8 in its HELD_BACK or AFTERWARDS), peaks 5, crypto and ng 20 (10 at the start tick, 5 at the
+    # end, 5 not placed), the stored rows 408 = 458.
+    assert counts == {"a": 435, "b": 18, "c": 5, "x": 0}, counts           # the three places 435 + 18 + 5 = 458; no other reason: 0
     assert per_sheet == {"dipoles": {"a": 17, "b": 8, "c": 0, "x": 0}, "peaks": {"a": 0, "b": 5, "c": 0, "x": 0},
-                         "crypto and ng": {"a": 0, "b": 0, "c": 20, "x": 0}, "rows": {"a": 408, "b": 0, "c": 0, "x": 0}}
+                         "crypto and ng": {"a": 10, "b": 5, "c": 5, "x": 0}, "rows": {"a": 408, "b": 0, "c": 0, "x": 0}}
     assert counts["a"] + counts["b"] + counts["c"] == len(day_columns) == 458

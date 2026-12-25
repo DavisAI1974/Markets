@@ -70,7 +70,7 @@ def _columns(src, commit, p, pq):
     raise AssertionError(f"{p}: a kind of file this check does not read")
 
 
-# (in the packet, in the afterwards layer, the program's own) columns of each of the 63 layers: each figure is the count of that
+# (in the packet, in the afterwards layer, out: made with the program's fill rule or its fees) columns of each of the 63 layers: each figure is the count of that
 # layer's footer columns the table puts in that place. Command (from the repository root, with MARKETS_PLANES_GIT set):
 #   python3 -c "import io,gzip,json;from tools.kgraph import known_at as k,signal_packet as sp;import pyarrow.parquet as pq;
 #   src=sp.PlaneSource(PLANES_GIT);c,g,o=sp.plane_catalog(src,'2023-10-02');
@@ -121,9 +121,9 @@ SPLIT = {
     'crypto-ng-tick-humps': (19, 0, 0),
     'crypto-ng-tick-lean-60s': (9, 0, 0),
     'crypto-ng-tick-line-20s': (9, 0, 0),
-    'crypto-ng-tick-program-trades': (0, 0, 21),
-    'crypto-ng-tick-tape-trades': (8, 0, 3),
-    'crypto-ng-tick-turns': (9, 1, 1),
+    'crypto-ng-tick-program-trades': (10, 6, 5),
+    'crypto-ng-tick-tape-trades': (10, 1, 0),
+    'crypto-ng-tick-turns': (9, 2, 0),
     'dipole-peaks': (2, 3, 0),
     'dipole-peaks-facts': (23, 7, 0),
     'dipoles-pinned': (0, 24, 0),
@@ -146,11 +146,11 @@ SPLIT = {
 # afterwards whole, each with its count of columns (0: a text, script or hash file).
 SPLIT.update({
     'calc-rules_say': (114, 0, 0),
-    'research-cases-price.csv': (11, 132, 0),
-    'research-cases-starts-hump-start': (12, 80, 0),
-    'research-cases-starts-move-first-step': (13, 84, 0),
-    'research-cases-starts-move-second-step': (13, 84, 0),
-    'research-cases-starts-rule-opening': (13, 80, 0),
+    'research-cases-price.csv': (10, 133, 0),
+    'research-cases-starts-hump-start': (11, 81, 0),
+    'research-cases-starts-move-first-step': (12, 85, 0),
+    'research-cases-starts-move-second-step': (12, 85, 0),
+    'research-cases-starts-rule-opening': (12, 81, 0),
     'research-cases.csv': (11, 41, 0),
     'research-steps': (1306, 350, 0),
 })
@@ -310,7 +310,8 @@ _AFTERWARDS_COLUMNS.update({
     'ends-cells-would-take-rule-CX15': 23, 'n20_digest.csv': 24, 'n20_digest_1_load.py': 0, 'n20_digest_2_lean_and_guard.py': 0, 'outputs-points-4-and-5.sha256': 0,
 })
 SPLIT.update({k: (0, n, 0) for k, n in _AFTERWARDS_COLUMNS.items()})
-TOTALS = (2676, 35703, 37)   # the sums over the 622 layers of trade day 2023-10-02 (one for each layer a name is in)
+TOTALS = (2683, 35716, 17)   # the sums over the 622 layers of trade day 2023-10-02 (one for each layer a name is in)
+DAY_TOTALS = {'2023-10-02': TOTALS, '2023-10-03': (2663, 35643, 17), '2023-10-17': (2683, 39426, 17)}   # each trade day its own
 
 
 DAYS = ("2023-10-02", "2023-10-03", "2023-10-17")     # the three research trade days; trade day 2023-10-18 is not opened
@@ -367,6 +368,51 @@ def test_the_split_of_each_layer_and_the_three_totals_are_the_figures(footers):
     assert got["rows"] == (408, 0, 0) and {e["kind"] for e in ka.entries_of("rows")} == {"tick"}
 
 
+def test_the_totals_of_each_research_trade_day_are_its_own_figures(three_days):
+    for day, layers in three_days.items():
+        tot = [0, 0, 0]
+        for layer, cols in layers.items():
+            by = ka.split(layer, cols)
+            tot = [tot[0] + sum(len(by[k]) for k in ka.IN_PACKET), tot[1] + len(by["afterwards"]), tot[2] + len(by["out"])]
+        assert tuple(tot) == DAY_TOTALS[day], day
+
+
+def _names_sha(names):
+    import hashlib
+    return hashlib.sha256("\n".join(names).encode()).hexdigest()
+
+
+def test_the_columns_in_the_packet_that_are_stored_under_afterwards_are_exactly_these(footers):
+    """A column known at its tick although its file is stored under afterwards/: each is here by name (the two long lists by the
+    count and the sha256 of the names in the file's order), so none can be added or moved without this list changing."""
+    cands = [os.environ.get("MARKETS_PLANES_GIT"), str(Path(os.environ.get("MARKETS_DATA", "/home/user/markets-data")) / ".git")]
+    src = next(s for s in (sp.PlaneSource(c) for c in cands if c and Path(c).exists()) if s.commit(DAY))
+    _, groups, _ = sp.plane_catalog(src, DAY)
+    got = {}
+    for layer, paths in groups.items():
+        if all(p.startswith("afterwards/") for p in paths):
+            by = ka.split(layer, footers[layer])
+            names = [c for k in ka.IN_PACKET for c in by[k]]
+            if names:
+                got[layer] = names
+    start = ["direction", "start_position_on_tape", "best_bid_at_start", "best_ask_at_start", "cell_size"]
+    cells = start + ["cell_ex", "cell_dp", "cell_n03"]
+    named = {
+        "research-cases-price.csv": ["trade_day", "trade", "side"] + start + ["cell_n03", "cell_st01"],
+        "research-cases-starts-hump-start": ["trade_day", "start_kind", "hump"] + cells,
+        "research-cases-starts-move-first-step": ["trade_day", "start_kind", "move_number", "move_kind"] + cells,
+        "research-cases-starts-move-second-step": ["trade_day", "start_kind", "move_number", "move_kind"] + cells,
+        "research-cases-starts-rule-opening": ["trade_day", "start_kind", "rule", "rule_said"] + cells,
+        "research-cases.csv": ["trade_day", "trade", "side", "direction", "onset_position_on_tape", "n03_ticks_cell", "n03_trades_cell",
+                               "n03_seconds_cell", "st03_ticks_cell", "st03_trades_cell", "st03_seconds_cell"]}
+    long = {"calc-rules_say": (114, "9e38a0209f6f3c7de1ea9f6b3c25344f63ad783d904ac5ba44467cc4b6293814"),
+            "research-steps": (1306, "88a3c3aa80c0785febd9f4c0f8b624c41b30ccca5521736ae0d0d494b8671be0")}
+    assert set(got) == set(named) | set(long)
+    assert {k: got[k] for k in named} == named
+    assert {k: (len(got[k]), _names_sha(got[k])) for k in long} == long
+    assert not [k for k, names in got.items() if "price_step" in names]      # read over the whole trade day's prices
+
+
 def test_the_vendor_restatements_book_column_and_the_trade_legs_trades_are_placed_by_what_the_writers_say(footers):
     """Reviewer run 286, F2: our_book_has_this_order_the_same is written at the restating record's own receive time (strict, with the
     other columns of vendor-restatements); a trade of trade-legs-6pm-to-8pm-trades is known at the end of its exchange event
@@ -383,12 +429,18 @@ def test_the_vendor_restatements_book_column_and_the_trade_legs_trades_are_place
     assert {"available_ns", "event_end_position", "position", "receive_ns"} <= set(by["known"])
 
 
-def test_the_program_columns_out_are_the_program_trades_only(footers):
-    out = {l: ka.split(l, c)["out"] for l, c in footers.items() if ka.split(l, c)["out"]}
-    assert set(out) == {"crypto-ng-tick-program-trades", "crypto-ng-tick-tape-trades", "crypto-ng-tick-turns",
-                        "trade-renders-index"}
-    assert out["crypto-ng-tick-turns"] == ["program_trade"]
-    assert out["crypto-ng-tick-tape-trades"] == ["program_trade_under_way", "starts_program_trade", "ends_program_trade"]
+def test_the_columns_out_are_those_made_with_the_fill_rule_or_the_fees(footers, three_days):
+    price = ["program_open_px", "program_close_px", "program_close_maker", "program_gross_bps", "program_net_bps"]
+    for day, layers in three_days.items():
+        out = {l: ka.split(l, c)["out"] for l, c in layers.items() if ka.split(l, c)["out"]}
+        assert set(out) == {"crypto-ng-tick-program-trades", "trade-renders-index"}, day
+        assert out["crypto-ng-tick-program-trades"] == price
+        assert out["trade-renders-index"] == layers["trade-renders-index"]
+        turns = ka.split("crypto-ng-tick-turns", layers["crypto-ng-tick-turns"])
+        assert turns["afterwards"] == ["what_became_of_it", "program_trade"]
+        tape = ka.split("crypto-ng-tick-tape-trades", layers["crypto-ng-tick-tape-trades"])
+        assert tape["afterwards"] == ["program_trade_under_way"]
+        assert {"starts_program_trade", "ends_program_trade"} <= set(tape["tick"])
 
 
 def test_the_table_is_the_one_of_the_markets_data_commit_it_names():
@@ -404,8 +456,23 @@ def test_the_table_is_the_one_of_the_markets_data_commit_it_names():
         if r.returncode:
             pytest.skip(f"the commit {ka.SOURCE_COMMIT[:8]} is not in {root}")
         doc = json.loads(r.stdout)
-    later = [c for c in doc["changes"] if c["date"] >= "2026-12-25"]
-    added = {c["layer"] for c in later}                  # each line of 2026-12-25 names one layer by its whole name
+    dated = [c for c in doc["changes"] if c["date"] >= "2026-12-25"]
+    later = [c for c in dated if c["replaces"] == "nothing: the layer had no entry"]     # an added layer is told by this, not by its date
+    replacing = [c for c in dated if c not in later]     # the program's columns: each line replaces an entry of a layer that had one
+    added = {c["layer"] for c in later}                  # each of these lines names one layer by its whole name
+    program = {"crypto-ng-tick-program-trades": 3, "crypto-ng-tick-tape-trades": 2, "crypto-ng-tick-turns": 1}
+    assert len(replacing) == 6 and {l: sum(c["layer"] == l for c in replacing) for l in program} == program
+    head = {"packet:": ka.IN_PACKET, "afterwards layer:": ("afterwards",), "out:": ("out",)}
+    for c in replacing:
+        kinds = next(k for h, k in head.items() if c["placed"].startswith(h))
+        match = [e for e in ka.entries_of(c["layer"]) if e["kind"] in kinds and e["columns"] != "ALL" and "names" in e["columns"]
+                 and c["columns"] == f"the {len(e['columns']['names'])} columns " + ", ".join(e["columns"]["names"])]
+        assert len(match) == 1, c
+        if match[0]["kind"] in ka.IN_PACKET:
+            assert f"placed by {match[0]['time']}, {match[0]['pos']}" in c["placed"], c
+    # those lines are the whole of the two layers' entries the program's columns have; no other layer keeps a column out
+    assert [len(ka.entries_of(l)) for l in ("crypto-ng-tick-program-trades", "crypto-ng-tick-tape-trades")] == [3, 2]
+    assert [e["layer"] for e in ka.ENTRIES if e["kind"] == "out"] == ["crypto-ng-tick-program-trades", "trade-renders-index"]
     # every layer the file names has an entry, and every one of this module's layers is a layer the file names
     named = {e["layer"] for e in doc["entries"]} | {l.strip() for c in doc["changes"] if c not in later for l in c["layer"].split(",")}
     first = set(ka.layers()) - added
