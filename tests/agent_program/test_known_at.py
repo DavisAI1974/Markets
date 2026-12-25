@@ -7,6 +7,7 @@ Where the check needs a case the real record does not hold (a column no entry na
 footer of a real layer with exactly one named thing changed, in the separated section at the foot, each with a `# change:`
 comment."""
 
+import csv
 import gzip
 import io
 import json
@@ -23,7 +24,7 @@ DAY = "2023-10-02"
 
 @pytest.fixture(scope="module")
 def footers():
-    """{layer: [column names]} from the footer of the first stored part of each layer (a jsonl layer: the keys of its lines)."""
+    """{layer: [column names]} from each stored file of each layer, read by its kind (`_columns`)."""
     pq = pytest.importorskip("pyarrow.parquet")
     cands = [os.environ.get("MARKETS_PLANES_GIT"), str(Path(os.environ.get("MARKETS_DATA", "/home/user/markets-data")) / ".git")]
     for c in cands:
@@ -38,14 +39,35 @@ def footers():
     out = {}
     for key, paths in sorted(groups.items()):
         for p in paths:
-            if p.endswith(".parquet"):
-                cols = pq.ParquetFile(io.BytesIO(src.blob(commit, p))).schema_arrow.names
-            else:
-                cols = sorted({k for l in gzip.decompress(src.blob(commit, p)).decode().splitlines() for k in json.loads(l)})
+            cols = _columns(src, commit, p, pq)
             if key in out:
                 assert out[key] == cols, f"{key}: parts of one layer hold different columns"
             out[key] = cols
     return out
+
+
+def _columns(src, commit, p, pq):
+    """Every column of one stored file, read by the file's own kind (the daily files hold, beside the rows, the research's
+    files under afterwards/: tables as CSV, a receipt as one JSON document, notes as text). A kind not named here is an error:
+    no file is passed over. A text file (a READ-FIRST, a printout) has no columns: its layer is kept in the result with none,
+    so it is still counted as a layer (`tools.kgraph.signal_packet.plane_layer` names such a file and does not read it)."""
+    if p.endswith(".parquet"):
+        return pq.ParquetFile(io.BytesIO(src.blob(commit, p))).schema_arrow.names
+    if p.endswith(".jsonl.gz"):
+        return sorted({k for l in gzip.decompress(src.blob(commit, p)).decode().splitlines() for k in json.loads(l)})
+    if p.endswith((".csv", ".csv.gz")):
+        raw = io.BytesIO(src.blob(commit, p))
+        text = io.TextIOWrapper(gzip.GzipFile(fileobj=raw) if p.endswith(".gz") else raw, encoding="utf-8", newline="")
+        head = next(csv.reader(text), [])                    # the header line only: some of these tables are very large
+        assert head and len(head) == len(set(head)), f"{p}: no header line, or one that names a column twice"
+        return head
+    if p.endswith(".json.gz"):
+        doc = json.loads(gzip.decompress(src.blob(commit, p)))
+        assert isinstance(doc, dict), f"{p}: a JSON document that is not one object"
+        return sorted(doc)
+    if p.endswith(".txt"):
+        return []
+    raise AssertionError(f"{p}: a kind of file this check does not read")
 
 
 # (in the packet, in the afterwards layer, the program's own) columns of each of the 63 layers: each figure is the count of that
