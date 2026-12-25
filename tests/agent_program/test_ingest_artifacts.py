@@ -338,7 +338,8 @@ def test_a_commit_the_listed_log_does_not_hold_keeps_its_own_session_line(world)
     snap = ingest_artifacts.read_snapshot(root, world["dirs"], data_rev=git(root, "rev-parse", "HEAD~1"))
     sha = next(h["sha"] for h in snap["heads"] if h["id"] == "artifact:markets-data:working-branch")
     ids = re.findall(r"Claude-Session:\s*\S*?(session_[A-Za-z0-9]+)", git(root, "log", "-1", "--format=%B", sha))
-    assert snap["info"]["markets-data"][sha]["session"] == (ids[-1] if ids else None)
+    assert ids, sha      # the case needs a commit that carries a session line: without one the old reading passes too
+    assert snap["info"]["markets-data"][sha]["session"] == ids[-1]
 
 
 EARLIER_RECORD = "b0c1f81"      # a markets-data commit: the record as it stood there, read with git
@@ -462,7 +463,8 @@ def test_session_text_holds_every_claim_and_the_whole_block_at_any_budget(world)
         r = context.build(world["store"], None, budget, dirs=world["dirs"])
         assert "\n".join(block) in r["text"], budget                                # the block whole, every line, in order
         assert r["reached"] and sorted(r["included"] + r["kept_in_the_one_file"]) == sorted(claims), budget
-        assert not r["cut"] and not r["folded"] and not r["not_reached"], budget
+        assert not r["cut"] and not r["folded"], budget
+        assert r["not_reached"] == r["kept_in_the_one_file"], budget               # nothing else is left out, marks or none
         if first is None:
             first = r
             tag = lambda c: f"[c:{c.split(':', 1)[1]} | "
