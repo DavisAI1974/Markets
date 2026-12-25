@@ -544,17 +544,24 @@ def _signals(state, rule):
     return [s for s in state.signals_now or [] if s.get("rule") == rule]
 
 
-def _opening_says(rule, kind, file_word):
+def _own_action(platform, rule):
+    """The one action the engine journals when the rule itself FIRES: `open`, or for a manager its rule file's `when_confirmed` word."""
+    import json
+    return json.loads((Path(platform) / "paper_platform" / "rules" / f"{rule}.json").read_text(encoding="utf8")).get("when_confirmed") or "open"
+
+
+def _opening_says(rule, kind, file_word, fires):
     word = {"entry": "opens", "hold": "keeps the trade open", "exit": "ends the trade"}.get(kind[0] if kind else "", "is not said to open or end a trade")
 
     def says(state):
         if state.signals_now is None:
             return "no reading", NOT_CARRIED.format(what="the journal's signal rows"), {}
         rows = [s for s in _signals(state, rule) if s.get("action") != "close"]
-        sides = {s.get("side") for s in rows} - {None}
+        # a firing is the rule's own action only; every other row stays in the reading under its own name and speaks for nothing
+        sides = {s.get("side") for s in rows if s.get("action") == fires} - {None}
         reading = dict(rule=rule, signals=[dict(action=s.get("action"), side=s.get("side"), trade_id=s.get("trade_id")) for s in rows])
         if not kind:
-            return "no reading", f"the rule file does not say whether {rule}'s opening keeps the trade open or ends it ({file_word}): its firing is in the reading", reading
+            return "no reading", f"the rule file does not say whether {rule}'s opening keeps the trade open or ends it ({file_word}): what it journaled is in the reading", reading
         if kind == ("entry",):
             if len(sides) == 1:
                 d = {"buy": "up", "sell": "down"}[next(iter(sides))]
@@ -640,7 +647,9 @@ def register_rules(platform=PLATFORM, into=None):
                        "hold": "stay where the rule fired on the open trade's side in the signal rows the reading holds " + HELD,
                        "exit": "close where the rule fired on the open trade's side in the signal rows the reading holds " + HELD + ", stay where it did not"}[r["kind"]] if kind
                       else "no reading: the rule file does not say whether the opening keeps the trade open or ends it; the firing is carried in the reading")
-            says = _opening_says(rule, kind, said[:80])
+            fires = _own_action(platform, rule)
+            says = _opening_says(rule, kind, said[:80], fires)
+            mech += f" A FIRING is a journal signal row of the rule with its own action `{fires}`; its other rows are carried and speak for nothing."
             reads = sig[:3]
         else:
             mech = (f"{rule}'s own written close, kind {r['kind']} by its rule file's own words ({said[:200]}); built from paper_platform/rules/{rule}.json by "
@@ -820,7 +829,8 @@ def claims(platform=PLATFORM, code_commit="", artifact_sha256="", rule_commit=""
             seen = dict(outcome_seen=True, what="the research counted the rules' firings on the three research trade days (cited lines; for CX03, CX04, CX11, CX12, CX13 and CX14 the counts "
                                                 "and their status are in the entry's mechanism, as record and not as a gate); no paper outcome of this entry has been seen, none exists")
             predicts = f"the entry says what {rule}'s own file says: its opening or its close, read from the journal's signal rows the reading holds " + HELD
-            false_if = f"the reading holds a signal row of {rule} at a tick where the entry says no reading or stay, or the entry says up, down or close with no such row"
+            false_if = (f"the reading holds the rule's own action (opening) or its close for the trade (close) of {rule} at a tick where the entry does not say what that row calls for, "
+                        "or the entry says up, down or close with no such row")
         claim = dict(
             claim_key=f"ticket50:entry:{name}",
             hypothesis=f"The entry {name} ({o.label}, kind {', '.join(o.kind) or 'not said: ' + o.kind_note[:80]}) gives, at a tick, the saying its columns call for.",

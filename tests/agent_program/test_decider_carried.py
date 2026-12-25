@@ -479,3 +479,42 @@ def test_a6_the_other_side_takes_the_word_opposite_to_the_starts_on_both_sides(r
             d = _fresh(d0, ticks, k)
             d.on_event(row)
             assert next(e for e in d._start[1] if e["name"] == f"other_side_of_{rule}_start")["says"] == other
+
+
+# ======================================================================================================================= A-a
+def _at_row(ticks, by, row, rows):
+    """An AtTick at the real tick a journal row was journaled at, holding `rows`, for a trade on the row's own side."""
+    from tools.decider import closing_options as co
+    t = ticks[by[row["position"]]]
+    return co.AtTick(question=dict(rule="CL03", trade_id="x", side=_side(row)), tick=t, before_tick=None, lines=None, rule_spec=None,
+                     stretch_end_ns=10 ** 30, signals_now=rows, carried_at=dict(signals_now=(t.received_ns, t.position)))
+
+
+def test_aa_only_a_rules_own_action_is_read_as_it_firing(real, kept):
+    from tools.decider import closing_pieces as cp
+    _, ticks, by = real
+    rules = cp.load_rules(base.PLATFORM)
+    other = [r for r in kept if r["action"] not in ("open", "close", "exit", "hold", "suspend additions") and r.get("side")]
+    assert len(other) == 13, "the kept run's rows with a side that are no opening, no close and no manager's own action"
+    for r in other:
+        o = rules[f"rule_{r['rule']}_opening"]
+        says, _, reading = o.says(_at_row(ticks, by, r, [r]))
+        assert says == o.says(_at_row(ticks, by, r, []))[0] and says in ("no reading", "stay"), (r["sequence"], r["rule"], r["action"], says)
+        if o.kind in (("entry",), ("hold",)):
+            assert says == "no reading", (r["sequence"], says)
+        assert [s["action"] for s in reading["signals"]] == [r["action"]], "the row stays in the reading under its own name"
+    spoke = 0
+    for r in kept:                  # the real openings, and CX13's own action, still make the forms speak
+        if r["action"] not in ("open", "suspend additions"):
+            continue
+        o = rules[f"rule_{r['rule']}_opening"]
+        want = {("entry",): {"buy": "up", "sell": "down"}[r["side"]], ("hold",): "stay", ("exit",): "close", (): "no reading"}[o.kind]
+        assert o.says(_at_row(ticks, by, r, [r]))[0] == want, (r["sequence"], r["rule"])
+        spoke += want != "no reading"
+    assert spoke >= 200
+    printed = next(r for r in other if r["action"] == "print observed" and r["side"] == "buy")
+    warned = next(r for r in other if r["action"] == "release warning")
+    # change: the real row's `rule` only, to a manager of the exit kind and one of the hold kind (the kept run holds no row of CX05 or CX11)
+    for row, rule, want in ((printed, "CX05", "stay"), (warned, "CX11", "no reading")):
+        r = dict(row, rule=rule)
+        assert rules[f"rule_{rule}_opening"].says(_at_row(ticks, by, r, [r]))[0] == want, rule
