@@ -12,6 +12,7 @@ A case the real record does not hold is in the one separated section at the end,
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -403,13 +404,29 @@ def _copy(world, tmp_path, name):
     return g
 
 
+def _without_the_claims_own_words(text, claims, included):
+    """`text` with the quoted words taken out of each claim's own line: a claim the graph held BEFORE the two loads, written
+    in the text with its own words and its own id. Every claim of `included` has that line, exactly once. Only the words
+    go: the line's marks, id, file, speaker and date stay, so they are searched too."""
+    for cid in included:
+        own = re.compile(r"^(- (?:\([^\n]*\) )*)" + re.escape(claims[cid]["attrs"]["text"])
+                         + r"( \[c:" + re.escape(cid.split(":", 1)[1]) + r" \| [^\n]*\])$", re.M)
+        text, n = own.subn(r"\1\2", text)
+        assert n == 1, (cid, n)
+    return text
+
+
 def test_the_session_text_names_no_afterwards_node(world, store, tmp_path):
     from tools.kgraph import context
+    claims = {c["id"]: c for c in store.nodes("Claim")}          # read before the loads: a claim a load added is not taken out
     _with_both_types(world, store, tmp_path)
     ties = store.node(f"decision:{R0}:1671")["attrs"]["bears_on"]
     for task in (None, "decider_v1 same-run skip " + ties[0]):
-        t = context.build(store, task, 20000)["text"]
-        assert "afterwards:" not in t and "Afterwards" not in t and R0 not in t
+        r = context.build(store, task, 20000)
+        t = r["text"]
+        assert "afterwards:" not in t and "Afterwards" not in t
+        # the run's id stands in the words of claims read out of documents; it is required in nothing else of the text
+        assert R0 not in _without_the_claims_own_words(t, claims, r["included"])
 
 
 OTHER_RUN = "036ed57524584afdaeb0bc60be6aaa71"    # a real run of the graph at GRAPH_COMMIT: it holds 579 orders and 574 fills on the trade day of R0
