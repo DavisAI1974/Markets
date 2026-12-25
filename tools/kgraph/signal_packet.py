@@ -262,9 +262,25 @@ def _g(d, *path):
     return d
 
 
+# Mirrored from the platform (paper_platform/session.py: WALL_CLOCK_FIELDS :125, _without_wall_clock :128, the digest :668), not
+# imported: this digest is made where no platform checkout is named (serve.question_facts, the packet's own leak check). The
+# check tests/agent_program/test_decider.py holds the mirror to the platform's own function.
+WALL_CLOCK_FIELDS = ("received_by_replay_ns", "received_by_capture_ns")
+
+
+def _without_wall_clock(value):
+    """A copy of `value` with every key named in WALL_CLOCK_FIELDS removed, at any depth."""
+    if isinstance(value, dict):
+        return {k: _without_wall_clock(v) for k, v in value.items() if k not in WALL_CLOCK_FIELDS}
+    if isinstance(value, list):
+        return [_without_wall_clock(v) for v in value]
+    return value
+
+
 def state_sha256(state) -> str:
-    """The platform's own digest of a state: canonical JSON, sorted keys, no spaces (session.py `_ask_decider`)."""
-    return hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    """The platform's own digest of a state: canonical JSON, sorted keys, no spaces, the replay's wall-clock stamps left out
+    at every depth (session.py `_ask_decider`). The state itself keeps them."""
+    return hashlib.sha256(json.dumps(_without_wall_clock(state), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _flow_text(name, question, state):
