@@ -29,6 +29,7 @@ TEXT = set()
 YES_NO = set()
 DECIMALS = set()
 TABLES = {}                                            # this calculation keeps no table beside the rows
+BOUGHT, SOLD, NO_SIDE = range(len(NAMES))              # which column a trade is counted in
 
 
 class TradeCounts:
@@ -48,7 +49,7 @@ class TradeCounts:
         while self.window and self.window[0][0] + flow_peak.FLOW_SPAN_NS <= received:
             self.held[self.window.popleft()[1]] -= 1
         if action == flow_peak.TRADE:
-            column = 0 if side == flow_peak.BUY else 1 if side == flow_peak.SELL else 2
+            column = BOUGHT if side == flow_peak.BUY else SOLD if side == flow_peak.SELL else NO_SIDE
             self.window.append((received, column))
             self.held[column] += 1
             self.counts['trades'] += 1

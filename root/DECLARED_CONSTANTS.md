@@ -27,6 +27,11 @@ the end.
 | `TRADE`, `BUY`, `SELL` | T, B, A | The tape's own codes for a trade and for the side of the aggressor. |
 | `BUY_TEXT`, `SELL_TEXT` | buy, sell | How a peak's side is written. |
 
+## `root/calcs/trade_counts.py` (the wiring build plan, job B; H-17)
+
+No number is written into it. The span of the 20 seconds and the tape's codes for a trade and for its side are
+`root/calcs/flow_peak.py`'s own, imported, so they cannot drift apart.
+
 ## `root/calcs/peak_story.py` (part 2, piece 2; laid out and approved in markets-data `STEP1_STEP2_LAYOUTS.md`)
 
 No number is written into it: Greg ruled no fixed marks. Its named values are words only.

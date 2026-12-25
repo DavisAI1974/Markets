@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from root import part2, tape
+from root import checks, part2, store, tape
 from root.calcs import flow_peak as F
 from root.calcs import trade_counts as C
 
@@ -206,3 +206,83 @@ def test_a_received_time_that_goes_backwards_is_refused(stretch):
     calc.tick(*later)
     with pytest.raises(ValueError, match='goes backwards'):
         calc.tick(*first)                               # change: two real ticks, given in the wrong order
+
+
+# ---- the runner and the recount --------------------------------------------------------------------------------------
+
+@pytest.fixture(scope='module')
+def real_slice(week, tmp_path_factory):
+    """The runner's own pieces on the stretch: the calculation as `part2` streams it, and its output written beside the
+    head of the real stored rows (and of the real stored `calc-flow_peak`) up to the stretch's last tick."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+    calc = part2.CALCS['trade_counts']
+    full, _, tables = part2.compute(calc, itertools.islice(part2.stream(calc, week, DAY, None), STRETCH))
+    folder = tmp_path_factory.mktemp('slice')
+
+    def head(name, columns=None):
+        file = f'{name}-{DAY:%Y%m%d}-part000.parquet'
+        table = pq.read_table(day_folder(DAY) / file, columns=columns)
+        table = table.filter(pc.less_equal(table.column('position_on_tape'), full[-1][0]))
+        pq.write_table(table, folder / file)
+        return folder / file, table
+
+    rows_file, rows = head('rows', ['position_on_tape', 'exchange_time_ns', 'received_time_ns', 'action', 'side',
+                                    'size', 'row_label', 'trade_day'])
+    head('calc-flow_peak')
+    values = dict(full)
+    empty = tuple(None for _ in calc.NAMES)
+    positions = rows.column('position_on_tape').to_pylist()
+    columns = [positions] + [list(c) for c in zip(*(values.get(p, empty) for p in positions))]
+    schema = store.schema([part2.POSITION] + calc.NAMES, calc.TEXT, calc.YES_NO, calc.DECIMALS)
+    name = f'calc-trade_counts-{DAY:%Y%m%d}-part000.parquet'
+    part2.write(folder, name, schema, columns)
+    return folder, rows_file, folder / name, full, tables
+
+
+def recount(folder, rows_file, calc_file):
+    return checks.CALC_CHECKS['trade_counts']([rows_file], [calc_file], DAY, {}, folder)
+
+
+def one_cell_changed(path, column, tick, value):
+    """The real file with one named cell replaced."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    table = pq.read_table(path)
+    values = table.column(column).to_pylist()
+    values[table.column('position_on_tape').to_pylist().index(tick)] = value
+    k = table.schema.get_field_index(column)
+    pq.write_table(table.set_column(k, table.schema.field(k), pa.array(values, table.schema.field(k).type)), path)
+
+
+def test_the_runner_names_it_and_the_recount_and_the_playback_pass_the_real_stretch(week, real_slice, stretch):
+    folder, rows_file, calc_file, full, tables = real_slice
+    assert part2.CALCS['trade_counts'] is C
+    assert 'WIRING_BUILD_PLAN_20261225.md, job B' in part2.LAID_OUT['trade_counts']
+    assert full == stretch[2]
+    result = recount(folder, rows_file, calc_file)
+    assert result['passed'] and result['trade_day_rows'] == STRETCH
+    assert result['rows_of_no_trade_day_all_empty'] > 0
+    assert checks.playback_cuts('trade_counts', full, tables) == {}
+    assert [c['cut_at'] for c in part2.playback('trade_counts', week, DAY, full, tables)] == ['the middle tick']
+
+
+def test_the_recount_refuses_a_real_slice_with_one_count_changed(real_slice, tmp_path):
+    folder, rows_file, calc_file, full, _ = real_slice
+    position, counts = next((p, v) for p, v in full if v[0])
+    changed = tmp_path / calc_file.name
+    changed.write_bytes(calc_file.read_bytes())
+    one_cell_changed(changed, 'trades_bought_20s', position, counts[0] + 1)      # change: one count, one more
+    with pytest.raises(checks.CheckFailed, match='trades_bought_20s differs'):
+        recount(folder, rows_file, changed)
+
+
+def test_the_recount_refuses_a_count_where_flow_peak_holds_no_size(real_slice, tmp_path):
+    folder, rows_file, calc_file, full, _ = real_slice
+    position = next(p for p, v in full if v[1])
+    flow = f'calc-flow_peak-{DAY:%Y%m%d}-part000.parquet'
+    (tmp_path / flow).write_bytes((folder / flow).read_bytes())
+    one_cell_changed(tmp_path / flow, 'flow_sold_20s', position, 0)              # change: one stored size made zero
+    with pytest.raises(checks.CheckFailed, match='flow_sold_20s'):
+        recount(tmp_path, rows_file, calc_file)

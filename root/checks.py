@@ -1949,12 +1949,63 @@ def move_steps(row_files, calc_files, trade_day: dt.date, table_files=None, rows
                        'tick-by-tick calculation')
 
 
+def trade_counts(row_files, calc_files, trade_day: dt.date, table_files=None, rows_folder=None) -> dict:
+    """The check of the calculation `trade_counts`: every count worked out again from the stored rows, as a running
+    count of the trades less the running count at the last row 20 seconds old or older, and compared on every row; then
+    held against the sizes `flow_peak` stored beside the rows: a side's count is zero exactly where its size is zero,
+    and is never above the size. Rows of no trade day must hold empty cells."""
+    import numpy as np
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from root.calcs import flow_peak as F
+    from root.calcs import trade_counts as C
+    from root.calendar import TRADE_DAY
+    rows = pa.concat_tables([pq.read_table(f, columns=['position_on_tape', 'received_time_ns', 'action', 'side',
+                                                       'row_label', 'trade_day']) for f in row_files])
+    calc = pa.concat_tables([pq.read_table(f) for f in calc_files])
+    need(rows.num_rows == calc.num_rows, 'the calculation files and the row files hold different numbers of rows')
+    need(rows.column('position_on_tape').equals(calc.column('position_on_tape')), 'positions differ from the rows')
+    text = lambda name: np.array(rows.column(name).to_pylist(), dtype=object)
+    in_day = (text('row_label') == TRADE_DAY) & (text('trade_day') == trade_day.isoformat())
+    got = {name: np.array(calc.column(name).to_pylist(), dtype=object) for name in C.NAMES}
+    for name in C.NAMES:
+        need(all(v is None for v in got[name][~in_day]), f'{name} is filled on a row of no trade day')
+    d = np.flatnonzero(in_day)
+    r = rows.column('received_time_ns').to_numpy()[d]
+    need(bool(np.all(np.diff(r) >= 0)), 'the received time goes backwards inside the trade day')
+    trade = text('action')[d] == F.TRADE.decode()
+    side = text('side')[d]
+    bought, sold = side == F.BUY.decode(), side == F.SELL.decode()
+    first_inside = np.searchsorted(r, r - F.FLOW_SPAN_NS, side='right')
+    for name, mask in zip(C.NAMES, (trade & bought, trade & sold, trade & ~bought & ~sold)):
+        running = np.cumsum(mask.astype(np.int64))
+        expected = running - np.concatenate(([0], running))[first_inside]
+        need(got[name][d].tolist() == expected.tolist(), f'{name} differs from the recount')
+
+    day = f'{trade_day:%Y%m%d}'
+    flow_files = sorted(Path(rows_folder).glob(f'calc-flow_peak-{day}-part*.parquet'))
+    need(flow_files, 'the stored flow columns (calculation flow_peak) are not beside the rows')
+    flow = pa.concat_tables([pq.read_table(f) for f in flow_files])
+    need(rows.column('position_on_tape').equals(flow.column('position_on_tape')),
+         'the positions of the stored flow columns differ from the rows')
+    for name, size_name in zip(C.NAMES, ('flow_bought_20s', 'flow_sold_20s', 'flow_no_side_20s')):
+        count = np.array(got[name][d].tolist(), dtype=np.int64)
+        size = np.array(np.array(flow.column(size_name).to_pylist(), dtype=object)[d].tolist(), dtype=np.int64)
+        need(bool(np.all((count == 0) == (size == 0))), f'{name} is not zero exactly where {size_name} is zero')
+        need(bool(np.all(count <= size)), f'{name} is above {size_name}')
+    return dict(passed=True, rows_compared=int(rows.num_rows), trade_day_rows=int(len(d)),
+                rows_of_no_trade_day_all_empty=int((~in_day).sum()),
+                method='whole-column recount from the stored rows; shares no code with the tick-by-tick calculation; '
+                       'and the counts held against the stored sizes of flow_peak')
+
+
 KNOWN_AT_A_TICK = {'facts', 'before', 'ahead'}            # the tables whose lines each carry the tick at which they became known
 CALC_CHECKS = {'flow_peak': flow_peak, 'peak_story': peak_story, 'book_totals': book_totals,
                'quote_runs': quote_runs, 'peak_links': peak_links, 'open_stories': open_stories,
                'refills': refills, 'sweeps': sweeps, 'chain_peaks': chain_peaks,
                'quote_peaks': quote_peaks, 'outside_changes': outside_changes, 'together': together,
-               'leg_peaks': leg_peaks, 'resting': resting, 'turn_peaks': turn_peaks, 'move_steps': move_steps}
+               'leg_peaks': leg_peaks, 'resting': resting, 'turn_peaks': turn_peaks, 'move_steps': move_steps,
+               'trade_counts': trade_counts}
 
 
 def playback_cuts(name: str, full: list, tables: dict) -> dict:
