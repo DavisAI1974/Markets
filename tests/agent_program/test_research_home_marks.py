@@ -68,16 +68,22 @@ def _words(a: dict) -> str:
     return (a.get("text") or "") + " \n " + (a.get("quote") or "")
 
 
+# the check's OWN reading of the forms the test trade day is written in (not the program's pattern: reviewer run 1016, a check that asks the program's own pattern
+# which claims name the day cannot see the pattern's faults). A list of days that ends in "18" followed by a colon is a clock time, not a day.
+CHECK_FORMS = re.compile(r"2023-10-18|20231018|\bOct(?:ober)?\.?[ -]*18(?:th)?\b|\bthe 18th\b|\b18[ -]+Oct(?:ober)?\b|(?<![\d-])10-18(?![\d-])|(?<![\d/])10/18(?![\d/])"
+                         r"|(?:\bOct(?:ober)?\.? +|\b2023-10-)\d\d?(?:\s*(?:,|/|and|&)\s*(?:and )?(?:-|10-)?\d\d?)*\s*(?:,|/|and|&)\s*(?:and )?(?:-|10-)?18(?:th)?\b(?!:\d)", re.I)
+
+
 def _named_claims(store, dirs, seen=None) -> dict[str, str]:
     """The check's own walk over every claim of the graph, whoever said it and whatever its kind: {id: "own words" | "table head"} for those that name the test trade
-    day in one of the written forms (the program's own list of forms, TEST_DAY)."""
+    day in one of the written forms (CHECK_FORMS)."""
     seen = {} if seen is None else seen
     out = {}
     for c in store.nodes("Claim"):
         a = c["attrs"]
-        if research_home.TEST_DAY.search(_words(a)):
+        if CHECK_FORMS.search(_words(a)):
             out[c["id"]] = "own words"
-        elif _head_names_the_day(a, dirs, seen, research_home.TEST_DAY):
+        elif _head_names_the_day(a, dirs, seen, CHECK_FORMS):
             out[c["id"]] = "table head"
     return out
 
@@ -86,6 +92,37 @@ def _digits_left(a: dict) -> bool:
     """The check's own rough reading of a figure: a run of digits left once the dates and trade-day lists are out. A claim with none holds no figure."""
     rest = re.sub(r"\d{4}-\d{2}-\d{2}|\b20\d{6}\b|\bOct(?:ober)?\.? +\d\d?(?:(?:\s*(?:,|and|/|&)\s*(?:and )?)\d\d?)*|\b20\d\d\b", " ", _words(a))
     return bool(re.search(r"(?<![A-Za-z_\d])\d", rest))
+
+
+@pytest.fixture(scope="module")
+def live(tmp_path_factory):
+    """The real graph as it stands, in a scratch copy: the checks that name claims by id (some are newer than the commits the other checks read)."""
+    root = data_root()
+    g = tmp_path_factory.mktemp("live") / "graph"
+    shutil.copytree(Path(root) / "graph", g)
+    store = GraphStore(root, graph_dir=g)
+    return store, extract.repo_dirs(root, None, PLATFORM if Path(PLATFORM).exists() else None), Path(root)
+
+
+def _ids(text: str) -> list[str]:
+    return ["claim:" + x for x in text.split()]
+
+
+# reviewer run 1016: standing decisions of the 30-minute stretch that write a clock time ("18:..") after a trade day; none names the test day
+FALSE_NAMINGS = _ids("b7523b787b99 ebc36a5d11bf ec9ebe33f91f 0c084f01aebd eacb5ba8020f ec173b36a79e 7de5715308e6 ef77d52f951c 17d1f410088f "
+                     "ac4053ed2f2e 70c3c69a7009 9af8779b126a 74272bd8bb07 fb80e9a595da 6e28ac8dd250")
+TRUE_NAMINGS = _ids("4bcdf0387698 756a60198d02 279bf1bed1f4 d0b94fec1063 5bb8efb8fec4 4305b714e447 b65c326f103f c74b8f95cf13 c518871d06ce 19f40b9664f7")
+
+
+def test_a_clock_time_after_a_trade_day_is_not_the_test_day(live):
+    store, dirs, root = live
+    d = research_home.due(store, dirs)
+    due = {x["claim"] for x in d["marks"] + d["stays"]}
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    assert [c for c in FALSE_NAMINGS + TRUE_NAMINGS if c not in claims] == []
+    assert [c for c in FALSE_NAMINGS if c in due] == []
+    assert [c for c in TRUE_NAMINGS if c not in due] == []
+    assert [c for c in FALSE_NAMINGS if CHECK_FORMS.search(_words(claims[c]))] == []
 
 
 def test_every_claim_that_names_the_test_day_is_asked_whoever_said_it_and_nothing_else_is_marked(world):
@@ -219,7 +256,7 @@ def _unread(store, dirs):
     n, seen = 0, {}
     for c in store.nodes("Claim"):
         a = c["attrs"]
-        if not a.get("source") or research_home.TEST_DAY.search(_words(a)):
+        if not a.get("source") or CHECK_FORMS.search(_words(a)):
             continue
         parts = a["source"].split(":", 2)
         key = tuple(parts[1:]) + (a.get("source_commit"),) if len(parts) == 3 else None
@@ -415,7 +452,7 @@ def test_a_source_git_cannot_give_is_counted_unread(world, monkeypatch, error):
 
     monkeypatch.setattr(research_home, "git_text", refuses)
     d = research_home.due(store, dirs)
-    n = sum(1 for c in store.nodes("Claim") if c["attrs"].get("source") == f"src:markets-data:{path}" and not research_home.TEST_DAY.search(_words(c["attrs"])))
+    n = sum(1 for c in store.nodes("Claim") if c["attrs"].get("source") == f"src:markets-data:{path}" and not CHECK_FORMS.search(_words(c["attrs"])))
     assert n and d["unread"] == before + n
 
 
