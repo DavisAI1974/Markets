@@ -122,6 +122,16 @@ unchanged.
   to lift (a model's longest answer, a tool that returns only part of a long file), the work is shaped so nothing is lost to it: one piece an answer, a long
   file read to its end by its parts, and an answer that was cut off is never taken as whole and never lets an older one stand in its place: the piece is read
   again.
+- **NOTHING IS DONE TWICE (Greg, 2026-12-25, thirty-ninth session: "Make a note of what we have done and make sure next sessions don't repeat the tests or readings unless
+  something changes. We have to be efficient going forward").** THE LEDGER: markets-data `tasks/family-research-20261022/research-union-current/WHAT_IS_DONE_AND_IS_NOT_DONE_AGAIN.md`.
+  IT IS READ FIRST BY A SESSION, before anything else. A check (a test), a reading (of a document, by the session or by a reader) and a run on stored files is done ONCE; its line
+  in the ledger says what it was done on (the program's commit, the commit or branch tip of what it read) and what it gave. It is done again ONLY when something it stands on has
+  changed (the program, the check file, the document, the daily files), and then for the changed part only; whether it changed is read from git in one command, never by doing the
+  thing again to see. A session reads at its start the ledger, the drop-in, what changed in the standing documents since the ledger's commits, and the entries of the job at hand:
+  not the whole documents again. A reader is started only on a piece of the driver's own plan (it plans only what no claim cites). AN OUTPUT A LATER SESSION WILL NEED IS PLACED IN
+  THE DAILY FILES (or, a record, in git) IN THE SESSION THAT MAKES IT, so a lost machine never makes a run be made again. The ledger is brought up to date in the same commit as
+  the thing it records. NOT TOUCHED: nothing is left out and no limit cuts a reading short (a thing not yet done is done whole); a finding is still counted on the other trade
+  days to see whether it carries (that is new data, not a repeat).
 - **THE LOOP** (keep-if-better) is how a strategy is improved once the platform is in use, not the research: it works on a negative trade (a wrong decision),
   an undecided trade, and a trade skipped for want of a confident strategy for its type; one trade first, then whether the fix carries to other trades of its
   type and other trade days; judged on the type of trade it was made for. The skip criteria are worked out after the research.
