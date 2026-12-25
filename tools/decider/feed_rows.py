@@ -224,18 +224,26 @@ class Walk:
         """The rows of a fact layer that can be known by the last tick, with their placing key, in key order."""
         import pyarrow.parquet as pq
         entry = spec["entry"]
-        tcols = list(entry["time"]) if isinstance(entry["time"], tuple) else [entry["time"]]
-        pcol = entry["pos"]
+        tcols, later, pcols = ka.placing_columns(entry)
         out, empty = [], 0
         for path in spec["paths"]:
-            need = list(dict.fromkeys([*tcols, *([pcol] if pcol else []), *spec["columns"]]))
+            need = list(dict.fromkeys([*tcols, *later, *pcols, *spec["columns"]]))
             for row in pq.read_table(path, columns=need).to_pylist():
                 times = [row[c] for c in tcols]
-                if any(t is None for t in times):
-                    empty += 1        # a row with no such time is never placed: counted and named, not silently skipped
+                places = [row[c] for c in pcols]
+                places = [None if x is None or x != x else x for x in places]       # not a number: the empty cell it stands for
+                if any(t is None for t in times) or (not tcols and any(x is None for x in places)):
+                    empty += 1        # a row with no such time (or place) is never placed: counted and named, not silently skipped
                     continue
-                when = max(times)
-                p = row[pcol] if pcol else None
+                p = None if not places or any(x is None for x in places) else max(places)
+                if p is not None:
+                    if p != int(p):
+                        raise ValueError(f"{spec['layer']}: a place that is not a whole number: {p}")
+                    p = int(p)
+                if not tcols:         # placed by its places on the tape alone: known at the tick of its later place
+                    out.append(((p, p), row, {c: row[c] for c in spec["columns"]}))
+                    continue
+                when = max(times + [row[c] for c in later if row[c] is not None])
                 out.append(((when, -1 if p is None else p), row, {c: row[c] for c in spec["columns"]}))
         out.sort(key=lambda x: x[0])
         if empty:
@@ -244,6 +252,8 @@ class Walk:
 
     def _known(self, entry, key, received, position):
         when, p = key
+        if not entry["time"]:
+            return p <= position          # the received time never goes back along the tape: the place alone says it
         if entry["kind"] in ("known", "moment"):
             return key <= (received, position)
         if entry["strict"]:

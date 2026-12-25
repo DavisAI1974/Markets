@@ -66,8 +66,8 @@ ENTRIES = (
          shown_by='scout run 207, ../scout-20261124/SCOUT_RUN_207_TICKET_38_PER_TICK_LAYERS.md (each writer quoted): no per-tick column is filled at a later tick, item 17'),
     dict(layer='dipole-peaks', columns={'names': ('native_dipoles_known_plus', 'native_dipoles_known_minus', 'native_dipoles_known_no_polarity')}, kind='afterwards', time=None, pos=None, strict=False, via_rows=False, note='',
          shown_by='root/dipole_peaks.py:165-185, :223-233: the counts are keyed by a polarity taken from the final value of a shared record, which Native may have written only on its closing line. NOT CHECKED ON THE DATA; they move to the packet if the data shows the recognized line already carries the polarity (his question on the sheet)'),
-    dict(layer='dipole-peaks-facts', columns={'except_names': ('native_polarity', 'native_magnitude', 'native_terminal_phase', 'native_stage_count', 'dipoles_known_plus', 'dipoles_known_minus', 'dipoles_known_no_polarity')}, kind='known', time='known_received_time_ns', pos='known_position', strict=False, via_rows=False, note='',
-         shown_by='scout run 208, ../scout-20261124/SCOUT_RUN_208_TICKET_38_FACTS_AND_OTHER_TABLES.md, section A item 16 (line() at root/dipole_peaks.py:198-215)'),
+    dict(layer='dipole-peaks-facts', columns={'except_names': ('native_polarity', 'native_magnitude', 'native_terminal_phase', 'native_stage_count', 'dipoles_known_plus', 'dipoles_known_minus', 'dipoles_known_no_polarity')}, kind='known', time='known_received_time_ns', pos='known_position', strict=False, via_rows=False, note='', later_where_filled=('native_recognized_ns',),
+         shown_by='scout run 208, ../scout-20261124/SCOUT_RUN_208_TICKET_38_FACTS_AND_OTHER_TABLES.md, section A item 16 (line() at root/dipole_peaks.py:198-215); reviewer run 1024 (2026-12-25): at the end of the tape Native closed what was open and stamped a recognition seconds after the last tick'),
     dict(layer='dipole-peaks-facts', columns={'names': ('native_polarity', 'native_magnitude', 'native_terminal_phase', 'native_stage_count', 'dipoles_known_plus', 'dipoles_known_minus', 'dipoles_known_no_polarity')}, kind='afterwards', time=None, pos=None, strict=False, via_rows=False, note='',
          shown_by="root/dipole_peaks.py:170-181, :204, :211-212, :223-233 (the same shared record; the phase and stage count come only from Native's closing line)"),
     dict(layer='calc-chain_peaks-facts', columns='ALL', kind='known', time='known_received_time_ns', pos='known_position', strict=False, via_rows=False, note='',
@@ -788,6 +788,14 @@ def names(entry, column: str) -> bool:
     if "except_names" in sel or "except_prefixes" in sel:
         return column not in sel.get("except_names", ()) and not column.startswith(tuple(sel.get("except_prefixes", ())) or ("\0",))
     return False
+
+
+def placing_columns(entry) -> tuple:
+    """(time columns, later-where-filled columns, place columns) of a placing entry, each a tuple. A row's moment is the later of
+    its time columns (a row with one of them empty has no moment) and, where they are filled, of its `later_where_filled` columns
+    (an empty cell there: the first time stands). With two place columns the later place is the row's (one empty: it has none)."""
+    one = lambda x: tuple(x) if isinstance(x, tuple) else ((x,) if x else ())
+    return one(entry["time"]), tuple(entry.get("later_where_filled", ())), one(entry["pos"])
 
 
 def resolve(layer: str, columns) -> dict:

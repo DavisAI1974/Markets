@@ -662,6 +662,12 @@ def rows_plane(src, commit):
     return _ROWS[ck]
 
 
+def _whole(key, column, value) -> int:
+    if value != int(value):
+        raise ValueError(f"{key}.{column}: not a whole number")
+    return int(value)
+
+
 class PlaneLayer:
     """One stored layer: its placing arrays (the time, the tape position, whether the row is of the trade day) and its footer.
     The rows' own cells are read on demand (`rows_at`), a part at a time."""
@@ -708,25 +714,36 @@ class PlaneLayer:
     def _place(self, parts):
         import numpy as np
         e, rp = self.entry, self.rp
-        tcols = e["time"] if isinstance(e["time"], tuple) else ((e["time"],) if e["time"] else ())
-        need = list(tcols) + ([e["pos"]] if e["pos"] else [])
+        tcols, later, pcols = ka.placing_columns(e)
+        need = list(tcols) + list(later) + list(pcols)
         got = {c: [] for c in need}
         if self.docs is not None:
             for c in need:
-                got[c] = [np.array([-1 if d.get(c) is None else int(d[c]) for d in self.docs], dtype=np.int64)]
+                got[c] = [np.array([-1 if d.get(c) is None else _whole(self.key, c, d[c]) for d in self.docs], dtype=np.int64)]
         else:
             for f in parts:
                 t = f.read(columns=need)
                 for c in need:
                     col = t.column(c)
-                    if str(col.type) != "int64":
+                    if str(col.type) == "int64":
+                        got[c].append(col.fill_null(-1).to_numpy())
+                    elif str(col.type) == "double" and c in pcols:        # a place stored as a decimal: whole numbers only
+                        v = col.to_numpy(zero_copy_only=False)
+                        empty = np.isnan(v)
+                        if (v[~empty] != np.floor(v[~empty])).any():
+                            raise ValueError(f"{self.key}.{c}: a place that is not a whole number")
+                        got[c].append(np.where(empty, -1, np.where(empty, 0, v)).astype(np.int64))
+                    else:
                         raise ValueError(f"{self.key}.{c}: not whole nanoseconds or positions (type {col.type})")
-                    got[c].append(col.fill_null(-1).to_numpy())
         arr = {c: np.concatenate(v) for c, v in got.items()}
-        pos = arr[e["pos"]] if e["pos"] else None
+        pos = None
+        for c in pcols:                     # two places: the later of the two; one of them empty: no place
+            pos = arr[c] if pos is None else np.where((pos >= 0) & (arr[c] >= 0), np.maximum(pos, arr[c]), -1)
         t = None
         for c in tcols:
             t = arr[c] if t is None else np.where((t >= 0) & (arr[c] >= 0), np.maximum(t, arr[c]), -1)
+        for c in later:                     # the later of the two where it is filled; an empty cell leaves the first time standing
+            t = np.where((t >= 0) & (arr[c] > t), arr[c], t)
         if pos is not None:
             self.pos = pos.astype(np.int32) if pos.max(initial=0) < 2**31 else pos
         if e["via_rows"]:
