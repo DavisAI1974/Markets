@@ -20,6 +20,7 @@ from tools.kgraph.store import GraphStore
 from .realrecords import WORK, data_root, scratch_markets_data
 
 AT = "d83c0398"
+NOW = "b8d37514"          # the commit reviewer 994 read the graph at: its figures for the quotes that run over a line end are of this graph
 PLATFORM = "/home/user/paper-trading-platform"
 
 
@@ -32,6 +33,39 @@ def world(tmp_path_factory):
     store = GraphStore(root, graph_dir=g)
     dirs = extract.repo_dirs(root, None, PLATFORM if Path(PLATFORM).exists() else None)
     return store, dirs, root
+
+
+@pytest.fixture(scope="module")
+def now(tmp_path_factory):
+    base = tmp_path_factory.mktemp("now")
+    root = scratch_markets_data(base, NOW, (WORK, "graph"))
+    g = base / "graphcopy"
+    shutil.copytree(root / "graph", g)
+    return GraphStore(root, graph_dir=g), extract.repo_dirs(root, None, PLATFORM if Path(PLATFORM).exists() else None), root
+
+
+def test_a_quote_that_runs_over_a_line_end_is_found_and_no_claim_is_given_a_reason_that_is_not_known(now):
+    """Reviewer 994, section 3. The exact search stays first; only a quote that is nowhere by it is looked for with every run of white space one space (as
+    grounding reads a quote). His figures for the 1,704 quotes the exact search finds nowhere: 933 not there, 751 there once, 20 more than once; of the 751,
+    87 inside a range the one file names: 32 measurements to be marked, 18 his or naming him, 37 of other kinds."""
+    store, dirs, root = now
+    d = research_home.due(store, dirs)
+    dec_text = extract.git_text(root, "81ea0221", research_home.DEC)
+    dec = source_node("markets-data", root, research_home.DEC)["id"]
+    nowhere = {c["id"] for c in store.nodes("Claim") if c["attrs"].get("source") == dec and not str(c["attrs"].get("source_commit", "")).startswith("81ea0221")
+               and c["attrs"]["quote"] not in dec_text}
+    assert len(nowhere) == 1704
+    lost = {x["claim"]: x["why"] for x in d["not_located"]}
+    not_there = [c for c in nowhere if c in lost and lost[c].startswith("its quote is not in the decisions file")]
+    several = [c for c in nowhere if c in lost and lost[c].startswith("its quote stands in ")]
+    assert (len(not_there), len(nowhere) - len(lost.keys() & nowhere), len(several)) == (933, 751, 20)
+    marked = {m["claim"] for m in d["marks"]}
+    left = {x["claim"]: x["left_for"] for x in d["left"]}
+    assert (len(marked & nowhere), sum(1 for c in nowhere if left.get(c) in ("said_by_greg", "names_greg")),
+            sum(1 for c in nowhere if left.get(c) in ("decision", "kind"))) == (32, 18, 37)
+    assert {"claim:e04c81af7e3d", "claim:7654245f3a1a", "claim:3daf75b89126", "claim:32dc49ebde1f", "claim:289af0302c5e"} <= marked
+    assert not any("written after" in w for w in lost.values())
+    print("marked", len(d["marks"]), "left", len(d["left"]), "not located", len(lost))
 
 
 def stand_in_read(store, dirs):
@@ -73,8 +107,8 @@ def test_g_one_the_counts_marked_and_left_by_document_and_nothing_of_greg_is_mar
     assert not {m["claim"] for m in d["marks"]} & {g["claim"] for g in d["left"]}
     assert all(m["entries"] for m in d["marks"] if m["document"].endswith("ROOT_GAMEPLAN_DECISIONS.md"))   # each DEC mark names the entry its range stands in
     assert d["home"]["dec_commit"] == "81ea0221" and d["home"]["pointers"] >= 40
-    assert {x["why"].split(" (")[0][:40] for x in d["not_located"]} <= {"its quote is not in the decisions file as it stood at 81ea0221"[:40],
-                                                                       "its quote stands in more than one place of the decisions file as it stood at 81ea0221"[:40]}
+    assert all(x["why"].startswith(("its quote is not in the decisions file as it stood at 81ea0221 by the exact search",
+                                    "its quote stands in ")) and "written after" not in x["why"] for x in d["not_located"])
     print({k: v for k, v in docs.items()}, "left", len(d["left"]), "not located", len(d["not_located"]))
 
 

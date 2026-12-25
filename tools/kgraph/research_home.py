@@ -13,7 +13,8 @@ WHICH CLAIMS, decided from the files themselves (no list is typed here):
   (b) every claim of the decisions file whose source lines fall inside one line range the one file names as an entry's origin (`Record: DEC L10396-10491,
       L10500-10553` and the like: every `DEC L<a>-<b>` and `DEC L<a>`, and the `L<c>-<d>` after it in the same list), the lines read as they stood at the
       commit the one file names for them (`line numbers as of markets-data <commit>`): a claim read at that commit uses its own lines; a claim read at
-      another is found there by its quote (whole, once); a claim not found once is listed, not marked.
+      another is found there by its quote, whole and once: by the exact search, and only where the quote is nowhere by it, with every run of white space
+      on both sides one space (a quote that runs over a line end); a claim not found once is listed, not marked.
   NEVER MARKED (left, listed with the reason, and in every text as it is): a claim whose `said_by` names Greg in any form, or whose text or quote names him, or
   whose kind is a decision; and every claim whose kind is not a RESULT: only `measurement` is taken as one.
 
@@ -35,7 +36,7 @@ from collections import Counter
 from pathlib import Path
 
 from . import schema
-from .extract import git_text, repo_dirs, source_node
+from .extract import _norm, git_text, repo_dirs, source_node
 from .sources import code_stamp, link
 from .store import GraphStore
 
@@ -94,14 +95,34 @@ def _flat(text_lines: list[str]):
     return text, starts
 
 
-def _place_of(quote: str, text: str, starts: list[int]) -> tuple[int, int] | None:
-    """The lines a quote stands on in a text, found whole and ONCE (exact); None when it is found no time or more than once."""
-    if not quote:
-        return None
-    k = text.find(quote)
-    if k < 0 or text.find(quote, k + 1) >= 0:
-        return None
-    return bisect.bisect_right(starts, k), bisect.bisect_right(starts, k + len(quote) - 1)
+def _spaced(text_lines: list[str]):
+    """The same file with every run of white space, line ends and indents among them, one space (extract._norm, as `grounding` reads a quote):
+    (the text, where each line that holds anything starts in it, those lines' numbers)."""
+    nums = [n for n, l in enumerate(text_lines, 1) if _norm(l)]
+    text, starts = _flat([_norm(text_lines[n - 1]) for n in nums])
+    return text.replace("\n", " "), starts, nums
+
+
+def _places(quote: str, text: str) -> list[int]:
+    """Every point of a text the quote begins at."""
+    out, k = [], text.find(quote) if quote else -1
+    while k >= 0:
+        out.append(k)
+        k = text.find(quote, k + 1)
+    return out
+
+
+def _place_of(quote: str, exact, spaced) -> tuple[tuple[int, int] | None, int, str]:
+    """(the lines a quote stands on, how many times it is found, by which search). The exact search comes first; only a quote that is NOWHERE by it is
+    looked for with white space collapsed on both sides (a quote that runs over a line end). The lines are told only when it is found ONCE."""
+    for by, (text, starts, nums), q in (("the exact search", exact, quote), ("white space collapsed", spaced, _norm(quote))):
+        at = _places(q, text)
+        if at:
+            break
+    if len(at) != 1:
+        return None, len(at), by
+    first, last = (bisect.bisect_right(starts, k) - 1 for k in (at[0], at[0] + len(q) - 1))
+    return (nums[first], nums[last]), 1, by
 
 
 RESULT_KINDS = ("measurement",)     # a counted or measured figure, with its units and what it was measured on: a RESULT. Every other kind is left (below).
@@ -155,26 +176,26 @@ def due(store: GraphStore, dirs: dict) -> dict:
             heads[src["id"]] = path
     # (b) the decisions file's claims inside a pointer's range
     dec_src = source_node("markets-data", root, DEC)["id"]
-    dec_text = dec_flat = dec_starts = None
+    exact = spaced = None
     if dec_commit and pointers:
-        dec_text, dec_starts = _flat(git_text(root, dec_commit, DEC).splitlines())
+        dec_lines = git_text(root, dec_commit, DEC).splitlines()
+        exact = (*_flat(dec_lines), range(1, len(dec_lines) + 1))
+        spaced = _spaced(dec_lines)
     per_doc: dict[str, int] = {}
     for c in claims:
         a = c["attrs"]
         sid = a.get("source")
         if sid in heads:
             row = {"claim": c["id"], "document": heads[sid], "why": "its document carries the head line " + HEAD_LINE, "entries": []}
-        elif sid == dec_src and dec_text is not None:
+        elif sid == dec_src and exact is not None:
             if str(a.get("source_commit", "")).startswith(dec_commit[:7]):
                 place = (a["line_start"], a["line_end"])
             else:
-                place = _place_of(a.get("quote") or "", dec_text, dec_starts)
+                place, times, by = _place_of(a.get("quote") or "", exact, spaced)
             if place is None:
-                q = a.get("quote") or ""
-                n_at = dec_text.count(q) if q else 0
                 not_located.append({"claim": c["id"], "document": DEC,
-                                    "why": (f"its quote stands in more than one place of the decisions file as it stood at {dec_commit}, so its place there is not told" if n_at > 1
-                                            else f"its quote is not in the decisions file as it stood at {dec_commit} (it was written after, so no pointer of the one file names it)")})
+                                    "why": (f"its quote stands in {times} places of the decisions file as it stood at {dec_commit} ({by}), so its place there is not told" if times
+                                            else f"its quote is not in the decisions file as it stood at {dec_commit} by the exact search or with white space collapsed")})
                 continue
             inside = [p for p in pointers if p[0] <= place[0] and place[1] <= p[1]]
             if not inside:
