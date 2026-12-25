@@ -493,6 +493,17 @@ def test_an_empty_outside_roster_is_refused_with_what_it_needs(scratch, paper, c
 # stamped before the run started. The wall clocks are auditor 998's (AUDIT_RUN_998.md, 994, 996, 997) and the main
 # session's own count on the kept transcripts (999, 1000, 1001), written here as numbers.
 CARRIED = {994: 307552, 996: 297105, 997: 311077, 999: 387014, 1000: 338808, 1001: 737569}
+# a kept transcript grows when its run is sent on (run 1000's did, by b38b5717), and its end moves with it: the wall clock
+# of each is held on the file as markets-data held it at the commit named here
+KEPT_AT = {994: "9f2a1b40", 996: "e3387330", 997: "e3387330", 999: "d7eee51d", 1000: "9cc00ac2", 1001: "ec8652b2"}
+
+
+def _kept_then(run, dest):
+    """Run's kept transcript as it was at KEPT_AT[run], written to `dest`."""
+    r = subprocess.run(["git", "-C", str(data_root()), "show", f"{KEPT_AT[run]}:{PAPER}/transcripts/run-{run:04d}.jsonl.gz"],
+                       capture_output=True, check=True)
+    dest.write_bytes(r.stdout)
+    return dest
 
 
 def _first_user_line(path):
@@ -503,10 +514,12 @@ def _first_user_line(path):
 
 
 @pytest.mark.parametrize("run", sorted(CARRIED))
-def test_the_start_is_the_first_user_lines_stamp_not_a_carried_messages(paper, run):
-    t = paper / f"transcripts/run-{run:04d}.jsonl.gz"
+def test_the_start_is_the_first_user_lines_stamp_not_a_carried_messages(paper, run, tmp_path):
+    t = _kept_then(run, tmp_path / f"run-{run:04d}.jsonl.gz")
     f = run_record.figures_of(run_record._read_bytes(t))
     assert f["wall_clock_ms"] == CARRIED[run]
+    # the file as it stands now starts at the same stamp
+    assert run_record.figures_of(run_record._read_bytes(paper / f"transcripts/run-{run:04d}.jsonl.gz"))["first"] == f["first"]
     assert run_record._ts(f["first"]) == run_record._ts(_first_user_line(t)["timestamp"])
     assert f["start_taken_from"] == "the first user message"
 
@@ -610,6 +623,8 @@ def corrected(tmp_path_factory):
     rec = d / PAPER / "agent-runs.jsonl"
     rec.write_bytes(r.stdout)
     shutil.copytree(root / PAPER / "transcripts", d / PAPER / "transcripts")
+    for n in CARRIED:
+        _kept_then(n, d / PAPER / "transcripts" / f"run-{n:04d}.jsonl.gz")
 
     def run(*argv):
         out = io.StringIO()
