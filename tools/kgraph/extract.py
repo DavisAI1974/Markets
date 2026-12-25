@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -723,12 +724,22 @@ def _prepare_piece(dirs, piece) -> dict:
         # The file has changed since the brief was cut (the decisions file is added to all the
         # time). The read is checked against the file AS IT STOOD when it was cut, and each claim
         # says which wording it was read from. The grounding check reads the words again later.
-        try:
-            read_at = git(dirs[repo], "rev-parse", "--verify", "-q", cut_at + "^{commit}")
-            lines = git_text(dirs[repo], read_at, rel).splitlines()
-        except RuntimeError:
+        # each failure gets its own reason: a commit the checkout lacks (git says nothing and returns 1), a commit git
+        # cannot read, and a file that cannot be read at a commit it does hold
+        r = subprocess.run(["git", "-C", str(dirs[repo]), "rev-parse", "--verify", "-q", cut_at + "^{commit}"],
+                           capture_output=True, text=True)
+        if r.returncode == 1 and not r.stderr.strip():
             raise schema.Refused(f"the brief of {rel} was cut at commit {cut_at}, which this checkout of {repo} "
                                  f"{CUT_AT_NOT_HELD}")
+        if r.returncode != 0:
+            raise schema.Refused(f"the brief of {rel} was cut at commit {cut_at}, which git could not read in this "
+                                 f"checkout of {repo}: {r.stderr.strip()}")
+        read_at = r.stdout.strip()
+        try:
+            lines = git_text(dirs[repo], read_at, rel).splitlines()
+        except RuntimeError as e:
+            raise schema.Refused(f"the brief of {rel} was cut at commit {cut_at}, which this checkout of {repo} holds, "
+                                 f"but the file cannot be read at it: {e}")
     return {"piece": piece, "sid": sid, "repo": repo, "rel": rel, "first": first, "last": last,
             "src": src, "read_at": read_at, "lines": lines}
 

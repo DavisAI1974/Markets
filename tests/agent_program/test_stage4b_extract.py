@@ -11,7 +11,7 @@ from tools.kgraph import extract, ingest_agent_runs, schema
 from tools.kgraph.sources import says_commit_not_held
 from tools.kgraph.store import GraphStore
 
-from .realrecords import PAPER, WORK, piece_commit_held, scratch_markets_data
+from .realrecords import PAPER, WORK, data_root, piece_commit_held, scratch_markets_data
 
 # markets-data commit these checks read the record at: agent-runs.jsonl, the kept reads, the handoffs and the decisions file as they stood when the
 # five reading scouts of the thirty-seventh session were recorded (the live working copy is added to all day and is never read here)
@@ -111,6 +111,23 @@ def test_a_read_needs_its_run_and_the_file_as_it_was_cut(loaded):
     with pytest.raises(schema.Refused, match="does not have"):          # a commit that never was
         extract.load_result(store, dirs, stale, RUN)
     assert store.nodes("Claim") == []
+
+
+def test_a_file_that_was_not_yet_there_at_a_held_commit_is_not_said_to_be_a_commit_the_checkout_lacks(md):
+    """Each failure has its own reason. The file of all research did not yet exist at f9c4212ab7 of markets-data, a commit the
+    checkout holds; the refusal must say so, and `says_commit_not_held` must not read it as a missing commit."""
+    root = data_root()
+    rel = f"{WORK}/ALL_RESEARCH_IN_ONE_PLACE.md"
+    held = "f9c4212ab7"
+    assert subprocess.run(["git", "-C", str(root), "cat-file", "-e", held + "^{commit}"]).returncode == 0
+    assert subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{held}:{rel}"], capture_output=True).returncode != 0
+    with pytest.raises(schema.Refused) as e:
+        extract._prepare_piece({"markets-data": root}, {"piece": f"src:markets-data:{rel}@{held}#L1-L2"})
+    assert "holds, but the file cannot be read at it" in str(e.value) and rel in str(e.value)
+    assert not says_commit_not_held(str(e.value))
+    with pytest.raises(schema.Refused) as e:                              # a commit that never was is still the other reason
+        extract._prepare_piece({"markets-data": root}, {"piece": f"src:markets-data:{rel}@0000000000#L1-L2"})
+    assert says_commit_not_held(str(e.value))
 
 
 def test_a_read_of_a_file_that_has_since_grown_is_checked_against_the_file_as_it_was_read(tmp_path, md):
