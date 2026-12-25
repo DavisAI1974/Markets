@@ -122,6 +122,13 @@ unchanged.
   to lift (a model's longest answer, a tool that returns only part of a long file), the work is shaped so nothing is lost to it: one piece an answer, a long
   file read to its end by its parts, and an answer that was cut off is never taken as whole and never lets an older one stand in its place: the piece is read
   again.
+- **THE TRADING PLAN FIRST, ON THE TRADES WE CAN ALREADY CALL (Greg, 2026-12-25, thirty-ninth session: "just focus on the trades that we can already predict and get a functioning
+  trading plan going with the hundreds of trades that we are good with. That and finish any tickets to get the new agent plan finish so we can start trading ASAP").** THE ORDER OF
+  THE WORK FROM NOW: (1) a functioning trading plan built on the trades the found pieces already call (the stacks' cells with a lean, read in a form KNOWN AT THE TICK, a lean found on
+  one trade day and tried on the others); the trades they do not call are SKIPPED, not researched first; (2) the tickets that finish the agent plan, so trading can start. The research
+  on what the stacks leave unexplained (N-17, N-16, the stacking made again) is SET DOWN WHERE IT STANDS and is taken up after, from the ledger. This comes before "RESEARCH FIRST" and
+  "the order of the work" of the rules above where they differ. NOT TOUCHED: no run of any kind without his go; the guard against knowing ahead wherever trading is simulated or run;
+  gross only; valid is not proven (provisional until live); trade day 2023-10-18 unseen until he says; his pauses; how the decider picks is his.
 - **NOTHING IS DONE TWICE (Greg, 2026-12-25, thirty-ninth session: "Make a note of what we have done and make sure next sessions don't repeat the tests or readings unless
   something changes. We have to be efficient going forward").** THE LEDGER: markets-data `tasks/family-research-20261022/research-union-current/WHAT_IS_DONE_AND_IS_NOT_DONE_AGAIN.md`.
   IT IS READ FIRST BY A SESSION, before anything else. A check (a test), a reading (of a document, by the session or by a reader) and a run on stored files is done ONCE; its line
