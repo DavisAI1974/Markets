@@ -612,10 +612,23 @@ class GoRefused(Exception):
 TEST_DAY = dt.date(2023, 10, 18)          # the test's trade day: unseen until Greg says
 
 
-def refuse_the_test_day(trade_day: dt.date) -> None:
+def refuse_the_test_day(trade_day) -> None:
     """Trade day 2023-10-18 is refused by its PARSED date (WIRING_BUILD_PLAN C2), before the engine is loaded, a row is read,
-    a path is built or a folder made, with or without a go file."""
-    if trade_day == TEST_DAY:
+    a path is built or a folder made, with or without a go file. A date, a datetime or the date as text is read to its date;
+    what cannot be read as a date is refused too (it never passes by not being understood)."""
+    day = None
+    if isinstance(trade_day, dt.datetime):
+        day = trade_day.date()
+    elif isinstance(trade_day, dt.date):
+        day = trade_day
+    elif isinstance(trade_day, str):
+        try:
+            day = dt.date.fromisoformat(trade_day.strip())
+        except ValueError:
+            pass
+    if day is None:
+        raise SystemExit(f"refused: the trade day {trade_day!r} cannot be read as a date: nothing is read, loaded or made for it")
+    if day == TEST_DAY:
         raise SystemExit(f"refused: trade day {TEST_DAY.isoformat()} is the test and unseen until Greg says: nothing is read, "
                          "loaded or made for it")
 
