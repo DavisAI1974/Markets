@@ -157,12 +157,18 @@ def due(store: GraphStore, dirs: dict) -> dict:
     marks, left, not_located = [], [], []
     # (a) the documents that carry the head line
     heads, skipped, gone = {}, [], []
+    unchecked: dict[str, list[int]] = {}     # repository not checked out -> [its sources, their claims]
     stands = Counter(c["attrs"].get("source") for c in claims)     # how many claims stand on each document: said for every document passed over
     for src in store.nodes("Source"):
         a = src["attrs"]
         parts = src["id"].split(":", 2)
         repo, path = (parts[1], a.get("path")) if len(parts) == 3 else (None, None)
-        if not repo or not path or repo not in dirs or src["id"] == home["id"]:
+        if src["id"] == home["id"]:
+            continue
+        if not repo or not path or repo not in dirs:
+            name = "markets-data@..." if str(repo).startswith("markets-data@") else repo if repo and path else "no repository or path in its record"
+            n = unchecked.setdefault(name, [0, 0])
+            n[0], n[1] = n[0] + 1, n[1] + stands[src["id"]]
             continue
         if not (Path(dirs[repo]) / path).exists():
             gone.append({"passed_over": "path not there", "document": path, "source": src["id"], "claims": stands[src["id"]],
@@ -215,7 +221,10 @@ def due(store: GraphStore, dirs: dict) -> dict:
         per_doc[row["document"]] = per_doc.get(row["document"], 0) + 1
     greg = [x for x in left if x["left_for"] in ("said_by_greg", "names_greg")]
     return {"marks": marks, "left": left, "greg": greg, "not_located": not_located, "documents": per_doc, "skipped_documents": skipped, "gone_documents": gone,
-            "outside_ranges": outside,
+            "outside_ranges": outside, "no_source": sum(1 for c in claims if not c["attrs"].get("source")),
+            "unchecked_repositories": [{"passed_over": "repository not checked out", "repository": k, "sources": v[0], "claims": v[1],
+                                        "why": "its documents are not read for the head line: the repository is not checked out here"}
+                                       for k, v in sorted(unchecked.items())],
             "home": {"source": home["id"], "commit": home["attrs"]["commit"], "dec_commit": dec_commit, "pointers": len(pointers)}}
 
 
@@ -240,7 +249,8 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
     if list_to is not None:
         body = "".join(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n" for m in d["marks"] + [{**g, "left": True} for g in d["left"]]
                        + [{**x, "left": True} for x in d["not_located"]] + d["skipped_documents"] + d["gone_documents"]
-                       + [{"passed_over": "outside every range", "document": DEC, "claims": d["outside_ranges"], "why": _outside_why(d["home"]["dec_commit"])}])
+                       + [{"passed_over": "outside every range", "document": DEC, "claims": d["outside_ranges"], "why": _outside_why(d["home"]["dec_commit"])}]
+                       + d["unchecked_repositories"] + [{"passed_over": "no source", "claims": d["no_source"], "why": NO_SOURCE_WHY}])
         folder = Path(list_to)
         folder.mkdir(parents=True, exist_ok=True)
         files = sorted(folder.glob("research-home-marks-*.jsonl"), key=lambda p: int(re.search(r"-(\d+)\.jsonl$", p.name).group(1)))
@@ -253,7 +263,10 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
             "left_by_document": {doc: sum(1 for x in d["left"] if x["document"] == doc) for doc in {x["document"] for x in d["left"]}}, "not_located": len(d["not_located"]),
             "written": res, "list": str(listed) if listed else None, "home_claims": n,
             "skipped_documents": d["skipped_documents"], "gone_documents": d["gone_documents"],
-            "outside_ranges": d["outside_ranges"], "home": d["home"]}
+            "outside_ranges": d["outside_ranges"], "home": d["home"], "unchecked_repositories": d["unchecked_repositories"], "no_source": d["no_source"]}
+
+
+NO_SOURCE_WHY = "a claim that names no document: neither rule can reach it"
 
 
 def _outside_why(dec_commit: str | None) -> str:
@@ -263,9 +276,12 @@ def _outside_why(dec_commit: str | None) -> str:
 def _print_passed_over(d: dict) -> None:
     """One line for each thing passed over: a document whose head was not read, and the claims no rule reaches."""
     for x in d["skipped_documents"]:
-        print(f"skipped, not read for the head line  {x['document']} ({x['claims']} claims): {x['why']}")
+        print(f"skipped, not read for the head line  {x['source']} ({x['claims']} claims): {x['why']}")     # the source's id names its repository
     for x in d["gone_documents"]:
-        print(f"path not there  {x['document']} ({x['claims']} claims): {x['why']}")
+        print(f"path not there  {x['source']} ({x['claims']} claims): {x['why']}")
+    for x in d["unchecked_repositories"]:
+        print(f"repository not checked out  {x['repository']} ({x['sources']} sources, {x['claims']} claims): {x['why']}")
+    print(f"no source  ({d['no_source']} claims): {NO_SOURCE_WHY}")
     print(f"outside every range  {DEC} ({d['outside_ranges']} claims): {_outside_why(d['home']['dec_commit'])}")
     print(f"{len(d['skipped_documents'])} documents skipped, {len(d['gone_documents'])} whose path is not there")
 

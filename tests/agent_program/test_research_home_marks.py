@@ -176,12 +176,13 @@ def test_a_document_whose_path_is_gone_has_a_line_of_its_own_printed_by_list_and
     monkeypatch.setattr(research_home, "mark", lambda *a: {"by_document": {}, "left_by_document": {}, "marked": 0, "not_located": 0, "written": {}, "list": None,
                                                          "left_by_reason": {k: 0 for k in ("said_by_greg", "names_greg", "decision", "kind")},
                                                          "skipped_documents": d["skipped_documents"], "gone_documents": d["gone_documents"],
-                                                         "outside_ranges": d["outside_ranges"], "home": d["home"]})
+                                                         "outside_ranges": d["outside_ranges"], "home": d["home"],
+                                                         "unchecked_repositories": d["unchecked_repositories"], "no_source": d["no_source"]})
     for verb in ("list", "mark"):
         assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), verb]) == 0
         out = capsys.readouterr().out.splitlines()
         for x in d["gone_documents"]:
-            assert sum(1 for l in out if l.startswith(f"path not there  {x['document']} ({x['claims']} claims)")) == 1, (verb, x["document"])
+            assert sum(1 for l in out if l.startswith(f"path not there  {x['source']} ({x['claims']} claims)")) == 1, (verb, x["document"])
         assert f"0 documents skipped, {len(gone)} whose path is not there" in out
     real = [x for x in d["gone_documents"] if x["source"].startswith("src:markets-data:")
             and subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{AT}:{x['document']}"], capture_output=True).returncode != 0]
@@ -246,6 +247,49 @@ def test_the_claims_located_outside_every_range_are_counted_printed_and_listed(w
         out = capsys.readouterr().out.splitlines()
         assert sum(1 for l in out if l.startswith(f"outside every range  {research_home.DEC} ({n} claims): ")) == 1, verb
     print("outside every range:", n)
+
+
+def _unchecked(store, dirs):
+    """The Sources whose repository is not checked out, by repository (the root-rows and paper-runs branch names of markets-data as one), each with its count of
+    sources and of claims: counted here, not asked of the code."""
+    claims = {}
+    for c in store.nodes("Claim"):
+        claims[c["attrs"].get("source")] = claims.get(c["attrs"].get("source"), 0) + 1
+    out = {}
+    for src in store.nodes("Source"):
+        repo = src["id"].split(":", 2)[1]
+        if repo not in dirs:
+            name = "markets-data@..." if repo.startswith("markets-data@") else repo
+            n, m = out.get(name, (0, 0))
+            out[name] = (n + 1, m + claims.get(src["id"], 0))
+    return out
+
+
+def test_every_source_of_a_repository_not_checked_out_and_every_claim_with_no_source_has_a_line(world, marked, monkeypatch, capsys):
+    store, dirs, root = world
+    without = {k: v for k, v in dirs.items() if k != "paper-trading-platform"}          # as the program runs where no platform is found
+    d = research_home.due(store, without)
+    want = _unchecked(store, without)
+    assert {"paper-trading-platform", "markets-data@...", "link"} <= set(want) and want["paper-trading-platform"][1] > 0
+    assert {x["repository"]: (x["sources"], x["claims"]) for x in d["unchecked_repositories"]} == want and len(d["unchecked_repositories"]) == len(want)
+    sources = {s["id"] for s in store.nodes("Source")}
+    assert all(c["attrs"].get("source") in sources for c in store.nodes("Claim") if c["attrs"].get("source"))      # a claim's source is a Source, or it has none
+    none = sum(1 for c in store.nodes("Claim") if not c["attrs"].get("source"))
+    assert none > 0 and d["no_source"] == none
+    lines = [json.loads(l) for l in marked["files"][0].read_text(encoding="utf-8").splitlines()]
+    at_mark = _unchecked(store, dirs)
+    assert {x["repository"]: (x["sources"], x["claims"]) for x in lines if x.get("passed_over") == "repository not checked out"} == at_mark
+    assert [x["claims"] for x in lines if x.get("passed_over") == "no source"] == [none]
+    assert marked["r"]["unchecked_repositories"] == marked["d"]["unchecked_repositories"] and marked["r"]["no_source"] == none
+    monkeypatch.setattr(research_home, "due", lambda *a: d)
+    monkeypatch.setattr(research_home, "mark", lambda *a: {**marked["r"], "unchecked_repositories": d["unchecked_repositories"]})
+    for verb in ("list", "mark"):
+        assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), verb]) == 0
+        out = capsys.readouterr().out.splitlines()
+        for name, (n, m) in want.items():
+            assert sum(1 for l in out if l.startswith(f"repository not checked out  {name} ({n} sources, {m} claims): ")) == 1, (verb, name)
+        assert sum(1 for l in out if l.startswith(f"no source  ({none} claims): ")) == 1, verb
+    print("not checked out:", want, "no source:", none)
 
 
 def test_g_one_every_marked_claim_is_still_followed_by_grounding_to_its_file_and_line(world, marked):
@@ -339,7 +383,7 @@ def test_a_document_that_cannot_be_read_is_printed_as_skipped(world, monkeypatch
     assert n and [(x["document"], x["why"], x["claims"]) for x in d["skipped_documents"]] == [(path, "change: not readable", n)]
     assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), "list"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert f"skipped, not read for the head line  {path} ({n} claims): change: not readable" in out
+    assert f"skipped, not read for the head line  src:markets-data:{path} ({n} claims): change: not readable" in out
     assert any(l.startswith("1 documents skipped, ") for l in out)
 
 
