@@ -35,8 +35,13 @@ another run after that. Otherwise two different numbers there, or none, mean it 
 a run named later in the brief does not count. `report` keeps every hand-back and drops nothing. `keep` never
 writes over a kept file. A correcting line keeps the earlier line's `tokens_reported` unless it is given again.
 
-TWO WALL CLOCKS EXIST: lines of the earlier session took the harness's own duration; `append` writes the
-transcript's first-to-last timestamps. `missing` does not name a difference within 1,000 ms, and names more.
+THE BRIEF AND THE START: the brief is the content of the first line whose message role is user, and the run starts at
+that line's stamp. Lines before it (messages of the main session carried into the run) are not in the wall clock. The
+run ends at the latest stamp of any line. A transcript with no such line takes the earliest stamp, and `start_taken_from`
+says which.
+
+TWO WALL CLOCKS EXIST: lines of the earlier session took the harness's own duration; `append` writes the time from that
+start to that end. `missing` does not name a difference within 1,000 ms, and names more.
 
 WHAT CODE CANNOT HOLD: the runs of earlier sessions (1 to 106) cannot be filled from this machine;
 their transcripts were never kept. That is why `keep` exists: from now on a run's transcript is saved
@@ -95,9 +100,12 @@ def _ts(s: str) -> datetime:
 
 def figures_of(raw: bytes) -> dict:
     lines, bad = _split(raw)
+    # the brief is the first line whose message role is user, and the run starts at that line's stamp: a transcript often
+    # begins with messages of the main session carried into the run (`queued_command` attachments), each stamped earlier
+    asked = next((d for d in lines if (d.get("message") or {}).get("role") == "user"), None)
     brief = ""
-    if lines:
-        c = (lines[0].get("message") or {}).get("content")
+    if asked or lines:
+        c = ((asked or lines[0]).get("message") or {}).get("content")
         brief = c if isinstance(c, str) else json.dumps(c)
     # the run is the number in the brief's OPENING: "agent run N" (any letter case) in its first 200
     # characters; two different numbers there, or none, mean the transcript names no run
@@ -149,7 +157,11 @@ def figures_of(raw: bytes) -> dict:
     written = sum(u.get("cache_creation_input_tokens", 0) for u in usage.values())
     read = sum(u.get("cache_read_input_tokens", 0) for u in usage.values())
     out = sum(u.get("output_tokens", 0) for u in usage.values())
-    first, last = (min(stamps), max(stamps)) if stamps else (None, None)
+    if asked and asked.get("timestamp"):
+        first, start_taken_from = _ts(asked["timestamp"]), "the first user message"
+    else:
+        first, start_taken_from = min(stamps, default=None), "the earliest stamp: no user message with a stamp found"
+    last = max(stamps, default=None)
     wall = round((last - first).total_seconds() * 1000) if first else None
     iso = lambda t: t.isoformat().replace("+00:00", "Z") if t else None
     return {
@@ -160,9 +172,9 @@ def figures_of(raw: bytes) -> dict:
         "input_tokens_cache_read": read, "output_tokens": out,
         "input_tokens": fresh + written + read, "model_replies": len(usage),
         "tool_calls": len(others), "hand_backs": len(hand_backs), "sub_agent_calls": len(subs),
-        "first": iso(first), "last": iso(last), "wall_clock_ms": wall,
+        "first": iso(first), "last": iso(last), "wall_clock_ms": wall, "start_taken_from": start_taken_from,
         **({"unparsed_lines": len(bad), "unparsed_line_numbers": [n for n, _ in bad]} if bad else {}), "_unparsed": bad,
-        "_sha256": hashlib.sha256(raw).hexdigest(), "_hand_backs": hand_backs, "_text_before_last_hand_back": text_before_hb, "_texts": texts, "_lines": lines,
+        "_sha256": hashlib.sha256(raw).hexdigest(), "_hand_backs": hand_backs, "_text_before_last_hand_back": text_before_hb, "_texts": texts, "_lines": lines, "_brief": brief,
     }
 
 

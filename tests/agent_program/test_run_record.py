@@ -488,6 +488,51 @@ def test_an_empty_outside_roster_is_refused_with_what_it_needs(scratch, paper, c
     assert rec.read_text() == before
 
 
+# ---- a run's brief is the first user message and its start is that line's stamp (auditor 998's find) ----------
+# The six transcripts begin with `queued_command` attachments, messages of the main session carried into the run, each
+# stamped before the run started. The wall clocks are auditor 998's (AUDIT_RUN_998.md, 994, 996, 997) and the main
+# session's own count on the kept transcripts (999, 1000, 1001), written here as numbers.
+CARRIED = {994: 307552, 996: 297105, 997: 311077, 999: 387014, 1000: 338808, 1001: 737569}
+
+
+def _first_user_line(path):
+    for l in gzip.decompress(path.read_bytes()).decode().splitlines():
+        d = json.loads(l)
+        if (d.get("message") or {}).get("role") == "user":
+            return d
+
+
+@pytest.mark.parametrize("run", sorted(CARRIED))
+def test_the_start_is_the_first_user_lines_stamp_not_a_carried_messages(paper, run):
+    t = paper / f"transcripts/run-{run:04d}.jsonl.gz"
+    f = run_record.figures_of(run_record._read_bytes(t))
+    assert f["wall_clock_ms"] == CARRIED[run]
+    assert run_record._ts(f["first"]) == run_record._ts(_first_user_line(t)["timestamp"])
+    assert f["start_taken_from"] == "the first user message"
+
+
+@pytest.mark.parametrize("run", sorted(CARRIED))
+def test_the_brief_is_the_first_user_message_not_a_carried_one(paper, run):
+    # each of the six opens "You are <role> run N": none says "agent run N", so nothing is asserted of the run the brief names
+    f = run_record.figures_of(run_record._read_bytes(paper / f"transcripts/run-{run:04d}.jsonl.gz"))
+    brief = f.get("_brief", "")
+    assert brief.startswith("You are ") and f"run {run}" in brief[:200]
+
+
+def test_a_transcript_that_begins_with_its_brief_gives_the_figures_of_its_kept_line(paper):
+    # run 913's kept transcript: its first line is the user's brief (read by hand); the figures are its kept line's
+    t = paper / "transcripts/run-0913.jsonl.gz"
+    first = json.loads(gzip.decompress(t.read_bytes()).decode().splitlines()[0])
+    assert first["message"]["role"] == "user" and first["message"]["content"].startswith("You are REVIEWER RUN 913")
+    line = _newest(paper / "agent-runs.jsonl", 913)
+    f = run_record.figures_of(run_record._read_bytes(t))
+    for k in ("wall_clock_ms", "input_tokens", "input_tokens_fresh", "input_tokens_cache_written", "input_tokens_cache_read",
+              "output_tokens", "model_replies", "tool_calls", "hand_backs", "sub_agent_calls"):
+        assert f[k] == line[k], k
+    assert f["first"] == line["started_at"] and f["last"] == line["ended_at"]
+    assert f["start_taken_from"] == "the first user message"
+
+
 # ---------------------------------------------------------------------------------------------------------
 # CASES THE REAL RECORD DOES NOT HOLD: each uses a real transcript or a real line of the record with exactly
 # the change named in the case's own comment
