@@ -94,8 +94,9 @@ def source_node(repo: str, repo_dir, rel_path: str, *, extra: dict | None = None
 
 
 # How a refusal says that the checkout does not hold a commit it needs: the two wordings, named here once, written by the
-# program (below, and extract._prepare_piece) and read back by `says_commit_not_held`. A file missing at a commit that IS held
-# says "is not in <repo> (clone <dir>) at commit ..." and is neither of them.
+# program (below, and extract._prepare_piece) and read back by `says_commit_not_held`. A file that cannot be read at a commit
+# that IS held is neither of them: it says "is not in <repo> (clone <dir>) at commit ..." (below) or "holds, but the file
+# cannot be read at it" (extract._prepare_piece).
 NOT_IN_CLONE = "is not in the clone of"
 CUT_AT_NOT_HELD = "does not have: make the brief again"
 

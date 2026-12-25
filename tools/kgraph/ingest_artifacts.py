@@ -16,7 +16,11 @@ WHO MADE AN ARTIFACT (`authorship`): the first of these four that holds, never g
                      characters as a whole token in its `outcome` text. A commit named in a `task`
                      text, or by a reviewer, scout or auditor, is not authorship: they read it.
   the main session's commits  the commit is in markets-data, carries a Claude-Session line of a
-                     session of the record, and its committer time lies inside that session's span
+                     session of the record, and its committer time lies inside that session's span.
+                     The span is read from each run's NEWEST line (a correcting line replaces the start it
+                     corrects); it begins at the earlier of the first run's start and the first markets-data
+                     commit of the session that added a run plan (a plan is written and committed before its
+                     run starts, and that commit is the main session's own)
   outside the agent runs      none of the above; `git_author` holds the author's name as git gives it
 Two runs naming one commit by the same step: "not settled: runs N and M both name commit <sha7>".
 PRODUCED from the run to the Artifact is written only for the first two.
@@ -227,6 +231,13 @@ def read_snapshot(data_root, dirs: dict, data_rev=None) -> dict:
                 h, t, m = chunk.strip().split("\x00", 2)
                 found = SESSION_RE.findall(m)
                 mdlog[h] = (t, found[-1] if found else None)
+    planned: dict = {}      # session -> the times of its own commits that added a run plan
+    if "markets-data" in dirs:
+        for h in git(dirs["markets-data"], "log", data_rev or "HEAD", "--diff-filter=A", "--format=%H", "--",
+                     f"{PAPER_REL}/run-plans/run-*.json").split():
+            t, sid = mdlog[h]
+            if sid and _time(t):
+                planned.setdefault(sid, []).append(_time(t))
     groups: dict = {}
     for _, d in runs.values():
         if d.get("session"):
@@ -243,7 +254,12 @@ def read_snapshot(data_root, dirs: dict, data_rev=None) -> dict:
             ts = [t for t in (_time(v[0]) for v in mdlog.values() if v[1] == sid) if t]
             how = "the first and last markets-data commits whose message ends with the session's Claude-Session line"
         if ts:
-            sessions[sid] = {"start": min(ts), "end": max(ts), "how": how}
+            start = min(ts)
+            if starts and sid in planned and min(planned[sid]) < start:
+                start = min(planned[sid])
+                how += ("; it begins at the session's first commit that added a run plan, made before its first run "
+                        "started")
+            sessions[sid] = {"start": start, "end": max(ts), "how": how}
     for sid, sp in sessions.items():      # a session whose span no later session's start follows stays open
         sp["open"] = not any(o["start"] > sp["start"] for k, o in sessions.items() if k != sid)
         if sp["open"]:

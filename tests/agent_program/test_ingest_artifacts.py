@@ -7,6 +7,7 @@ Expectations are stated from facts of the record (named in each check) or from g
 
 import contextlib
 import io
+import functools
 import json
 import os
 import re
@@ -206,12 +207,27 @@ def test_authoring_run_from_a_field_in_the_real_record(world):
     assert got["authoring_run"] == "run:0114" and got["authoring_basis"].startswith("field")
 
 
+@functools.lru_cache(maxsize=None)
+def _plan_commits(root):
+    """(committer time, session of its Claude-Session line) of every markets-data commit that added a run plan, read once."""
+    out = []
+    for chunk in git(root, "log", "--diff-filter=A", "--format=%cI%x00%B%x01", "--",
+                     f"{ingest_artifacts.PAPER_REL}/run-plans/run-*.json").split("\x01"):
+        if chunk.strip():
+            t, msg = chunk.strip().split("\x00", 1)
+            ids = re.findall(r"Claude-Session:\s*\S*?(session_[A-Za-z0-9]+)", msg)
+            out.append((t, ids[-1] if ids else None))
+    return tuple(out)
+
+
 def _expected_basis(root, runs_text, sha):
     """From the raw record text and git alone (not from ingest_artifacts): 'main' when the commit's own
     message ends with the Claude-Session line of a session of the record and its committer time is from that
-    session's first start to its latest ended_at (latest started_at where no line has one), or later while no
-    later session has a line; otherwise 'outside'."""
-    lines = [json.loads(l) for l in runs_text.splitlines() if l.strip()]
+    session's beginning to its latest ended_at (latest started_at where no line has one), or later while no
+    later session has a line; otherwise 'outside'. Each run is read from its NEWEST line (a correcting line
+    replaces what it corrects). A session with starts begins at the earlier of its first start and its first
+    commit that added a run plan."""
+    lines = list({d["run"]: d for d in (json.loads(l) for l in runs_text.splitlines() if l.strip())}.values())
     msg = git(root, "log", "-1", "--format=%B", sha)
     ids = re.findall(r"Claude-Session:\s*\S*?(session_[A-Za-z0-9]+)", msg)
     if not ids:
@@ -228,7 +244,8 @@ def _expected_basis(root, runs_text, sha):
     def start_of(k):
         st = [when(d.get("started_at")) for d in sess[k] if when(d.get("started_at"))]
         if st:
-            return min(st)
+            plans = [when(t) for t, sid_ in _plan_commits(str(root)) if sid_ == k]
+            return min(st + plans)
         own = [when(git(root, "log", "-1", "--format=%cI", h)) for h in
                git(root, "log", "--format=%H", f"--grep={k}").split()]
         return min(own) if own else None
@@ -244,6 +261,45 @@ def _expected_basis(root, runs_text, sha):
         end = max(own)
     later = any(v and v > st for k, v in starts.items() if k != sid)
     return "main" if st <= t and (t <= end or not later) else "outside"
+
+
+# The fortieth session's first run plan (run 993's) was committed nine seconds before its first run started, by the newest
+# lines of the record: the lines of f5c89c62 corrected that start from 12:13:37 to 12:25:59.9. The twenty-first session's
+# first plans (runs 157 to 161) were committed by d70527a2, before its first run too; 1189bc3a is a commit of the same
+# session made before that, which added no plan.
+CORRECTED_RECORD = "f5c89c62"                # markets-data: the record with the correcting lines
+PLAN_BEFORE_THE_START = "b6c6b380"           # markets-data: the commit that added run-plans/run-0993.json
+EARLIER_PLAN, BEFORE_ANY_PLAN = "d70527a2", "1189bc3a"
+
+
+def test_a_session_plan_committed_before_its_first_run_started_is_the_main_sessions_own(world):
+    root = world["root"]
+
+    def read(rev):
+        full = git(root, "rev-parse", rev)
+        return full, ingest_artifacts.read_snapshot(root, {"markets-data": str(root)}, data_rev=full)
+
+    def of(commit, snap):
+        sha = git(root, "rev-parse", commit)
+        sid = re.findall(r"Claude-Session:\s*\S*?(session_[A-Za-z0-9]+)", git(root, "log", "-1", "--format=%B", sha))[-1]
+        stamp = git(root, "log", "-1", "--format=%cI", sha)
+        info = {sha: {"author": git(root, "log", "-1", "--format=%an", sha), "time": stamp, "session": sid}}
+        got = ingest_artifacts.authorship("markets-data", sha, snap["runs"], info, snap["sessions"])
+        first = min(ingest_artifacts._time(d["started_at"]) for _, d in snap["runs"].values()
+                    if d.get("session") == sid and d.get("started_at"))
+        return sha, sid, ingest_artifacts._time(stamp) < first, got["authoring_run"]
+
+    for rev, before_the_start in ((CORRECTED_RECORD + "^", False), (CORRECTED_RECORD, True)):
+        full, snap = read(rev)
+        record = git(root, "show", f"{full}:{RUNS_FILE}")
+        sha, sid, before, who = of(PLAN_BEFORE_THE_START, snap)
+        assert before is before_the_start      # the case: by the newest lines the first start is after the plan
+        assert who == f"the main session of {sid}" and _expected_basis(root, record, sha) == "main", rev
+    for commit, expected in ((EARLIER_PLAN, "main"), (BEFORE_ANY_PLAN, "outside")):
+        sha, sid, before, who = of(commit, snap)
+        assert before, commit
+        assert who == (f"the main session of {sid}" if expected == "main" else "none: made outside the agent runs"), commit
+        assert _expected_basis(root, record, sha) == expected, commit
 
 
 def test_the_main_sessions_commits_and_those_outside_the_runs_hold_against_git(world):
@@ -266,7 +322,8 @@ def test_the_main_sessions_commits_and_those_outside_the_runs_hold_against_git(w
     assert seen["main"] + seen["outside"] > 0
     # the run plans of 0180 to 0185 (committed 2026-11-24T17:46:24Z, inside the span of session_017eY1WSS3...,
     # which runs from 17:30:40Z) were made by the main session: they are no longer "outside the agent runs".
-    # Plans 0157 to 0161 were committed at 17:28:54Z, before the session's first start: they stay outside.
+    # Plans 0157 to 0161 were committed at 17:28:54Z, before the session's first start, by the commit that added them: the
+    # main session's own too (a plan is committed before its run starts).
     for n in (180, 181, 182, 183, 184, 185, 186, 187, 188, 189):
         a = _node(world, "markets-data", f"{ingest_artifacts.PAPER_REL}/run-plans/run-{n:04d}.json")
         if a:
@@ -281,7 +338,8 @@ def test_a_commit_the_listed_log_does_not_hold_keeps_its_own_session_line(world)
     snap = ingest_artifacts.read_snapshot(root, world["dirs"], data_rev=git(root, "rev-parse", "HEAD~1"))
     sha = next(h["sha"] for h in snap["heads"] if h["id"] == "artifact:markets-data:working-branch")
     ids = re.findall(r"Claude-Session:\s*\S*?(session_[A-Za-z0-9]+)", git(root, "log", "-1", "--format=%B", sha))
-    assert snap["info"]["markets-data"][sha]["session"] == (ids[-1] if ids else None)
+    assert ids, sha      # the case needs a commit that carries a session line: without one the old reading passes too
+    assert snap["info"]["markets-data"][sha]["session"] == ids[-1]
 
 
 EARLIER_RECORD = "b0c1f81"      # a markets-data commit: the record as it stood there, read with git
@@ -405,7 +463,8 @@ def test_session_text_holds_every_claim_and_the_whole_block_at_any_budget(world)
         r = context.build(world["store"], None, budget, dirs=world["dirs"])
         assert "\n".join(block) in r["text"], budget                                # the block whole, every line, in order
         assert r["reached"] and sorted(r["included"] + r["kept_in_the_one_file"]) == sorted(claims), budget
-        assert not r["cut"] and not r["folded"] and not r["not_reached"], budget
+        assert not r["cut"] and not r["folded"], budget
+        assert r["not_reached"] == r["kept_in_the_one_file"], budget               # nothing else is left out, marks or none
         if first is None:
             first = r
             tag = lambda c: f"[c:{c.split(':', 1)[1]} | "

@@ -493,6 +493,17 @@ def test_an_empty_outside_roster_is_refused_with_what_it_needs(scratch, paper, c
 # stamped before the run started. The wall clocks are auditor 998's (AUDIT_RUN_998.md, 994, 996, 997) and the main
 # session's own count on the kept transcripts (999, 1000, 1001), written here as numbers.
 CARRIED = {994: 307552, 996: 297105, 997: 311077, 999: 387014, 1000: 338808, 1001: 737569}
+# a kept transcript grows when its run is sent on (run 1000's did, by b38b5717), and its end moves with it: the wall clock
+# of each is held on the file as markets-data held it at the commit named here
+KEPT_AT = {994: "9f2a1b40", 996: "e3387330", 997: "e3387330", 999: "d7eee51d", 1000: "9cc00ac2", 1001: "ec8652b2"}
+
+
+def _kept_then(run, dest):
+    """Run's kept transcript as it was at KEPT_AT[run], written to `dest`."""
+    r = subprocess.run(["git", "-C", str(data_root()), "show", f"{KEPT_AT[run]}:{PAPER}/transcripts/run-{run:04d}.jsonl.gz"],
+                       capture_output=True, check=True)
+    dest.write_bytes(r.stdout)
+    return dest
 
 
 def _first_user_line(path):
@@ -503,10 +514,12 @@ def _first_user_line(path):
 
 
 @pytest.mark.parametrize("run", sorted(CARRIED))
-def test_the_start_is_the_first_user_lines_stamp_not_a_carried_messages(paper, run):
-    t = paper / f"transcripts/run-{run:04d}.jsonl.gz"
+def test_the_start_is_the_first_user_lines_stamp_not_a_carried_messages(paper, run, tmp_path):
+    t = _kept_then(run, tmp_path / f"run-{run:04d}.jsonl.gz")
     f = run_record.figures_of(run_record._read_bytes(t))
     assert f["wall_clock_ms"] == CARRIED[run]
+    # the file as it stands now starts at the same stamp
+    assert run_record.figures_of(run_record._read_bytes(paper / f"transcripts/run-{run:04d}.jsonl.gz"))["first"] == f["first"]
     assert run_record._ts(f["first"]) == run_record._ts(_first_user_line(t)["timestamp"])
     assert f["start_taken_from"] == "the first user message"
 
@@ -610,6 +623,8 @@ def corrected(tmp_path_factory):
     rec = d / PAPER / "agent-runs.jsonl"
     rec.write_bytes(r.stdout)
     shutil.copytree(root / PAPER / "transcripts", d / PAPER / "transcripts")
+    for n in CARRIED:
+        _kept_then(n, d / PAPER / "transcripts" / f"run-{n:04d}.jsonl.gz")
 
     def run(*argv):
         out = io.StringIO()
@@ -1005,6 +1020,34 @@ def test_a_correcting_line_carries_the_fields_it_does_not_restate_and_names_them
         assert new[k] == next(l[k] for l in reversed(earlier) if k in l)
 
 
+# ---- what a line says about itself is true of it (reviewer 1005): the tie note, and where the start came from -----------
+WITH_CORRECTING_LINES = "f5c89c62"      # markets-data: run 993's newest line there holds the tie note of its first line
+
+
+def test_append_drops_the_tie_note_the_brief_now_makes_false_and_says_where_the_start_came_from(tmp_path, capsys):
+    root = data_root()
+    d = tmp_path / "data" / PAPER
+    for rel in ("agent-runs.jsonl", "run-plans/run-0993.json", "transcripts/run-0993.jsonl.gz"):
+        body = subprocess.run(["git", "-C", str(root), "show", f"{WITH_CORRECTING_LINES}:{PAPER}/{rel}"], capture_output=True, check=True)
+        (d / rel).parent.mkdir(parents=True, exist_ok=True)
+        (d / rel).write_bytes(body.stdout)
+    path, t = d / "agent-runs.jsonl", d / "transcripts/run-0993.jsonl.gz"
+    before, earlier = _newest(path, 993), _lines_of(path, 993)
+    assert before["tie_note"].startswith("the brief names no run")
+    assert _figs(capsys, t)["run_named_in_brief"] == 993                    # the program reads the run in this brief
+    assert main(_append_args(tmp_path / "data", t, 993, "--corrects", "x")) == 0
+    new = _newest(path, 993)
+    assert "tie_note" not in new and "tie_note" not in new["carried_from_earlier_lines"]
+    assert new["start_taken_from"] == "the first user message" and new["started_at"] == before["started_at"]
+    assert {k for l in earlier for k in l} - {"tie_note"} <= set(new)       # nothing else an earlier line held is dropped
+    # change: the same real record with run 993's lines taken out, so that the line appended is the run's first
+    path.write_text("".join(l + "\n" for l in path.read_text().splitlines() if json.loads(l)["run"] != 993))
+    assert main(_append_args(tmp_path / "data", t, 993)) == 0
+    first = _newest(path, 993)
+    assert first["start_taken_from"] == "the first user message" and first["started_at"] == before["started_at"]
+    assert "tie_note" not in first and "corrects" not in first
+
+
 # ---- keep takes a run that went on (a builder stays on its ticket and hands back more than once) -------
 def _real_part(paper, n, sha):
     """The bytes of run 244's kept part n, read from the real record and tied to the sha256 the sidecar names."""
@@ -1176,6 +1219,7 @@ def test_t8_append_later_start_writes_one_line_to_later_starts_and_leaves_the_ru
     assert len(lines) == 1 and lines[0]["later_start_of_the_same_run"] is True and lines[0]["earlier_agent_ids"] == [FIRST_ID]
     for k in ("run", "agent_id", "transcript", "transcript_sha256", "transcript_bytes", "transcript_lines", "role"):
         assert lines[0][k] == real[k], k                                                   # what the main session wrote by hand, found by the recorder
+    assert lines[0]["start_taken_from"] == "the first user message"
     assert (d / "agent-runs.jsonl").read_bytes() == runs_before                              # the run stays one run
     capsys.readouterr()
     assert main(["append", "--data", str(data), "--run", "484", "--transcript", str(second), "--agent-id", LATER_ID, "--later-start", FIRST_ID, *ARGS]) == 2

@@ -28,7 +28,6 @@ DAILY = Path("/home/user/out/rows/20231002")
 FLOW_PEAK = DAILY / "calc-flow_peak-20231002-part000.parquet"
 EVENT_ID = "dipole:dip-19632-1696206142"      # the event the packet loop's control file already names
 PEAK_ID = "peak:2023-10-02:535"
-CONTEXT_TOKENS = 3000
 EIGHT = ("max_model_calls", "max_sub_agents", "max_concurrent_workers", "max_tool_calls", "max_tokens",
          "max_wall_clock_s", "max_retries", "max_graph_writes")
 
@@ -69,7 +68,7 @@ def exhaustion_row():
 @pytest.fixture(scope="module")
 def tasks(store, budget, exhaustion_row):
     """One task of each kind, built once (the context of the real graph takes about a minute to build)."""
-    return {k: T.build_task(k, *(_case(k, exhaustion_row)[:1]), store=store, budget=budget, context_tokens=CONTEXT_TOKENS,
+    return {k: T.build_task(k, *(_case(k, exhaustion_row)[:1]), store=store, budget=budget, 
                             graph_commit="a0609d36", row=_case(k, exhaustion_row)[1])
             for k in ("event", "birth", "peak", "exhaustion")}
 
@@ -86,8 +85,7 @@ def test_a_task_from_one_real_stored_event_of_each_kind(kind, store, graph_dir, 
     assert task["asked"] and ref in task["asked"]
     assert task["budget"] == budget and set(task["budget"]) == set(EIGHT)
     sg = task["subgraph"]
-    assert sg["graph_commit"] == "a0609d36" and sg["budget_tokens"] == CONTEXT_TOKENS
-    assert sg["tokens_estimated"] == context.estimate_tokens(sg["text"]) <= CONTEXT_TOKENS
+    assert sg["graph_commit"] == "a0609d36" and sg["tokens_estimated"] == context.estimate_tokens(sg["text"])
     # every edge exists in the graph at the named commit (read again, on its own)
     again = {e["id"]: e for e in GraphStore(graph_dir.parent, graph_dir=graph_dir).edges()}
     assert sg["edges"], "the event's own link to its trade day at least"
@@ -98,6 +96,24 @@ def test_a_task_from_one_real_stored_event_of_each_kind(kind, store, graph_dir, 
     assert ref in ids and all(e["src"] in ids and e["dst"] in ids for e in sg["edges"])
     assert any(e["type"] == "PINNED_AT" and e["src"] == ref for e in sg["edges"])
     json.dumps(task)                                           # a plain record
+
+
+@pytest.mark.parametrize("kind", ["event", "birth", "peak", "exhaustion"])
+def test_every_claim_reached_for_the_event_stands_in_the_posted_task_at_any_size(kind, store, tasks):
+    """Greg: no token budget applies to the build, and the posted task is the build's text. The claims reached for the task
+    are read again from the context builder, and each written claim's own words and id must stand in the task's text and
+    its node among the task's nodes; a claim the one research file keeps is the only other kind, and the text says so."""
+    task = tasks[kind]
+    sg = task["subgraph"]
+    claims = {c["id"]: c["attrs"]["text"] for c in store.nodes("Claim")}
+    r = context.build(store, task["asked"])
+    assert r["reached"] and sorted(r["included"]) == r["reached"]
+    assert sorted(n for n in sg["nodes"] if n.startswith("claim:")) == sorted(r["included"])
+    for c in r["included"]:
+        assert f"{claims[c]} [c:{c.split(':', 1)[1]} | " in sg["text"], c
+    assert "NOT IN THIS TEXT" in sg["text"]                               # the build's foot: what it does not hold, and why
+    assert r["text"].split("\n", 2)[2] in sg["text"]                     # the build's text whole, past the line that says when
+    assert "context_cut" in sg and sg["context_cut"] == [] and "budget_tokens" not in sg
 
 
 def test_what_is_known_afterwards_is_not_in_the_task(tasks):
@@ -124,8 +140,7 @@ def test_switch_off_writes_one_file_in_the_named_folder_and_sends_nothing(tmp_pa
     monkeypatch.setattr(socket.socket, "connect", lambda *a, **k: sockets.append(a) or (_ for _ in ()).throw(AssertionError("network")))
     monkeypatch.setenv("TRIGGER_POSTING", "1")                 # an environment setting is never read
     monkeypatch.setenv("POSTING", "on")
-    path = T.trigger("exhaustion", PEAK_ID, store=store, budget=budget, context_tokens=CONTEXT_TOKENS,
-                     graph_commit="a0609d36", folder=folder, row=exhaustion_row)
+    path = T.trigger("exhaustion", PEAK_ID, store=store, budget=budget, graph_commit="a0609d36", folder=folder, row=exhaustion_row)
     assert sockets == []
     assert path.parent == folder.resolve() and sorted(p.name for p in folder.iterdir()) == [path.name]
     assert writes and all(folder.resolve() in w.parents for w in writes), writes
@@ -140,8 +155,7 @@ def test_switch_on_refuses_before_anything_is_built_and_writes_nothing(tmp_path,
     monkeypatch.setattr(T.FilePoster, "post", lambda *a, **k: entered.append("post") or (_ for _ in ()).throw(
         AssertionError("the poster was called with posting switched on")))
     with pytest.raises(T.PostingRefused) as e:
-        T.trigger("peak", PEAK_ID, store=store, budget=budget, context_tokens=CONTEXT_TOKENS,
-                  graph_commit="a0609d36", folder=folder, posting=True)
+        T.trigger("peak", PEAK_ID, store=store, budget=budget, graph_commit="a0609d36", folder=folder, posting=True)
     assert entered == []
     assert "no real poster" in str(e.value) and "Greg" in str(e.value)
     assert not folder.exists()
@@ -164,20 +178,20 @@ def test_the_switch_is_off_by_default_and_never_read_from_the_environment():
 
 def test_a_folder_is_required_and_an_unknown_event_is_refused(tmp_path, store, budget):
     with pytest.raises(T.TriggerRefused):
-        T.build_task("peak", EVENT_ID, store=store, budget=budget, context_tokens=CONTEXT_TOKENS, graph_commit="a0609d36")
+        T.build_task("peak", EVENT_ID, store=store, budget=budget, graph_commit="a0609d36")
     with pytest.raises(T.TriggerRefused):
-        T.build_task("event", "dipole:not-there", store=store, budget=budget, context_tokens=CONTEXT_TOKENS, graph_commit="a0609d36")
+        T.build_task("event", "dipole:not-there", store=store, budget=budget, graph_commit="a0609d36")
     with pytest.raises(T.TriggerRefused):
-        T.build_task("hunch", EVENT_ID, store=store, budget=budget, context_tokens=CONTEXT_TOKENS, graph_commit="a0609d36")
+        T.build_task("hunch", EVENT_ID, store=store, budget=budget, graph_commit="a0609d36")
     with pytest.raises(T.TriggerRefused):
-        T.build_task("exhaustion", PEAK_ID, store=store, budget=budget, context_tokens=CONTEXT_TOKENS, graph_commit="a0609d36")
+        T.build_task("exhaustion", PEAK_ID, store=store, budget=budget, graph_commit="a0609d36")
 
 
 # ---- the one separated section: a real record with exactly the named thing changed ------------------------------
 def test_a_budget_missing_a_figure_or_holding_a_bad_one_is_refused(store, budget):
     short = {k: v for k, v in budget.items() if k != "max_retries"}     # change: the real plan's figures minus max_retries
     with pytest.raises(T.TriggerRefused, match="max_retries"):
-        T.build_task("peak", PEAK_ID, store=store, budget=short, context_tokens=CONTEXT_TOKENS, graph_commit="a0609d36")
+        T.build_task("peak", PEAK_ID, store=store, budget=short, graph_commit="a0609d36")
     bad = {**budget, "max_tokens": None}                                # change: the real plan's figures with max_tokens None
     with pytest.raises(T.TriggerRefused, match="max_tokens"):
-        T.build_task("peak", PEAK_ID, store=store, budget=bad, context_tokens=CONTEXT_TOKENS, graph_commit="a0609d36")
+        T.build_task("peak", PEAK_ID, store=store, budget=bad, graph_commit="a0609d36")
