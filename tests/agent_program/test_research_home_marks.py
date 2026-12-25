@@ -92,6 +92,13 @@ def test_m1_his_words_are_never_marked_however_his_name_is_written():
     assert research_home.left_reason({**base, "said_by": None}) is None and research_home.left_reason({**base, "said_by": "Gregory"}) is None
 
 
+REGISTERED = ("claim:reg-a8a7513e5206", "claim:reg-cf84e8fe0ed3", "claim:reg-7462ce3792e0", "claim:reg-c10adfa966f0")
+
+
+def _nested_said_by(a: dict) -> list[str]:
+    return [r.get("said_by") or "" for r in (a.get("rests_on") or []) + ((a.get("claim_file") or {}).get("rests_on") or [])]
+
+
 def test_m1_on_the_real_graph_no_claim_whose_said_by_names_greg_is_marked(world):
     store, dirs, root = world
     d = research_home.due(store, dirs)
@@ -100,8 +107,12 @@ def test_m1_on_the_real_graph_no_claim_whose_said_by_names_greg_is_marked(world)
     named = [c for c, a in claims.items() if re.search(r"\bGreg\b", a.get("said_by") or "")
              and (a.get("source") or "").endswith(("ROOT_GAMEPLAN_DECISIONS.md", "EVIDENCE.md", "FURTHER_RESEARCH_LIST.md"))]
     assert named and not marked & set(named)
-    odd = [c for c, a in claims.items() if (a.get("said_by") or "").startswith(("Greg Davis", "Markets CLAUDE.md")) and re.search(r"\bGreg\b", a.get("said_by"))]
-    assert not marked & set(odd)                                                                                        # the written-otherwise forms the reviewer named
+    # "Greg Davis ..." and "Markets CLAUDE.md ... quotes Greg ..." (the forms the reviewer named) stand in NO claim's own said_by, so that set is empty, said here;
+    # they stand in the rests_on of four registered claims, and those four are what is asked about.
+    assert [c for c, a in claims.items() if (a.get("said_by") or "").startswith(("Greg Davis", "Markets CLAUDE.md"))] == []
+    for cid in REGISTERED:
+        assert re.search(r"\bGreg\b", " ".join(_nested_said_by(claims[cid]))), cid
+        assert claims[cid]["statement_kind"] == "state" and cid not in marked, cid
 
 
 def test_m2_only_a_claim_of_a_result_kind_is_marked_and_every_kind_is_counted_with_its_reason(world):
