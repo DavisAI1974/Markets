@@ -4,7 +4,7 @@ PROVISIONAL AND GROSS. Research on stored files: no rule, option, order, fill, t
 files and its own tables; trade day 2023-10-18 is refused before a path is built. No fixed count of ticks, tape trades or seconds is a start, an origin, a hold, an exit or an end: how long a result
 took is written beside it as a result, known only afterwards. What research_cases.py already codes is imported from it, never coded again.
 
-    python3 -m tools.decider.research_ends [days] --part starts|tables --out <folder>
+    python3 -m tools.decider.research_ends [days] --part starts|tables|guard --out <folder>
 """
 from __future__ import annotations
 
@@ -443,7 +443,7 @@ def thirds_of(values):
     return out
 
 
-def table_rows(D, kind, R, names):
+def table_rows(D, kind, R, names, head=None):
     """(counts rows, how-long rows) of one set of starts of one trade day, outside the settlement window."""
     counts, long = [], []
     order = np.argsort(R["k"], kind="stable")
@@ -454,7 +454,7 @@ def table_rows(D, kind, R, names):
             status, change, known, took = figures(D, R, name)
             keep = not_overlapped(R["k"], R["end"][name], R["nothing"][name], group)
             kept = group[keep[group]]
-            base = dict(start_kind=kind, trade_day=D.day, direction=d, end=name)
+            base = dict(start_kind=kind, **(head or {}), trade_day=D.day, direction=d, end=name)
             codes = {q: outcome_codes(status, change[q], known[q]) for q in QUOTES}
             for q in QUOTES:
                 row = dict(base, quote=q, starts=len(mine), inside_settlement_window=len(mine) - len(group), starts_outside_window=len(group))
@@ -482,6 +482,53 @@ def table_rows(D, kind, R, names):
                             row.update({f"{pre}{q}_{OUTCOMES[x]}": int(c[x]) for x in (0, 1, 2, 5)})
                     long.append(row)
     return counts, long
+
+
+# ====================================================================================================================== THE GUARD: THE STARTS MOVED ALONG THE TAPE
+def like_codes(D):
+    """(like ticks, like ticks with the same gap): the row's action and side with the sign of each best price's step at the tick; the second adds the gap between bid and ask in price steps."""
+    def step_of(p):
+        out = np.zeros(len(p), np.int64)
+        ok = (p[1:] != NO_PRICE) & (p[:-1] != NO_PRICE)
+        out[1:][ok] = np.sign(p[1:][ok] - p[:-1][ok])
+        return out
+    bid, ask = D.price["bid"], D.price["ask"]
+    like = D.act * 100 + (step_of(bid) + 1) * 10 + step_of(ask) + 1
+    both = (bid != NO_PRICE) & (ask != NO_PRICE)
+    gap = np.where(both, (np.where(both, ask, 0) - np.where(both, bid, 0)) // D.step, -10**6)
+    _u, with_gap = np.unique(np.stack([like, gap]), axis=1, return_inverse=True)
+    return like, with_gap.reshape(-1)
+
+
+def moved_like(code, k, share):
+    """Each tick of `k` moved `share` of the way along the ticks that carry its own code."""
+    out = np.empty(len(k), np.int64)
+    for c in np.unique(code[k]):
+        pool = np.nonzero(code == c)[0]
+        mine = code[k] == c
+        out[mine] = pool[(np.searchsorted(pool, k[mine]) + int(len(pool) * share[0] / share[1])) % len(pool)]
+    return out
+
+
+def moved_sets(D, kind, k, direction, codes):
+    """{set name: (start ticks, directions)}: the real starts and each guard's ticks."""
+    n = len(D.pos)
+    out = {"real": (k, direction)}
+    for a, b in SHARES:
+        out[f"any ticks moved along by {a} of {b}"] = ((k + int(n * a / b)) % n, direction)
+        out[f"like ticks moved along by {a} of {b}"] = (moved_like(codes[0], k, (a, b)), direction)
+        out[f"like ticks with the same gap moved along by {a} of {b}"] = (moved_like(codes[1], k, (a, b)), direction)
+    if kind == "program":
+        tr = pq.read_table(Path(D.rows_root) / D.day / "crypto-ng-tick" / f"crypto-ng-tick-tape-trades-{D.day}.parquet", columns=["position_on_tape", "side"]).to_pylist()
+        starts = set(k.tolist())
+        ticks, ways = [], []
+        for way, side in (("up", "sell"), ("down", "buy")):                  # the program's buy starts stand on sell trades, its sell starts on buy trades
+            found = [D.tick_of(r["position_on_tape"]) for r in tr if r["side"] == side and r["position_on_tape"] <= D.pos[-1] and r["position_on_tape"] >= D.pos[0]]
+            found = [t for t in found if t not in starts]
+            ticks += found
+            ways += [way] * len(found)
+        out["every other trade of the same side"] = (np.array(ticks, np.int64), np.array(ways, object))
+    return out
 
 
 # ====================================================================================================================== THE PARTS
@@ -519,6 +566,13 @@ direction, is still open to that same end; an end that never comes on the trade 
 inside. ends-tables-how-long-<kind>.csv: the starts with an end after the origin in thirds by place (ticks, tape trades, seconds: each its own thirds, among that kind's starts of the trade day
 and direction; known only afterwards), each third's smallest and largest and its counts in price.
 """,
+    "guard": """FILES. ends-guard-counts-<kind>.csv and ends-guard-how-long-<kind>.csv: the tables of the tables part with a column `set`: real, and the starts moved along the trade day by 1, 2 and 3 of 4:
+any ticks (the same number of ticks along); like ticks (the same action and side with the same sign of the step of each best price at the tick); like ticks with the same gap (those, and the same
+gap between bid and ask in price steps); for the program also every other trade of the same side (sell trades for up, buy trades for down, its own start ticks left out). A moved tick is read as a
+real start is, its origin the end of its own event. A moved tick is not a step of any move, so its move ends are those of the moves under way at its origin: for a move kind's OWN end the real line
+is the move's own (with the trade by construction) and the guard's is whatever is under way, so the two are not like for like there. The program's end has no guard. guard_ticks_on_the_real_tick:
+moved ticks that came out on the very tick of their real start (a code with few ticks).
+""",
 }
 
 
@@ -531,6 +585,7 @@ def run(part, days, rows_root, t1, out, wanted=KINDS):
     made, counts, long, columns = {}, collections.defaultdict(list), collections.defaultdict(list), {}
     for day in days:
         D = load(rows_root, day, t1)
+        codes = like_codes(D) if part == "guard" else None
         for kind, starts in kinds_of(D, t1, wanted).items():
             if part == "starts":
                 if starts:
@@ -541,9 +596,19 @@ def run(part, days, rows_root, t1, out, wanted=KINDS):
                 continue
             k = np.array([D.tick_of(q["position"]) for q in starts], np.int64)
             direction = np.array([q["direction"] for q in starts], object)
-            got = table_rows(D, kind, read_ends(D, kind, k, direction, starts), ends_of(kind))
-            counts[kind] += got[0]
-            long[kind] += got[1]
+            if part == "tables":
+                got = table_rows(D, kind, read_ends(D, kind, k, direction, starts), ends_of(kind))
+                counts[kind] += got[0]
+                long[kind] += got[1]
+                continue
+            for name, (moved, ways) in moved_sets(D, kind, k, direction, codes).items():
+                R = read_ends(D, kind, moved, ways, starts if name == "real" else None)
+                got = table_rows(D, kind, R, ENDS, dict(set=name))
+                same = {d: int((moved[ways == d] == k[direction == d]).sum()) if len(moved) == len(k) and name != "real" else "" for d in ("up", "down")}
+                for row in got[0]:
+                    row["guard_ticks_on_the_real_tick"] = same[row["direction"]]
+                counts[kind] += got[0]
+                long[kind] += got[1]
         del D
     for kind, names in columns.items():
         made[f"ends-starts-columns-{kind}.csv"] = cases._write(out / f"ends-starts-columns-{kind}.csv", column_rows(kind, names))

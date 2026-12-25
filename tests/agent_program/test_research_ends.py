@@ -209,3 +209,23 @@ def test_the_thirds_are_the_programs_own_rule(built):
     for n in (0, 1, 2, 5, 888):
         got = E.thirds_of(np.arange(n))
         assert [E.rcm.THIRDS[t] for t in got] == [E.rcm.third_of(p, n) for p in range(1, n + 1)]
+
+
+def test_the_guard_moves_the_starts_and_keeps_their_number_and_their_like(built):
+    D, starts, _lines = built["20231002"]
+    k = np.array([D.tick_of(q["position"]) for q in starts["program"]], np.int64)
+    direction = np.array([q["direction"] for q in starts["program"]], object)
+    codes = E.like_codes(D)
+    sets = E.moved_sets(D, "program", k, direction, codes)
+    assert len(sets) == 1 + 3 * 3 + 1
+    gap = lambda t: (D.price["ask"][t] - D.price["bid"][t]) // D.step
+    for share in (1, 2, 3):
+        moved, ways = sets[f"any ticks moved along by {share} of 4"]
+        assert len(moved) == len(k) and (ways == direction).all() and (moved == (k + int(len(D.pos) * share / 4)) % len(D.pos)).all()
+        like = sets[f"like ticks moved along by {share} of 4"][0]
+        same = sets[f"like ticks with the same gap moved along by {share} of 4"][0]
+        assert (D.act[like] == D.act[k]).all() and (D.act[same] == D.act[k]).all() and (codes[0][like] == codes[0][k]).all() and (gap(same) == gap(k)).all()
+    others, ways = sets["every other trade of the same side"]
+    assert not set(others.tolist()) & set(k.tolist())
+    said = {way: {D.act_words[int(a)][1] for a in D.act[others[ways == way]]} for way in ("up", "down")}      # one side of the tape for each way, and not the same one
+    assert len(said["up"]) == len(said["down"]) == 1 and said["up"] != said["down"], said
