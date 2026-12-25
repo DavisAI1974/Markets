@@ -424,3 +424,22 @@ def test_the_pairs_and_the_would_take_say_what_the_cells_say(cells):
                         taken += b["starts_outside_window"]
                         with_ += b[first[r["quantity"]][0 if on[0][0] == words[0] else 2]]
             assert (r["starts_taken"], r["with_the_lean"]) == (taken, with_), (kind, key, r["taken_on"], r["quantity"], r["floor"])
+
+
+def test_the_hump_under_way_at_the_origin_is_on_the_20_second_lines_side_on_the_origins_row(built):
+    """Every start of every kind, three trade days. A hump named: the origin row's line stands on its side. None named: that row's line is at zero or has no read."""
+    for day, (D, _starts, lines) in built.items():
+        line = D.line["exhaustion_20s"]
+        wrong = []
+        for kind, L in lines.items():
+            o = np.searchsorted(D.pos, L["origin_position_on_tape"])
+            for t, hump, said, direction in zip(o.tolist(), L["hump_under_way_at_origin"], L["hump_end_side"], L["direction"]):
+                v = line[t]
+                if hump == "":
+                    ok = said == "no hump under way" and (np.isnan(v) or v == 0)
+                else:
+                    me = 1 if direction == "up" else -1
+                    ok = not np.isnan(v) and v != 0 and said == ("with the trade" if np.sign(v) == me else "against the trade")
+                if not ok:
+                    wrong.append((kind, int(D.pos[t]), hump, said, float(v)))
+        assert not wrong, (day, len(wrong), wrong)

@@ -117,9 +117,19 @@ class Day(cases.DayTicks):
             else:
                 end.append(int(np.searchsorted(self.at, h["ended_received_ns"], "right")) - 1)
         self.hump_end = np.array(end, np.int64)
-        self.hump_began_ns = np.array([h["began_received_ns"] for h in self.humps], np.int64)
-        self.hump_ended_ns = np.array([2**62 if h["ended_received_ns"] is None else h["ended_received_ns"] for h in self.humps], np.int64)
-        checks.need(bool((np.diff(self.hump_began_ns) >= 0).all() and (self.hump_ended_ns[:-1] <= self.hump_began_ns[1:]).all()), f"{self.day}: the humps are not one after another")
+        # under way is read by PLACE on the tape: from the first tick at which the hump can be read up to the first tick at which it is known to be over. A trade that begins or ends a hump
+        # does so at its own place; only a beginning or an end that has no tick is placed by its moment.
+        first, over = [], []
+        for h, j in zip(self.humps, end):
+            first.append(self.tick_of(h["began_position"]) if h["began_on"] == cases.HUMP_ON_TRADE else int(np.searchsorted(self.at, h["began_received_ns"], "left")))
+            if h["ended_received_ns"] is None:
+                over.append(len(self.pos))
+            elif h["ended_on"] == cases.HUMP_ON_TRADE:
+                over.append(j)
+            else:
+                over.append(int(np.searchsorted(self.at, h["ended_received_ns"], "left")))
+        self.hump_first, self.hump_over = np.array(first, np.int64), np.array(over, np.int64)
+        checks.need(bool((np.diff(self.hump_first) >= 0).all() and (self.hump_over[:-1] <= self.hump_first[1:]).all()), f"{self.day}: the humps are not one after another")
 
     def _moves(self, folder):
         rows = pq.read_table(folder / "research-threads" / f"research-moves-{self.day}.parquet", columns=["move", "direction", "first_step_position", "end_position"]).to_pylist()
@@ -222,8 +232,8 @@ def read_ends(D, kind, k, direction, starts=None):
             hold_began[i] = began
             got = D.exit_tick("hold_state_ends", d, oi, None)
             end["hold_state_end"][i] = -1 if got is None else got
-        h = int(np.searchsorted(D.hump_began_ns, D.at[oi], "right")) - 1
-        if h >= 0 and D.at[oi] < D.hump_ended_ns[h]:
+        h = int(np.searchsorted(D.hump_first, oi, "right")) - 1
+        if h >= 0 and oi < D.hump_over[h]:
             hump_at[i] = h
             end["hump_end"][i] = D.hump_end[h]
         own = None if starts is None else starts[i].get("move_number")
