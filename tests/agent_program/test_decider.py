@@ -808,12 +808,12 @@ def test_no_text_or_file_a_decider_is_handed_carries_the_whole_day_row_count_of_
             assert not _re.search(rf"\b{info['count']} of {lay.n}\b|\({lay.n} later|\bof {lay.n}\b", t), (name, key, lay.n)
             if lay.n >= 100000 and name in ("brief.md", "packet text", "program packet", "layers.json", "packet.json"):
                 big += 1
-                # a layer with no placeable row is named with its own row count (point 4's list); that is not a placed layer's
-                # whole-day count, so those mentions are taken out before looking for the number
-                tt = _re.sub(r"\(\d+ rows\)|\d+ of its \d+ rows", "", t)
-                tt = _re.sub(r'"planes_not_placed": \[.*?\]', "", tt, flags=_re.S)
-                m = _re.search(rf"(?<![\d.:]){lay.n}(?![\d])", tt)
-                assert not m, (name, key, lay.n, tt[max(0, m.start() - 150):m.end() + 60])
+                # no file of a decider names any layer with a row count, placed or not (tickets 44 and 50, F1): nothing is
+                # taken out of the text before looking for the number
+                assert not _re.search(r"\(\d+ rows\)", t), (name, _re.search(r".{0,150}\(\d+ rows\)", t).group(0))
+                m = _re.search(rf"(?<![\d.:]){lay.n}(?![\d])", t)
+                assert not m, (name, key, lay.n, t[max(0, m.start() - 150):m.end() + 60])
+    assert all(x["rows"] is None for x in pk["planes_not_placed"])
     assert big > 0         # the check did look at layers of 100,000 rows or more
 
 
@@ -859,16 +859,24 @@ def test_a_calculation_the_graph_names_with_nothing_written_is_named_in_the_list
     assert "calc-no_file_of_its_own_20231002" in named, sorted(named)
 
 
-def test_every_receipt_and_picture_of_the_branch_is_named_by_its_path_in_the_foot_and_in_the_afterwards_file(world, planes):
+def test_a_receipt_beside_the_rows_is_named_in_the_foot_one_stored_apart_is_not_and_the_afterwards_file_names_all(world, planes):
     day = "2023-10-02"
     commit, _, other = sp.plane_catalog(planes, day)
     assert len(other) > 100 and any(p.endswith(".png") or "-render-" in p for p in other) and any(p.endswith(".json") for p in other)
     q = _stand_in_question(world, world["picks"][0])
     pk = _build_p(world, planes, q)
     named = {x["layer"] for x in pk["planes_not_placed"]}
-    assert not [p for p in other if p not in named], [p for p in other if p not in named][:5]
+    hidden = [p for p in other if sp.not_for_the_packet(p)]
+    beside = [p for p in other if not sp.not_for_the_packet(p)]
+    assert any(p.startswith("afterwards/") for p in hidden) and any("-render-" in p for p in hidden) and len(beside) > 20
+    assert not [p for p in beside if p not in named], [p for p in beside if p not in named][:5]
     # in the foot each folder is said once and then each file name of it, each in the folder's braces
-    assert not [p for p in other if p.rpartition("/")[2] not in pk["text"] or (p.rpartition("/")[0] + "/{") not in pk["text"]][:5]
+    assert not [p for p in beside if p.rpartition("/")[2] not in pk["text"] or (p.rpartition("/")[0] + "/{") not in pk["text"]][:5]
+    # stored apart, or a picture numbered by an event of the day: not by path, and not by a file name no file beside the rows has
+    words = _words([pk["text"]])
+    hidden_names = {p.rpartition("/")[2] for p in hidden} - {p.rpartition("/")[2] for p in beside}
+    assert not [p for p in hidden if p in named] and not words & hidden_names and "afterwards/" not in pk["text"]
+    assert sp.NAMED_ELSEWHERE in "\n".join(pk["foot"])
     ps = sp.plane_state(planes, day, pk["moment_ns"])
     after = sp.plane_afterwards(planes, day, pk["moment_ns"], ps)
     assert not [p for p in other if p not in after], [p for p in other if p not in after][:5]
@@ -1387,3 +1395,104 @@ def test_a_question_or_a_decision_that_is_not_readable_is_recorded_once_for_each
     srv.once()
     last = [json.loads(l) for l in (mb / "unreadable.jsonl").read_text().splitlines()][-1]
     assert last["file"] == "decision.json" and last["box"] == f"q-{s}" and not (box / "answer.json").exists()
+
+
+# ---- F1 (tickets 44 and 50): the packet names nothing of afterwards/ and no whole-trade-day count (reviewer run 1018, finding A) --
+RESEARCH_DAYS = ("2023-10-02", "2023-10-03", "2023-10-17")
+NUMBERED_PICTURES = {"2023-10-02": 295, "2023-10-03": 300, "2023-10-17": 300}   # exhaustion-shape-<day>-...-trade<N>.png
+
+
+# FOUND BY THIS CHECK, NOT MENDED HERE (builder run 1020): at the trade day's last tick two rows of dipole-peaks-facts, known at
+# that tick, hold native_recognized_ns some seconds after it; one stands as the layer's line. The packet's own leak check names it,
+# and the door refuses such a packet. A change of the entry's placing is the reviewer's. Exactly these, and nothing else:
+KNOWN_LATE = {(d, "last"): [f"plane:dipole-peaks-facts:{n}: holds an instant after the moment in native_recognized_ns"]
+              for d, n in (("2023-10-03", 12242), ("2023-10-17", 10100))}
+
+
+def _strings(o):
+    if isinstance(o, str):
+        yield o
+    elif isinstance(o, dict):
+        for k, v in o.items():
+            yield from _strings(k)
+            yield from _strings(v)
+    elif isinstance(o, (list, tuple)):
+        for v in o:
+            yield from _strings(v)
+
+
+def _words(strings):
+    import re
+    return {w.rstrip(".") for s in strings for w in re.findall(r"[\w.+-]+", s)}
+
+
+def _packet_at_tick(world, planes, day, which):
+    """A packet with the stored planes at a real tick of the trade day: its first, its middle or its last."""
+    import numpy as np
+    commit, groups, _ = sp.plane_catalog(planes, day)
+    lay = sp.plane_layer(planes, commit, "rows", groups["rows"])
+    idx = np.flatnonzero(lay.eligible)
+    i = int({"first": idx[0], "middle": idx[len(idx) // 2], "last": idx[-1]}[which])
+    s = world["picks"][1]
+    # change: the real signal row of this sequence has `received` and `position` set to the stored tick's own; nothing else
+    rows = [dict(r, received=int(lay.known[i]), position=int(lay.pos[i])) if r["sequence"] == s else r for r in world["rows"]]
+    q = {"sequence": s, "tape_received_ns": int(lay.known[i]), "state": None, "lines": None, "exchange_ns": None}
+    return rows, sp.build(rows, s, 200000, store=world["store"], platform_dir=world["plat"], question=q, planes=planes)
+
+
+@pytest.mark.parametrize("day", RESEARCH_DAYS)
+def test_the_packet_names_nothing_of_afterwards_and_no_whole_day_count_at_any_tick(world, planes, day):
+    import re
+    commit = planes.commit(day)
+    assert commit, f"the planes source holds no branch of {day}"
+    tree = planes.names(commit)
+    _, groups, other = sp.plane_catalog(planes, day)
+    pictures = [p for p in tree if re.search(r"/exhaustion-shape-.*-trade\d+\.png$", p)]
+    assert len(pictures) == NUMBERED_PICTURES[day]
+    renders = [p for p in tree if re.search(r"-render-\d{8}-\d+\.png$", p)]
+    assert renders
+    ends = sorted(k for k, ps in groups.items() if k.startswith("ends-starts-"))
+    assert ends and all(p.startswith("afterwards/") for k in ends for p in groups[k])
+    for which in ("first", "middle", "last"):
+        rows, pk = _packet_at_tick(world, planes, day, which)
+        assert sp.leakage_check(pk, store=world["store"], journal_rows=rows, planes=planes) == KNOWN_LATE.get((day, which), [])
+        handed = list(_strings({k: v for k, v in pk.items() if k not in ("plane_ids", "plane_source")}))
+        words = _words(handed)
+        hidden = {p.rpartition("/")[2] for p in pictures + renders}
+        hidden |= {k for k, ps in groups.items() if k not in pk["planes"] and any(p.startswith("afterwards/") for p in ps)}
+        hidden |= set(ends)
+        assert not words & hidden, sorted(words & hidden)[:5]
+        assert not [s for s in handed if "afterwards/" in s]
+        assert all(p["rows"] is None for p in pk["planes_not_placed"])
+        foot = "\n".join(pk["foot"])
+        for figure in (r"\(\d+ rows\)", r"peaks: \d", r"\d+ (AFTERWARDS|HELD_BACK) cells", r"\d+ dipole events made known",
+                       r"dipole events made known at or after the moment: \d", r"\d+ orders and \d+", r"claims: \d+ are out",
+                       r"\d+ name this trade day", r"known after the moment: \d", r"later than the moment: \d"):
+            assert not re.search(figure, foot), (which, figure)
+        print(f"\n{day} {which} tick: {len(pk['text'])} characters")
+        if which != "middle":
+            continue
+        ps = sp.plane_state(planes, day, pk["moment_ns"], pk["moment_position"])
+        after = sp.plane_afterwards(planes, day, pk["moment_ns"], ps, pk["moment_position"])
+        assert not [p for p in pictures + renders if p not in after]
+        assert not [k for k, paths in groups.items() if k not in pk["planes"] and k not in after
+                    and any(p.startswith("afterwards/") for p in paths)]
+        doc = sp.afterwards_layers(world["store"], day, pk["moment_ns"], plane_after=after, journal_rows=rows,
+                                   sequence=pk["sequence"])
+        assert sp.afterwards_check(doc, pk["moment_ns"]) == []
+        figures = doc["figures_left_out_of_the_packet"]
+        assert {"peaks_of_the_trade_day", "dipole_events_made_known_at_or_after_the_moment", "claims_written_after_the_moment_or_undated",
+                "trials_of_the_experiment_record", "runs_of_this_tape", "earlier_question_rows_with_no_usable_time_or_later",
+                "rows_of_lower_sequence_known_after_the_moment"} <= set(figures)
+        assert figures["peaks_of_the_trade_day"] == len(doc["peaks"])
+        # change: the real packet with one real picture name of the trade day written into its foot, then one row count into
+        # its list of what is not placed; nothing else: the leak check must name each
+        bad = json.loads(json.dumps(pk))
+        bad["foot"].append(f"- {pictures[0].rpartition('/')[2]}")
+        bad["text"] = sp.render(bad)
+        out = sp.leakage_check(bad, planes=planes)
+        assert any(pictures[0].rpartition("/")[2] in b for b in out), out
+        bad = json.loads(json.dumps(pk))
+        bad["planes_not_placed"][0]["rows"] = 2
+        out = sp.leakage_check(bad)
+        assert any("whole trade day" in b for b in out), out

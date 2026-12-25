@@ -41,9 +41,9 @@ class ReplayServer(serve.Server):
         super().__init__(*a, **k)
         self.brief_chars = {}
 
-    def by_program(self, box, q, pk):
+    def by_program(self, box, q, pk, rows=None):
         self.brief_chars[q["sequence"]] = len(serve.make_brief(q, pk, box))
-        return super().by_program(box, q, pk)
+        return super().by_program(box, q, pk, rows)
 
 
 def _write_journal(rows, path: Path):
