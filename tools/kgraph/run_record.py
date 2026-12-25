@@ -36,7 +36,9 @@ a run named later in the brief does not count. `report` keeps every hand-back an
 writes over a kept file. A correcting line keeps the earlier line's `tokens_reported` unless it is given again.
 
 THE BRIEF AND THE START: the brief is the content of the first line whose message role is user, and the run starts at
-that line's stamp. Lines before it (messages of the main session carried into the run) are not in the wall clock. The
+that line's stamp. Lines before it (messages of the main session carried into the run) are not in the wall clock.
+Where that first user message is a workflow's relayed request ("Workflow harness, user request"), the brief and the
+start are those of the first later user message that is its computed task. The
 run ends at the latest stamp of any line. A transcript with no such line takes the earliest stamp, and `start_taken_from`
 says which.
 
@@ -98,11 +100,38 @@ def _ts(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
+# the two heads the workflow harness writes on a user line: the relayed request, stamped with that request's earlier
+# time, and then the run's own task
+RELAYED_REQUEST = "[Workflow harness \u2014 user request]"
+COMPUTED_TASK = "[Workflow harness \u2014 computed task]"
+
+
+def start_and_end(lines: list) -> tuple:
+    """(the line that holds the run's brief or None, start, start_taken_from, end) of a transcript's parsed lines.
+    THE ONE PLACE this is decided: `figures_of` and `run_plan check` both use it. The brief's line is the first whose
+    message role is user (lines before it are messages carried into the run, each stamped earlier); where that is a
+    workflow's relayed request, it is the first later user line that is the workflow's computed task. The start is that
+    line's stamp; the end is the latest stamp of any line."""
+    stamps = [_ts(d["timestamp"]) for d in lines if d.get("timestamp")]
+    users = [d for d in lines if (d.get("message") or {}).get("role") == "user"]
+    asked, taken = (users[0], "the first user message") if users else (None, None)
+    head = lambda d, h: isinstance(d["message"].get("content"), str) and d["message"]["content"].startswith(h)
+    if asked and head(asked, RELAYED_REQUEST):
+        task = next((d for d in users[1:] if head(d, COMPUTED_TASK)), None)
+        if task:
+            asked, taken = task, "the workflow's computed task: the first user message is the relayed request"
+        else:
+            taken = "the first user message: a relayed request with no computed task after it"
+    if asked and asked.get("timestamp"):
+        start = _ts(asked["timestamp"])
+    else:
+        start, taken = min(stamps, default=None), "the earliest stamp: no user message with a stamp found"
+    return asked, start, taken, max(stamps, default=None)
+
+
 def figures_of(raw: bytes) -> dict:
     lines, bad = _split(raw)
-    # the brief is the first line whose message role is user, and the run starts at that line's stamp: a transcript often
-    # begins with messages of the main session carried into the run (`queued_command` attachments), each stamped earlier
-    asked = next((d for d in lines if (d.get("message") or {}).get("role") == "user"), None)
+    asked, first, start_taken_from, last = start_and_end(lines)
     brief = ""
     if asked or lines:
         c = ((asked or lines[0]).get("message") or {}).get("content")
@@ -116,10 +145,8 @@ def figures_of(raw: bytes) -> dict:
     if own:
         opening = {int(own.group(1))}
     usage, models, texts, hand_backs, others, subs = {}, [], [], [], set(), set()
-    seen_use, stamps, agent_ids, text_before_hb, earlier_texts = set(), [], set(), "", []
+    seen_use, agent_ids, text_before_hb, earlier_texts = set(), set(), "", []
     for d in lines:
-        if d.get("timestamp"):
-            stamps.append(_ts(d["timestamp"]))
         if d.get("agentId"):
             agent_ids.add(d["agentId"])
         msg = d.get("message") or {}
@@ -157,11 +184,6 @@ def figures_of(raw: bytes) -> dict:
     written = sum(u.get("cache_creation_input_tokens", 0) for u in usage.values())
     read = sum(u.get("cache_read_input_tokens", 0) for u in usage.values())
     out = sum(u.get("output_tokens", 0) for u in usage.values())
-    if asked and asked.get("timestamp"):
-        first, start_taken_from = _ts(asked["timestamp"]), "the first user message"
-    else:
-        first, start_taken_from = min(stamps, default=None), "the earliest stamp: no user message with a stamp found"
-    last = max(stamps, default=None)
     wall = round((last - first).total_seconds() * 1000) if first else None
     iso = lambda t: t.isoformat().replace("+00:00", "Z") if t else None
     return {

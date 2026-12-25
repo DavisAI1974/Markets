@@ -513,7 +513,7 @@ def test_the_start_is_the_first_user_lines_stamp_not_a_carried_messages(paper, r
 
 @pytest.mark.parametrize("run", sorted(CARRIED))
 def test_the_brief_is_the_first_user_message_not_a_carried_one(paper, run):
-    # each of the six opens "You are <role> run N": none says "agent run N", so nothing is asserted of the run the brief names
+    # each of the six opens "You are <role> run N"
     f = run_record.figures_of(run_record._read_bytes(paper / f"transcripts/run-{run:04d}.jsonl.gz"))
     brief = f.get("_brief", "")
     assert brief.startswith("You are ") and f"run {run}" in brief[:200]
@@ -531,6 +531,27 @@ def test_a_transcript_that_begins_with_its_brief_gives_the_figures_of_its_kept_l
         assert f[k] == line[k], k
     assert f["first"] == line["started_at"] and f["last"] == line["ended_at"]
     assert f["start_taken_from"] == "the first user message"
+
+
+# ---- a workflow-started run: the first user message is the relayed request, the brief is the computed task ------
+RELAYED, TASK = "[Workflow harness \u2014 user request]", "[Workflow harness \u2014 computed task]"
+
+
+@pytest.mark.parametrize("run", (742, 949, 968))
+def test_a_workflow_runs_brief_and_start_are_its_computed_tasks_not_the_relayed_requests(paper, run):
+    t = paper / f"transcripts/run-{run:04d}.jsonl.gz"
+    users = [d for l in gzip.decompress(t.read_bytes()).decode().splitlines() if (d := json.loads(l)) and (d.get("message") or {}).get("role") == "user"]
+    assert users[0]["message"]["content"].startswith(RELAYED)
+    task = next(d for d in users[1:] if d["message"]["content"].startswith(TASK))
+    f = run_record.figures_of(run_record._read_bytes(t))
+    assert run_record._ts(f["first"]) == run_record._ts(task["timestamp"])
+    assert f["_brief"] == task["message"]["content"]
+    assert f["start_taken_from"] == "the workflow's computed task: the first user message is the relayed request"
+    if run == 949:
+        assert users[0]["timestamp"] == "2026-12-25T09:34:14.773Z" and f["first"] == "2026-12-25T10:13:32.557000Z"
+    line = _newest(paper / "agent-runs.jsonl", run)
+    for k in ("input_tokens", "output_tokens", "model_replies", "tool_calls", "hand_backs"):
+        assert f[k] == line[k], k
 
 
 # ---------------------------------------------------------------------------------------------------------
