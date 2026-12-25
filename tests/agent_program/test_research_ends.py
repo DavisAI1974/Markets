@@ -464,3 +464,14 @@ def test_the_speed_figure_is_the_size_traded_and_is_described_as_size(built):
         text = {r["column"]: r["what"] for r in E.column_rows(kind, list(cols))}["speed_figure_at_start_tick"]
         assert text.startswith("the size bought and sold in the last 20 seconds"), (kind, text)
     assert "size bought and sold" in E.readings.__doc__
+
+
+def test_a_hump_begun_on_no_trade_that_was_over_says_that_a_trade_on_the_start_tick_may_have_ended_it(built):
+    want = ((718, 49), (739, 52), (633, 44))
+    for day, (D, starts, lines) in built.items():
+        L = lines["hump-no-trade"]
+        over = [(q, D.tick_of(q["position"])) for q, said in zip(starts["hump-no-trade"], L["hump_had_ended_before_the_start_tick"]) if said == "yes"]
+        on_the_tick = sum(D.humps[q["hump"] - D.humps[0]["hump"]]["ended_on"] == cases.HUMP_ON_TRADE and int(D.hump_end[q["hump"] - D.humps[0]["hump"]]) == k for q, k in over)
+        assert (len(over), on_the_tick) == want[BY_DAY[day]]
+        text = {r["column"]: r["what"] for r in E.column_rows("hump-no-trade", list(L))}["hump_had_ended_before_the_start_tick"]
+        assert "or was ended by the trade on the start tick itself" in text, text

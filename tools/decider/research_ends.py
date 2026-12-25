@@ -398,7 +398,7 @@ def column_rows(kind, names):
         "move_number": (start, "the stored move's row number (a file reference); the start is that move's step, known at the step's tick"), "move_kind": (start, "the stored move's kind"),
         "rule": (start, "the rule"), "rule_said": (start, "what the rule's stored `fires` says at the tick; buy+sell makes one line each way"),
         "hump": (start, "the hump whose beginning this is"),
-        "hump_had_ended_before_the_start_tick": (start, "yes where the hump began and ended between ticks, so that it was over at the first tick after its beginning"),
+        "hump_had_ended_before_the_start_tick": (start, "yes where the hump was over at the first tick after its beginning: it began and ended between ticks, or was ended by the trade on the start tick itself"),
         "direction": (start, "the plan's direction: up or down"), "side": (start, "the plan's own side: buy for up, sell for down (not the side of the tape trade at the tick: start_row_side)"),
         "start_position_on_tape": (start, "the start tick"), "start_row_action": (start, "the start tick's row: action"), "start_row_side": (start, "the start tick's row: side"),
         "origin_position_on_tape": (origin, "the origin: the last row of the exchange event the start tick stands in"),
