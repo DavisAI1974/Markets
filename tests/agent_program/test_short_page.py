@@ -32,14 +32,20 @@ def _git(repo, *args):
 
 
 def clone_at(src, commit, dest, paths=()):
-    """A shared clone of `src` on BRANCH with its tip set to `commit`; only `paths` checked out. Reads src only."""
+    """A scratch repository on BRANCH with its tip at `commit` that shares `src`'s objects; only `paths` checked out. Reads src
+    only. Made with `init` and an alternates file (what `clone --shared` writes) and not with `clone`: BRANCH is the name the
+    scratch repository is given, not a branch `src` must hold, and a clone of a shallow checkout copies every object."""
     src = Path(src)
     if not src.exists() or subprocess.run(["git", "-C", str(src), "cat-file", "-e", commit + "^{commit}"],
                                           capture_output=True).returncode:
         pytest.skip(f"{src} has no commit {commit}")
-    subprocess.run(["git", "clone", "-q", "--no-checkout", "--shared", "--branch", BRANCH, str(src), str(dest)],
-                   check=True, capture_output=True)
-    _git(dest, "update-ref", "HEAD", _git(dest, "rev-parse", commit).strip())
+    common = Path(_git(src, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    subprocess.run(["git", "init", "-q", str(dest)], check=True, capture_output=True)
+    (dest / ".git" / "objects" / "info" / "alternates").write_text(f"{common / 'objects'}\n")
+    if (common / "shallow").exists():               # where the source's history ends, the scratch repository's ends too
+        (dest / ".git" / "shallow").write_bytes((common / "shallow").read_bytes())
+    _git(dest, "symbolic-ref", "HEAD", f"refs/heads/{BRANCH}")
+    _git(dest, "update-ref", "HEAD", _git(src, "rev-parse", commit + "^{commit}").strip())
     # sparse: the files not wanted are skip-worktree, so `git status` of the clone is clean (the page reports changes)
     _git(dest, "sparse-checkout", "set", "--no-cone", *(["/" + p for p in paths] or ["/.nothing-is-called-this"]))
     _git(dest, "checkout", "HEAD", "--")

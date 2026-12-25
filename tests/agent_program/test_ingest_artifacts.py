@@ -186,8 +186,11 @@ def test_working_branch_artifact_holds_the_branch_and_head_git_gives(world, repo
 
 
 def test_codex_branch_artifact_from_the_remote_ref(world):
+    tip = git(PLATFORM, "rev-parse", "--verify", "-q", CODEX)
+    assert tip, (f"the platform checkout {PLATFORM} holds no ref {CODEX}: this check compares the Codex-branch node's head with "
+                 "that ref's tip, and needs the ref to be there (fetched by whoever may fetch)")
     n = world["store"].node("artifact:paper-trading-platform:codex-branch")
-    assert n["attrs"]["head"] == git(PLATFORM, "rev-parse", CODEX) and n["attrs"]["branch"] == CODEX
+    assert n["attrs"]["head"] == tip and n["attrs"]["branch"] == CODEX
 
 
 def test_authoring_run_from_a_field_in_the_real_record(world):
@@ -268,6 +271,17 @@ def test_the_main_sessions_commits_and_those_outside_the_runs_hold_against_git(w
         a = _node(world, "markets-data", f"{ingest_artifacts.PAPER_REL}/run-plans/run-{n:04d}.json")
         if a:
             assert not a["attrs"]["authoring_basis"].startswith("outside the agent runs"), n
+
+
+def test_a_commit_the_listed_log_does_not_hold_keeps_its_own_session_line(world):
+    # the snapshot lists markets-data's log first and reads the heads after hundreds of files: a commit that lands in between is a
+    # head the list does not hold, and was read as carrying no session line. Read with the record one commit back, the head is
+    # such a commit, on the real history.
+    root = world["root"]
+    snap = ingest_artifacts.read_snapshot(root, world["dirs"], data_rev=git(root, "rev-parse", "HEAD~1"))
+    sha = next(h["sha"] for h in snap["heads"] if h["id"] == "artifact:markets-data:working-branch")
+    ids = re.findall(r"Claude-Session:\s*\S*?(session_[A-Za-z0-9]+)", git(root, "log", "-1", "--format=%B", sha))
+    assert snap["info"]["markets-data"][sha]["session"] == (ids[-1] if ids else None)
 
 
 EARLIER_RECORD = "b0c1f81"      # a markets-data commit: the record as it stood there, read with git

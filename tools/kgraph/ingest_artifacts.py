@@ -252,8 +252,11 @@ def read_snapshot(data_root, dirs: dict, data_rev=None) -> dict:
 
     def info(repo, sha):
         d = dirs[repo]
-        an, ct = git(d, "log", "-1", "--format=%an%x00%cI", sha).split("\x00")
-        sess = mdlog[sha][1] if repo == "markets-data" and sha in mdlog else None
+        an, ct, msg = git(d, "log", "-1", "--format=%an%x00%cI%x00%B", sha).split("\x00", 2)
+        # the commit's own message, never a lookup in `mdlog`: that was listed before the files and heads are read, and a
+        # commit landing in between was read as carrying no session line ("outside the agent runs" for the main session's own)
+        found = SESSION_RE.findall(msg)
+        sess = found[-1] if repo == "markets-data" and found else None
         snap["info"].setdefault(repo, {})[sha] = {"author": an, "time": ct, "session": sess}
         c = commit_node(repo, d, sha)
         snap["commits"][c["id"]] = c
