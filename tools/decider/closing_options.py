@@ -463,6 +463,30 @@ ALONE_TEXT = "the picking in force: picking_exit_state_alone (the exit state alo
 ONE_TEXT = "the picking in force: picking_one_named_exit ({name} alone closes)"
 
 
+NOT_TAKEN = "said at or before the origin, not taken"
+
+
+def mark_before_the_origin(entries, state):
+    """THE EXIT STATE IS COUNTED FROM THE ORIGIN, as N-20 counts it: a close it says at a tick at or before the trade's origin is kept as
+    said and marked, so that a picking that closes on it does not take it. A trade with no opening carried has no origin to count from and
+    is left as said. The driver calls this for the pickings beside the first; piece 16's own saying and text are not changed."""
+    if state.opened_tick is None:
+        return entries
+    origin, tick = state.origin_tick, state.tick
+    if origin is not None and (tick.received_ns, tick.position) > (origin.received_ns, origin.position):
+        return entries
+    return [dict(e, not_taken=NOT_TAKEN) if e["name"] == EXIT_STATE and e["says"] == "close" else e for e in entries]
+
+
+def _closes(entries, name):
+    e = next(x for x in entries if x["name"] == name)
+    return e["says"] == "close" and "not_taken" not in e
+
+
+def _said(e):
+    return f"it says {e['says']}" + (f"; {e['not_taken']}" if "not_taken" in e else "")
+
+
 def _disposed(entries, text, picked, why):
     """(action, picked, entries): `picked` is the one name picked or None; `why(entry)` says why every other one is not picked."""
     out = [dict(e, picking=text, disposition="picked" if e["name"] == picked else f"not picked: {why(e)}") for e in entries]
@@ -475,24 +499,24 @@ def _says_of(entries, name):
 
 def picking_exit_state_or_give_back(entries):
     """Close when the exit state says close OR the give-back says close. When both say close the exit state is the one picked."""
-    state, give_back = _says_of(entries, EXIT_STATE), _says_of(entries, "give_back")
-    picked = EXIT_STATE if state == "close" else "give_back" if give_back == "close" else None
+    give_back = _says_of(entries, "give_back")
+    picked = EXIT_STATE if _closes(entries, EXIT_STATE) else "give_back" if give_back == "close" else None
 
     def why(e):
         if e["name"] == "give_back":
             return "the exit state says close at this tick too and is the one picked" if give_back == "close" else f"it says {give_back}"
         if e["name"] == EXIT_STATE:
-            return f"it says {e['says']}"
+            return _said(e)
         return f"the picking in force closes on the exit state or the give-back alone; this option says {e['says']}"
     return _disposed(entries, OR_TEXT, picked, why)
 
 
 def _one_named(entries, name, text, closes_on):
-    picked = name if _says_of(entries, name) == "close" else None
+    picked = name if _closes(entries, name) else None
 
     def why(e):
         if e["name"] == name:
-            return f"it says {e['says']}"
+            return _said(e)
         return f"the picking in force closes on {closes_on} alone; this option says {e['says']}"
     return _disposed(entries, text, picked, why)
 

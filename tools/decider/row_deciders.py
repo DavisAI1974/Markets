@@ -904,6 +904,8 @@ class Driver:
         tick = self.tick
         rule, key = question["rule"], question["trade_id"]
         state, lines, entries, entry_readings = self._read(question)
+        if self.picking_name != co.DEFAULT_PICKING:      # the exit state is counted from the origin in the pickings that close on it
+            entries = co.mark_before_the_origin(entries, state)
         action, picked, options = self.pick(entries)
         record = dict(trade_id=key, rule=rule, position=None if tick is None else tick.position,
                       received=question["received"], entries=options,   # every entry with its saying, reason, columns read, reading and disposition: the platform's own journal line holds the same

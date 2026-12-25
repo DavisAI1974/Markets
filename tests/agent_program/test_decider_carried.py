@@ -542,3 +542,48 @@ def test_ad_a_signal_row_with_no_place_on_the_tape_is_refused(real, kept):
         d.advance(t)
     with pytest.raises(ValueError, match="no place"):
         d.hold_state(_asks(row))
+
+
+# ======================================================================================================================= A-f
+def test_af_a_close_said_by_the_exit_state_at_or_before_the_origin_is_journaled_and_not_taken(real, kept):
+    from tools.decider import closing_options as co, closing_pieces as cp
+    d0, ticks, by = real
+    cp.load_rules(base.PLATFORM)
+
+    def held(k):                           # a tick whose own event has not ended, the exit state holding at its origin
+        if ticks[k].row["ends_exchange_event"]:
+            return None
+        o = next((j for j in range(k + 1, len(ticks)) if ticks[j].row["ends_exchange_event"]), None)
+        if o is None:
+            return None
+        line, dipole = _sg(_values(ticks[o]).get("exhaustion_20s")), _sg(_values(ticks[o]).get("dipole_60s"))
+        return (k, o, dipole) if line and dipole and line == -dipole else None
+
+    k, o, s = next(x for x in map(held, range(by[kept[0]["position"]], len(ticks))) if x)
+    row = next(r for _, r in _opens(kept, by, side={1: "buy", -1: "sell"}[s]))
+    for name, one in (("picking_exit_state_alone", None), ("picking_exit_state_or_give_back", None), ("picking_one_named_exit", co.EXIT_STATE)):
+        d = _fresh(d0, ticks, k)
+        d.picking_name, d.holds = name, []
+        d.picking_text, d.pick = co.picking(name, one, cp.exit_option_names)
+        # change: `received` of the real opening row is set to this tick's, a start whose own exchange event has not ended
+        d.on_event(dict(row, received=ticks[k].received_ns))
+
+        def read(question, d=d):
+            st = d.hold_state(question)
+            return st, None, co.read_all(st) + cp.read_forms(st)[0], []
+        d._read = read
+        taken = None
+        for i in range(k + 1, len(ticks)):
+            d.advance(ticks[i])
+            q = _platform_question(ticks[i], row["rule"], row["trade_id"], _side(row))
+            got = d.hold(q)
+            e = next(x for x in got["options"] if x["name"] == co.EXIT_STATE)
+            if i <= o:
+                assert got["action"] == "stay" and got["picked"] is None, (name, i)
+                if i == o:
+                    assert e["says"] == "close" and "said at or before the origin, not taken" in e["disposition"], e
+            elif e["says"] == "close":
+                assert got["action"] == "close" and got["picked"] == co.EXIT_STATE
+                taken = i
+                break
+        assert taken is not None and taken > o
