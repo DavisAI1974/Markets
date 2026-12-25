@@ -231,3 +231,24 @@ def test_d3_every_start_is_placed_among_its_kinds_starts_so_far_from_the_stored_
     by = {s["sequence"]: s["size_so_far"] for s in starts}
     assert readings and all(r["size_so_far"] == by[r["signal_sequence"]] for r in readings)
     print("D3:", len(starts), "starts;", {w: sum(1 for s in starts if s["size_so_far"]["word"] == w) for w in seen})
+
+
+# ================================================================================ D1 the laid lines through the run program (50 rows)
+def test_d1_the_run_writes_the_laid_lines_and_says_what_it_did_not_lay(noskip_run):
+    from tools.decider import row_deciders as rd
+    folder_run, header, rows = noskip_run["folder"], noskip_run["header"], noskip_run["rows"]
+    lines = [json.loads(l) for l in (folder_run / "laid.jsonl").read_text().splitlines()]
+    starts = [x for x in lines if x["line"] == "laid start"]
+    results = [x for x in lines if x["line"] == "paper result"]
+    opens = [r for r in rows if r["kind"] == "signal" and r["action"] == "open"]
+    assert opens and {(f"rule-{r['rule']}", r["trade_id"]) for r in opens} <= {(s["start_kind"], s["trade_id"]) for s in starts if s["laid"]}
+    assert header["program_starts_not_laid"] == rd.PROGRAM_NOT_LAID and header["deciders"]["laid"]["not_laid"] == rd.PROGRAM_NOT_LAID
+    assert header["deciders"]["laid"]["result_lines"] == len(results) > len(starts)
+    assert all(r["status"] for r in results)
+    ticks = [json.loads(l) for l in (folder_run / "ticks.jsonl").read_text().splitlines()]
+    stretch = [t for t in ticks if t["in_stretch"]]
+    sizes = {p.name: p.stat().st_size for p in folder_run.glob("*.jsonl")}
+    print("MEASURED on", len(stretch), "ticks of the stretch: journal bytes", sizes, "; a tick of the stretch:",
+          {n: s // len(stretch) for n, s in sizes.items()}, "; laid ns a tick mean", sum(t["laid_ns"] for t in stretch) // len(stretch),
+          "most", max(t["laid_ns"] for t in stretch), "; whole tick ns mean", sum(t["wall_ns"] for t in stretch) // len(stretch),
+          "; max rss kb", header["max_rss_kb"])

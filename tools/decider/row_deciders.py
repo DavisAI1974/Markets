@@ -62,12 +62,291 @@ RESEARCH = "calc-research_columns"
 FLOW = "calc-flow_peak"                       # the size bought and sold in the last 20 seconds at every tick (root/calcs/flow_peak.py:33-35)
 SIZE_COLUMNS = ("flow_bought_20s", "flow_sold_20s")
 WORDS = ("few", "middle", "many")             # by thirds of the starts of the kind and direction so far (research_combine.third_of's places)
+# THE LAID LINES (D1): every start laid beside every exit as paper trades of no order, written as result lines.
+MOVES_LAID = {"trade leg": "leg", "run of the best bid": "bid-run", "run of the best ask": "ask-run"}
+STEPS_LAID = {1: "first", 2: "second"}
+OTHER_SIDE_OF = ("CL06", "CL15")             # job A6's other sides that can be laid (the program's own start is not handed)
+PROGRAM_NOT_LAID = ("the stored program's own starts are not laid: the known-at table keeps the program's trades out of a packet "
+                    "(tools/kgraph/known_at.py:139) until its entry is changed")
+NO_POSITION = "no reading: a laid trade has no order and no open profit"
+NOT_A_RULES = "no reading: a start that is not a rule's has no rule's own close"
+OPEN_AT_END = "open at the end of the stretch"
+NO_ORIGIN = "no origin: the start's own exchange event had not ended at the end of the stretch; no result"
+BEFORE_ORIGIN = "signalled at or before the origin: no result"
+SIDE_EXITS = ("o4_step_against", "o5_step_against_with_the_dipole", "step_with_the_20s_line_on_its_side (exit)",
+              "line_against_the_trade_once_the_dipole_is_with (exit)")
 LINE_READS = "crypto-ng-tick-line-20s"      # the 20-second line's own reads (kind moment), handed at the tick by the walk
 ROWS_USED = ("best_bid", "best_ask", "best_bid_size", "best_bid_orders", "best_ask_size", "best_ask_orders", "price", "side", "action")
 
 
 class AlignmentError(RuntimeError):
     pass
+
+
+def exit_readers():
+    """Every exit beside which a start is laid, in the options list's order: [(name, how it is read, its saying, its rule)]. An exit that
+    is not placed here is refused: a new exit piece is never left out of the laid lines in silence."""
+    out = []
+    register = [(n, o, o.says) for n, o in co.REGISTER.items() if "exit" in o.kind]
+    pieces = [(f"{n} (exit)", o, cp.sayings(o)["exit"]) for reg in (cp.PIECES, cp.load_rules()) for n, o in reg.items() if "exit" in o.kind]
+    for name, o, says in register + pieces:
+        rule = None
+        if name in ("give_back", "give_back_also_before_profit"):
+            how = "position"
+        elif name == "rule_close":
+            how = "rule_close"
+        elif name == "stop_end_of_the_stretch":
+            how = "stop"
+        elif name == "o3b_leader_weakening":
+            how = "flow"
+        elif name in SIDE_EXITS:
+            how = "side"
+        elif name == "hump_of_the_line_has_ended (exit)":
+            how = "hump"
+        elif name == "hold_state_has_ended (exit)":
+            how = "hold"
+        elif name.startswith("rule_") and name.endswith("_opening (exit)"):
+            how = "side"
+        elif name.startswith("rule_") and name.endswith("_close (exit)"):
+            how, rule = "own_close", name.split("_")[1]
+        else:
+            raise ValueError(f"the exit {name!r} is not placed in the laid lines: say how a laid trade is read by it")
+        out.append((name, how, says, rule))
+    return out
+
+
+class Laid:
+    """EVERY START LAID BESIDE EVERY EXIT (D1). A laid trade sends no order and has no fill: it has a direction, a start tick and an origin
+    (the last row of the start's own exchange event). Each exit is read at every tick AFTER the origin and one result line is written at
+    the FIRST tick it says close; an exit that never does says so at the end. What a tick costs does not grow with the laid trades: each
+    exit is read once a tick for each side (and rule, or hump) that has a trade waiting on it, by the piece's own saying. Made only from
+    what is handed at or before the tick."""
+
+    def __init__(self, driver):
+        self.d = driver
+        self.new, self.trades, self.no_origin = [], [], []
+        self.number = 0                     # of the last start handed to be laid, in this run
+        self.cursor = 0                     # into driver.signal_log
+        self.closes: dict = {}              # (rule, trade_id) -> place of the rule's own close signal
+        self.own: dict = {}                 # (rule, trade_id) -> [(trade, exit index)] waiting for that close
+        self.groups: dict = {}              # (exit index, side, rule or None) -> [trade]
+        self.lines_of_group: dict = {}      # (exit index, side, rule) -> the opening signal row whose line the flow ground is asked on
+        self.humps: dict = {}               # (changes of the line's sign at the origin, its sign, exit index) -> [trade]
+        self.unseen, self.seen = {"long": [], "short": []}, {"long": [], "short": []}
+        self.exits = None
+        self.sink = None                    # the lines' writer (a function of one dict); set when the run is attached
+        self.price_step = None
+        self.counts = dict(starts=0, result_lines=0, starts_not_laid=0)
+
+    def _write(self, line):
+        if self.sink is not None:
+            self.sink(line)
+
+    def add(self, kind, direction, tick, *, timer=False, rule=None, trade_id=None, signal=None, size=None):
+        """A start handed by one reader of starts; laid at the end of its message's step."""
+        self.new.append(dict(kind=kind, direction=direction, tick=tick, timer=timer, rule=rule, trade_id=trade_id, signal=signal, size=size))
+
+    # ------------------------------------------------------------------------------------------------- the tick
+    def step(self):
+        """After the engine's step of the message: the starts and the signals of it are in hand."""
+        d, tick = self.d, self.d.tick
+        rows = d.signal_log[self.cursor:]
+        self.cursor = len(d.signal_log)
+        closing = self._closes(rows)
+        waiting = self._register(tick)
+        if tick is None:
+            return
+        later = []
+        for t in waiting:                   # a timer start's origin may be the row before this one: this tick is after it
+            if t["origin"] is not None and t["origin_position"] < tick.position:
+                self._activate(t)
+            else:
+                later.append(t)
+        self._evaluate(tick, rows, closing)
+        if tick.row.get("ends_exchange_event"):
+            for t in self.no_origin:
+                self._set_origin(t, d.snaps[tick.position])
+                later.append(t)
+            self.no_origin.clear()
+        for t in later:                     # the origin is this tick: read from the next tick on
+            if t["origin"] is not None:
+                self._activate(t)
+
+    def _closes(self, rows):
+        """The rules' own close signals of these journal rows, as the platform keeps them for `rule_close` (paper_execution.instructions)."""
+        out = []
+        for row, place in rows:
+            if row.get("action") in ("close", "exit") and row.get("trade_data") is not False and row.get("reason") != "trade day ended":
+                key = (row["rule"], row.get("trade_id"))
+                self.closes.setdefault(key, place)
+                out.append(key)
+        return out
+
+    def _register(self, tick):
+        """The new starts, each written; those whose origin is already known are returned."""
+        d, known = self.d, []
+        for s in self.new:
+            start = s["tick"]
+            self.number += 1            # two starts of one kind can stand at one tick (two humps of the line begun before it): the number tells them apart
+            line = dict(line="laid start", laid_number=self.number, start_kind=s["kind"], direction=s["direction"], rule=s["rule"], trade_id=s["trade_id"],
+                        start_position_on_tape=None if start is None else start.position,
+                        start_received_ns=None if start is None else start.received_ns, timer_signal=s["timer"], size_so_far=s["size"])
+            if start is None or s["direction"] not in ("up", "down"):
+                self.counts["starts_not_laid"] += 1
+                self._write(dict(line, laid=False, why="no row before this timer signal" if start is None else
+                                 "the start names no direction"))
+                continue
+            self.counts["starts"] += 1
+            self._write(dict(line, laid=True))
+            t = dict(s, number=self.number, side="long" if s["direction"] == "up" else "short", position=start.position, origin=None, done=0, why={})
+            del t["tick"], t["size"]
+            self.trades.append(t)
+            snap = None
+            if start.row.get("ends_exchange_event"):
+                snap = d.snaps.get(start.position)
+            elif s["timer"] and tick is not None and tick.position != start.position and tick.row.get("ends_exchange_event"):
+                snap = d.snaps[tick.position]
+            if snap is None:
+                self.no_origin.append(t)
+            else:
+                self._set_origin(t, snap)
+                known.append(t)
+        self.new = []
+        return known
+
+    def _set_origin(self, t, snap):
+        row = snap["tick"].row
+        t["origin"] = dict(no=snap["no"], sign=snap["sign"], changes=snap["changes"], last_hold=snap["last_hold"][t["side"]],
+                           bid=row["best_bid"], ask=row["best_ask"])
+        t["origin_position"] = snap["tick"].position
+
+    def _activate(self, t):
+        """Lay a trade whose origin is known beside every exit: it waits on each that can say close; what cannot says why."""
+        if self.exits is None:
+            self.exits = exit_readers()
+        o, side, rule, why = t["origin"], t["side"], t["rule"], t["why"]
+        key = (rule, t["trade_id"])
+        closed_before = self.closes.get(key)
+        for i, (name, how, says, of_rule) in enumerate(self.exits):
+            if how == "position":
+                why[i] = NO_POSITION
+            elif how in ("rule_close", "own_close"):
+                if rule is None:
+                    why[i] = NOT_A_RULES
+                elif how == "own_close" and of_rule != rule:
+                    why[i] = f"no reading: the start is a start of {rule}, not of {of_rule}"
+                elif how == "rule_close" and self._no_written_close(rule):
+                    why[i] = self._no_written_close(rule)
+                elif closed_before is not None and closed_before[1] <= t["origin_position"]:
+                    why[i] = BEFORE_ORIGIN
+                else:
+                    self.own.setdefault(key, []).append((t, i))
+            elif how == "flow":
+                if rule is None or t["signal"] is None:
+                    why[i] = "no reading: the start has no opening signal line of its own to ask with"
+                elif rule not in decider_v2.WITH_THE_MOVE:
+                    why[i] = f"no reading: the second decider reads this ground only for its listed rules, not {rule}"
+                else:
+                    self.groups.setdefault((i, side, rule), []).append(t)
+                    self.lines_of_group.setdefault((i, side, rule), t["signal"])
+            elif how == "side":
+                self.groups.setdefault((i, side, None), []).append(t)
+            elif how == "hump":
+                if not o["sign"]:
+                    why[i] = "no reading: no hump under way at the origin"
+                else:
+                    self.humps.setdefault((o["changes"], o["sign"], i), []).append(t)
+            elif how == "hold":
+                (self.seen if o["last_hold"] == o["no"] else self.unseen)[side].append(t)
+        t["signal"] = None
+
+    def _no_written_close(self, rule):
+        spec = self.d._rule_spec(rule) or {}
+        if "close_any" in spec and not spec["close_any"] and not spec.get("directional_close"):
+            return "no reading: the rule has no written close"
+        return None
+
+    def _state(self, tick, side, rows, *, rule=None, lines=None, **carried):
+        """The AtTick a laid trade's exit is read on: the driver's own question (its side and the tick's quotes; no reading of the
+        platform's), the tick, the signal rows of this message's step, and what is carried of its origin."""
+        places = [p for _, p in rows if p is not None]
+        at = {"signals_now": max(places) if places else _place(tick)}
+        at.update({k: _place(tick) for k in carried if k not in ("origin_tick", "hump_at_origin_ended_at")})
+        return co.AtTick(question=dict(rule=rule or "a laid trade", trade_id="a laid trade", side=side, best_bid=tick.row["best_bid"],
+                                       best_offer=tick.row["best_ask"]),
+                         tick=tick, before_tick=self.d.prev_tick, lines=lines, rule_spec=None, stretch_end_ns=self.d.to_ns,
+                         signals_now=[r for r, _ in rows], carried_at=at, **carried)
+
+    def _evaluate(self, tick, rows, closing):
+        d, states = self.d, {}
+        for key in closing:                 # the rule's own close, read from the journal's close signal of the start's own rule
+            for t, i in self.own.pop(key, []):
+                self._result(t, i, tick)
+        for (i, side, rule), waiting in list(self.groups.items()):
+            name, how, says, _ = self.exits[i]
+            if how == "flow":
+                sig = self.lines_of_group[(i, side, rule)]
+                line = dict(sp.row_line(sig, sig.get("run")), section="signal")
+                state = self._state(tick, side, rows, rule=rule, lines=[line] + state_lines(tick, d.prev_tick))
+            else:
+                state = states.get(side) or states.setdefault(side, self._state(tick, side, rows))
+            if says(state)[0] == "close":
+                for t in waiting:
+                    self._result(t, i, tick)
+                del self.groups[(i, side, rule)]
+        for (changes, sign, i), waiting in list(self.humps.items()):
+            if changes < len(d.sign_changes):
+                # (origin_tick is read by the piece for its reading alone, which a laid line does not keep: this tick stands in for it)
+                state = self._state(tick, "long", rows, origin_tick=tick, hump_at_origin=sign, hump_at_origin_ended_at=d.sign_changes[changes])
+                if self.exits[i][2](state)[0] == "close":
+                    for t in waiting:
+                        self._result(t, i, tick)
+                    del self.humps[(changes, sign, i)]
+        hold = next((i for i, x in enumerate(self.exits or []) if x[1] == "hold"), None)
+        for side in ("long", "short"):
+            if d.last_hold[side] == d.tick_no:
+                self.seen[side] += self.unseen[side]
+                self.unseen[side] = []
+            elif self.seen[side]:
+                state = self._state(tick, side, rows, origin_tick=tick, hold_state_seen_since_origin=True)
+                if self.exits[hold][2](state)[0] == "close":
+                    for t in self.seen[side]:
+                        self._result(t, hold, tick)
+                    self.seen[side] = []
+
+    # ------------------------------------------------------------------------------------------------- the lines
+    def _change(self, at, origin, t):
+        if at is None or origin is None or self.price_step is None:
+            return None
+        return (at - origin) * (1 if t["side"] == "long" else -1) // self.price_step
+
+    def _line(self, t, name, status, tick=None):
+        o = t["origin"]
+        self.counts["result_lines"] += 1
+        self._write(dict(line="paper result", laid_number=t["number"], start_kind=t["kind"], direction=t["direction"], rule=t["rule"], trade_id=t["trade_id"],
+                         start_position_on_tape=t["position"], origin_position_on_tape=None if o is None else t["origin_position"],
+                         exit=name, status=status, exit_position_on_tape=None if tick is None else tick.position,
+                         bid_change=None if tick is None else self._change(tick.row["best_bid"], o["bid"], t),
+                         ask_change=None if tick is None else self._change(tick.row["best_ask"], o["ask"], t)))
+
+    def _result(self, t, i, tick):
+        t["done"] |= 1 << i
+        self._line(t, self.exits[i][0], "closed", tick)
+
+    def finish(self):
+        """The end of the stretch: every start still beside an exit says so, each exit its own line."""
+        self._closes(self.d.signal_log[self.cursor:])
+        self.cursor = len(self.d.signal_log)
+        for t in self._register(self.d.tick):
+            self._activate(t)
+        if self.trades and self.exits is None:
+            self.exits = exit_readers()
+        for t in self.trades:
+            for i, (name, how, _, _) in enumerate(self.exits):
+                if t["done"] >> i & 1:
+                    continue
+                self._line(t, name, NO_ORIGIN if t["origin"] is None else t["why"].get(i, OPEN_AT_END))
+        self.trades, self.no_origin = [], []
 
 
 def fingerprint(row: dict) -> str:
@@ -325,6 +604,7 @@ class Driver:
         self.waiting_origin: list = []  # openings whose own exchange event has not ended
         self._start = None              # (the signal's sequence, its entry readings) of the start read last
         self.sizes: dict = {}           # (kind of start, "up" | "down") -> the sizes of the starts seen so far in this run, in order
+        self.laid = Laid(self)          # every start laid beside every exit
         self.size_readings: dict = {}   # a rule start's signal sequence -> its size reading
         self.files: dict = {}
         self.start_ns = 0
@@ -362,6 +642,8 @@ class Driver:
                 if sign != self.read_sign:
                     self.sign_changes.append(read)
                     self.read_sign = sign
+                    if sign:          # A HUMP'S BEGINNING, read from the line's own reads: on a trade, or at a moment with no tick
+                        self._other_start(f"hump-{'no' if read['position_on_tape'] is None else 'on'}-trade", "up" if sign > 0 else "down", tick)
         values = (tick.per_tick.get(RESEARCH) or [{}])[0]
         line, dipole = _sign(values.get("exhaustion_20s")), _sign(values.get("dipole_60s"))
         if line:
@@ -374,10 +656,19 @@ class Driver:
                                          last_sign=dict(self.last_sign), last_hold=dict(self.last_hold))
         for position in list(self.snaps)[:-3]:
             del self.snaps[position]
+        for layer, fact in tick.facts:      # THE FIRST AND SECOND STEP of a trade leg, of a bid run and of an ask run, at its own tick
+            if layer == co.FACTS and fact.get("fact") == "step" and fact.get("step") in STEPS_LAID and fact.get("move") in MOVES_LAID:
+                self._other_start(f"{MOVES_LAID[fact['move']]}-{STEPS_LAID[fact['step']]}-step", fact["direction"], tick)
         if tick.row.get("ends_exchange_event"):
             for opening in self.waiting_origin:
                 opening["origin"] = self.snaps[tick.position]
             self.waiting_origin.clear()
+
+    def _other_start(self, kind, direction, tick):
+        """A start no rule signals: placed among its kind's own (its warm-up rows' too), and laid where its tick is of the stretch."""
+        size = self.size_so_far(kind, direction, tick)
+        if tick.in_stretch:
+            self.laid.add(kind, direction, tick, size=size)
 
     def _signal(self, row):
         """A journal signal row: kept with the place of the tick it was journaled at (a timer signal: the row before it), and, for an
@@ -394,7 +685,12 @@ class Driver:
         key = (row["rule"], row["trade_id"])
         if key not in self.trades:
             self._open(key, row, tick, before, timer)
-        size = self.size_readings[row["sequence"]] = self.size_so_far(f"rule-{row['rule']}", {"buy": "up", "sell": "down"}.get(row.get("side")), tick)
+        direction = {"buy": "up", "sell": "down"}.get(row.get("side"))
+        size = self.size_readings[row["sequence"]] = self.size_so_far(f"rule-{row['rule']}", direction, tick)
+        self.laid.add(f"rule-{row['rule']}", direction, tick, timer=timer, rule=row["rule"], trade_id=row["trade_id"], signal=row, size=size)
+        if row["rule"] in OTHER_SIDE_OF:     # job A6: the other side of CL06's and CL15's start is a start of its own
+            kind, other = f"other-side-of-{row['rule']}", {"up": "down", "down": "up"}.get(direction)
+            self.laid.add(kind, other, tick, timer=timer, size=self.size_so_far(kind, other, tick))
         self.start_readings(row, tick, before)
         line = dict(sequence=row["sequence"], rule=row["rule"], side=row.get("side"), trade_id=row["trade_id"],
                     tape_received_ns=row.get("received"), timer_signal=timer, position=None if tick is None else tick.position,
@@ -542,7 +838,10 @@ class Driver:
     # --- the session side
     def attach(self, session):
         self.session = session
-        self.files = {n: (session.folder / f"{n}.jsonl").open("x", encoding="utf8", newline="\n") for n in ("ticks", "signals", "holds", "starts")}
+        self.files = {n: (session.folder / f"{n}.jsonl").open("x", encoding="utf8", newline="\n")
+                      for n in ("ticks", "signals", "holds", "starts", "laid")}
+        sink = self.files["laid"]
+        self.laid.sink = lambda line: sink.write(json.dumps(line, default=str) + "\n")
         self.pending = None
         for name in ("market",):
             setattr(session.execution, name, self._timed(getattr(session.execution, name), "venue_ns"))
@@ -652,6 +951,9 @@ class Driver:
         if tick is None:
             self.seat_rows += 1
             return result
+        laid_began = time.perf_counter_ns()
+        self.laid.step()
+        laid_ns = time.perf_counter_ns() - laid_began
         new = self.rows[mark:]
         answer = self.answer_of(new, tick)
         t = self.session.engine.last
@@ -674,7 +976,7 @@ class Driver:
             journal_rows=[dict(sequence=r["sequence"], kind=r["kind"], rule=r.get("rule"), action=r.get("action")) for r in new],
             position_now=self.position_now(), best_bid=tick.row["best_bid"], best_ask=tick.row["best_ask"],
             book_ns=self.feed.last_apply_ns, rows_ns=self.walk_ns, venue_ns=self.venue_ns, rules_ns=self.rules_ns,
-            decider_ns=self.decider_ns, wall_ns=None, gap_ns=None, kept_up=None)
+            decider_ns=self.decider_ns, laid_ns=laid_ns, wall_ns=None, gap_ns=None, kept_up=None)
         json.dumps(record, default=str)
         record["wall_ns"] = time.perf_counter_ns() - started - ((pace.waited_ns - waited) if pace else 0)
         self._flush(record)
@@ -720,6 +1022,7 @@ class Driver:
         if self.pending is not None:
             self.pending["kept_up"] = "no next tick"
             self._write(self.pending)
+        self.laid.finish()
         for s in self.signals:
             self.files["signals"].write(json.dumps(s, default=str) + "\n")
         for h in self.holds:
@@ -738,4 +1041,6 @@ class Driver:
             lines_compared=self.line_compared, lines_differ=self.line_differences,
             tick_timing_ns=self.timings, question_bytes_each_in_signals_jsonl=True,
             largest_question_bytes=max((s["question_bytes"] for s in self.signals), default=0),
-            not_handed=self.walk.not_handed, kept_back=self.walk.kept_back, handed=self.walk.handed)
+            not_handed=self.walk.not_handed, kept_back=self.walk.kept_back, handed=self.walk.handed,
+            laid=dict(self.laid.counts, not_laid=PROGRAM_NOT_LAID, results="price steps at the quote from the origin, the best bid's and the "
+                      "best ask's each its own, plus = with the trade; gross"))

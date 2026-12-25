@@ -31,6 +31,7 @@ import os
 import resource
 import sys
 import time
+from decimal import Decimal
 from pathlib import Path
 
 from tools.decider import feed_rows as fr
@@ -285,6 +286,7 @@ def run(args, parser, finish=None, _page=None) -> int:
                            hold_call=driver.hold if (plan.get("exit") or {}).get("decider_call") else None,
                            hold_readings=driver.hold_readings if (plan.get("exit") or {}).get("decider_call") else None)
     driver.attach(session)
+    driver.laid.price_step = int(Decimal(plan["instrument"]["price_increment"]) * session.market["price_scale"])
     if order is not None:
         session.answers_off = rules_switched_off(session, order)
     writer = page = None
@@ -332,7 +334,7 @@ def run(args, parser, finish=None, _page=None) -> int:
     header = dict(
         program=PROGRAM, run=session.run,
         order_rules="every rule (no list given: answers_off is not touched, the managers as they are)" if order is None else order,
-        answers_off=None if order is None else sorted(session.answers_off), decider_program=args.program,
+        program_starts_not_laid=rd.PROGRAM_NOT_LAID, answers_off=None if order is None else sorted(session.answers_off), decider_program=args.program,
         picking=args.picking, picked_exit=args.picked_exit,
         size_among_starts="placed among the starts of the same kind and direction so far in this run (its warm-up rows' signals included where the "
                           "driver sees them); for a run of a stretch this is not the count of the whole trade day", trade_day=day.isoformat(), stretch=dict(from_ns=args.from_ns, to_ns=args.to_ns),
