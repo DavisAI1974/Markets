@@ -529,7 +529,7 @@ class Decider:
             counts = three_counts(packet, tick.received_ns)
             size = len(json.dumps(packet, default=str, separators=(",", ":")).encode())
             if problems:
-                answer = dict(action="none", reason="the guard refused the question: " + "; ".join(problems[:3]))
+                answer = dict(action="none", reason="the guard refused the question: " + "; ".join(problems))
             else:
                 program = d.program.decide(packet)
                 answer = dict(action=program["action"], why=program["why"], asked_at_sequence=sequence, by=d.by,

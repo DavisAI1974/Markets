@@ -641,18 +641,18 @@ def register_rules(platform=PLATFORM, into=None):
         name = f"rule_{rule}_{what}"
         beside = f" RECORD BESIDE THE ENTRY (not a gate): {RULE_ALL[0]}" + (f"; {RULE_RECORD[rule][0]}" if rule in RULE_RECORD else "")
         if opening:
-            mech = (f"{rule}'s opening, kind {r['kind']} by its rule file's own words ({said[:200]}); built from paper_platform/rules/{rule}.json by "
+            mech = (f"{rule}'s opening, kind {r['kind']} by its rule file's own words ({said}); built from paper_platform/rules/{rule}.json by "
                     "tools/decider/research_rules_pieces.py:66-93; 32 starting rules are things to build from")
             saying = ({"entry": "up or down where the rule fired on that side in the signal rows the reading holds " + HELD + " (buy up, sell down)",
                        "hold": "stay where the rule fired on the open trade's side in the signal rows the reading holds " + HELD,
                        "exit": "close where the rule fired on the open trade's side in the signal rows the reading holds " + HELD + ", stay where it did not"}[r["kind"]] if kind
                       else "no reading: the rule file does not say whether the opening keeps the trade open or ends it; the firing is carried in the reading")
             fires = _own_action(platform, rule)
-            says = _opening_says(rule, kind, said[:80], fires)
+            says = _opening_says(rule, kind, said, fires)
             mech += f" A FIRING is a journal signal row of the rule with its own action `{fires}`; its other rows are carried and speak for nothing."
             reads = sig[:3]
         else:
-            mech = (f"{rule}'s own written close, kind {r['kind']} by its rule file's own words ({said[:200]}); built from paper_platform/rules/{rule}.json by "
+            mech = (f"{rule}'s own written close, kind {r['kind']} by its rule file's own words ({said}); built from paper_platform/rules/{rule}.json by "
                     "tools/decider/research_rules_pieces.py:66-93" + ("" if kind else "; not said in its file: the file states no close condition"))
             saying = ("close where the signal rows the reading holds " + HELD + " hold the rule's close for the open trade of this rule, stay where they do not, no reading for a trade of another rule"
                       if kind else "no reading: the rule file states no close condition")
@@ -833,7 +833,7 @@ def claims(platform=PLATFORM, code_commit="", artifact_sha256="", rule_commit=""
                         "or the entry says up, down or close with no such row")
         claim = dict(
             claim_key=f"ticket50:entry:{name}",
-            hypothesis=f"The entry {name} ({o.label}, kind {', '.join(o.kind) or 'not said: ' + o.kind_note[:80]}) gives, at a tick, the saying its columns call for.",
+            hypothesis=f"The entry {name} ({o.label}, kind {', '.join(o.kind) or 'not said: ' + o.kind_note}) gives, at a tick, the saying its columns call for.",
             exact_claim=f"The entry {name} reads {', '.join(o.reads)} at the tick, and says: {o.saying}. {predicts}.",
             scope="the natural gas tape, trade days 2023-10-02, 2023-10-03 and 2023-10-17 as the research read them; gross; PROVISIONAL; the entry is offered to the deciders, "
                   "paper trading is where it is tested, and no count of the record is a gate",
