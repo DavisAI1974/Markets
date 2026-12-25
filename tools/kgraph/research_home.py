@@ -183,6 +183,7 @@ def due(store: GraphStore, dirs: dict) -> dict:
         exact = (*_flat(dec_lines), range(1, len(dec_lines) + 1))
         spaced = _spaced(dec_lines)
     per_doc: dict[str, int] = {}
+    outside = 0     # claims of the decisions file that are located and lie in no range the one file names: not reached, and counted
     for c in claims:
         a = c["attrs"]
         sid = a.get("source")
@@ -200,6 +201,7 @@ def due(store: GraphStore, dirs: dict) -> dict:
                 continue
             inside = [p for p in pointers if p[0] <= place[0] and place[1] <= p[1]]
             if not inside:
+                outside += 1
                 continue
             row = {"claim": c["id"], "document": DEC, "why": f"its lines {place[0]}-{place[1]} (of {dec_commit}) fall inside a range the one file names as an entry's origin",
                    "entries": sorted({p[2] for p in inside if p[2]})}
@@ -213,6 +215,7 @@ def due(store: GraphStore, dirs: dict) -> dict:
         per_doc[row["document"]] = per_doc.get(row["document"], 0) + 1
     greg = [x for x in left if x["left_for"] in ("said_by_greg", "names_greg")]
     return {"marks": marks, "left": left, "greg": greg, "not_located": not_located, "documents": per_doc, "skipped_documents": skipped, "gone_documents": gone,
+            "outside_ranges": outside,
             "home": {"source": home["id"], "commit": home["attrs"]["commit"], "dec_commit": dec_commit, "pointers": len(pointers)}}
 
 
@@ -236,7 +239,8 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
     listed = None
     if list_to is not None:
         body = "".join(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n" for m in d["marks"] + [{**g, "left": True} for g in d["left"]]
-                       + [{**x, "left": True} for x in d["not_located"]] + d["skipped_documents"] + d["gone_documents"])
+                       + [{**x, "left": True} for x in d["not_located"]] + d["skipped_documents"] + d["gone_documents"]
+                       + [{"passed_over": "outside every range", "document": DEC, "claims": d["outside_ranges"], "why": _outside_why(d["home"]["dec_commit"])}])
         folder = Path(list_to)
         folder.mkdir(parents=True, exist_ok=True)
         files = sorted(folder.glob("research-home-marks-*.jsonl"), key=lambda p: int(re.search(r"-(\d+)\.jsonl$", p.name).group(1)))
@@ -248,15 +252,21 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
     return {"marked": len(edges), "by_document": d["documents"], "greg_left": len(d["greg"]), "left_by_reason": {k: sum(1 for x in d["left"] if x["left_for"] == k) for k in ("said_by_greg", "names_greg", "decision", "kind")},
             "left_by_document": {doc: sum(1 for x in d["left"] if x["document"] == doc) for doc in {x["document"] for x in d["left"]}}, "not_located": len(d["not_located"]),
             "written": res, "list": str(listed) if listed else None, "home_claims": n,
-            "skipped_documents": d["skipped_documents"], "gone_documents": d["gone_documents"]}
+            "skipped_documents": d["skipped_documents"], "gone_documents": d["gone_documents"],
+            "outside_ranges": d["outside_ranges"], "home": d["home"]}
+
+
+def _outside_why(dec_commit: str | None) -> str:
+    return f"located in the decisions file as it stood at {dec_commit}, outside every range the one file names: the rule does not reach them"
 
 
 def _print_passed_over(d: dict) -> None:
-    """One line for each document whose head was not read, so none is passed over unsaid."""
+    """One line for each thing passed over: a document whose head was not read, and the claims no rule reaches."""
     for x in d["skipped_documents"]:
         print(f"skipped, not read for the head line  {x['document']} ({x['claims']} claims): {x['why']}")
     for x in d["gone_documents"]:
         print(f"path not there  {x['document']} ({x['claims']} claims): {x['why']}")
+    print(f"outside every range  {DEC} ({d['outside_ranges']} claims): {_outside_why(d['home']['dec_commit'])}")
     print(f"{len(d['skipped_documents'])} documents skipped, {len(d['gone_documents'])} whose path is not there")
 
 

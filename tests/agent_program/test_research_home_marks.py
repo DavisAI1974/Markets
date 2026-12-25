@@ -175,7 +175,8 @@ def test_a_document_whose_path_is_gone_has_a_line_of_its_own_printed_by_list_and
     monkeypatch.setattr(research_home, "due", lambda *a: d)
     monkeypatch.setattr(research_home, "mark", lambda *a: {"by_document": {}, "left_by_document": {}, "marked": 0, "not_located": 0, "written": {}, "list": None,
                                                          "left_by_reason": {k: 0 for k in ("said_by_greg", "names_greg", "decision", "kind")},
-                                                         "skipped_documents": d["skipped_documents"], "gone_documents": d["gone_documents"]})
+                                                         "skipped_documents": d["skipped_documents"], "gone_documents": d["gone_documents"],
+                                                         "outside_ranges": d["outside_ranges"], "home": d["home"]})
     for verb in ("list", "mark"):
         assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), verb]) == 0
         out = capsys.readouterr().out.splitlines()
@@ -226,6 +227,25 @@ def test_the_list_file_holds_a_line_for_each_document_passed_over(world, marked)
     got = {x["source"]: x["claims"] for x in lines if x.get("passed_over") == "path not there"}
     assert got and got == _passed_over(store, dirs, marked["d"]["home"]["source"])
     assert marked["r"]["gone_documents"] == marked["d"]["gone_documents"] and marked["r"]["skipped_documents"] == []
+
+
+def test_the_claims_located_outside_every_range_are_counted_printed_and_listed(world, marked, monkeypatch, capsys):
+    """Reviewer 1000, point 3: a claim of the decisions file that is located and lies in no range the one file names is not reached; how many, is said."""
+    store, dirs, root = world
+    d = marked["d"]
+    dec = source_node("markets-data", root, research_home.DEC)["id"]
+    reached = sum(1 for k in ("marks", "left", "not_located") for x in d[k] if x["document"] == research_home.DEC)
+    n = sum(1 for c in store.nodes("Claim") if c["attrs"].get("source") == dec) - reached
+    assert n > 0 and d["outside_ranges"] == n and marked["r"]["outside_ranges"] == n
+    lines = [json.loads(l) for l in marked["files"][0].read_text(encoding="utf-8").splitlines()]
+    assert [(x["document"], x["claims"]) for x in lines if x.get("passed_over") == "outside every range"] == [(research_home.DEC, n)]
+    monkeypatch.setattr(research_home, "due", lambda *a: d)
+    monkeypatch.setattr(research_home, "mark", lambda *a: marked["r"])
+    for verb in ("list", "mark"):
+        assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), verb]) == 0
+        out = capsys.readouterr().out.splitlines()
+        assert sum(1 for l in out if l.startswith(f"outside every range  {research_home.DEC} ({n} claims): ")) == 1, verb
+    print("outside every range:", n)
 
 
 def test_g_one_every_marked_claim_is_still_followed_by_grounding_to_its_file_and_line(world, marked):
