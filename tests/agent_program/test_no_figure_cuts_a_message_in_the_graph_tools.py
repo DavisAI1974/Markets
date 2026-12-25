@@ -109,6 +109,7 @@ def test_h13_every_slice_by_a_figure_is_named_here_with_its_class_and_none_that_
 BREAKS = {          # a loop that stops early, by file and function: why it cuts no data
     ("extract.py", "load_result"): "the ladder of ids for one claim: the first free id is taken, or the same return twice is counted once",
     ("research_home.py", "dec_pointers"): "the first line of the one file that names the commit its DEC line numbers are of: found once, nothing after it is dropped",
+    ("research_home.py", "_place_of"): "the two ways a quote is looked for: the exact search's places are taken where there are any, all of them counted; nothing is dropped",
     ("ingest_artifacts.py", "authorship"): "the first field of a run's line that names the commit; the run is listed once",
     ("packet.py", "build_packet"): "THE DECIDER PACKET'S OWN fill to a budget (named in the hand-back, not lifted)",
     ("signal_packet.py", "fill"): "THE DECIDER PACKET'S OWN fill to a budget: signal_packet.py `fill` shares and the foot's 'the oldest first' (named, not lifted)",
