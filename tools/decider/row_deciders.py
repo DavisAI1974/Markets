@@ -39,6 +39,7 @@ from pathlib import Path
 
 from tools.decider import feed_rows as fr
 from tools.decider import closing_options as co
+from tools.decider import closing_pieces as cp
 from tools.decider import row_feed as rf
 from tools.decider.programs import decider_v2
 from tools.kgraph import known_at as ka
@@ -441,8 +442,9 @@ class Driver:
             self._signal(event)
 
     def _read(self, question):
-        """Every entry of the register read at this tick: (state, lines, entries). Kept for the call's own `hold`, so that the
-        readings in the question and the answer are the same readings."""
+        """Every entry read at this tick: (state, lines, options, entry readings). The options are the 13 of the register and the exit and
+        hold forms of every piece and rule entry; the entry forms are apart (closing_pieces.read_forms). Kept for the call's own `hold`, so
+        that the readings in the question and the answer are the same readings."""
         key = reading_key(question, self.cur_row)
         if getattr(self, "_read_key", None) == key:
             return self._read_value
@@ -462,13 +464,15 @@ class Driver:
         quote = question["best_bid"] if held > 0 else question["best_offer"]
         state = self.hold_state(question, lines=lines, rule_spec=self._catalogue.get(rule),
                                 also_before_profit=lambda: ex._give_back_state(venue, tid, held, quote, ex.decider_give_back, True))
-        self._read_key, self._read_value = key, (state, lines, co.read_all(state))
+        cp.load_rules()
+        forms, entry_readings = cp.read_forms(state)
+        self._read_key, self._read_value = key, (state, lines, co.read_all(state) + forms, entry_readings)
         return self._read_value
 
     def hold_readings(self, question):
         """P6: the readings of every option the platform does not read itself (all but rule_close and give_back), handed to the platform
         with the question: it records them in the question of its own hold-call row. A reading, before any picking."""
-        _, _, entries = self._read(question)
+        _, _, entries, _ = self._read(question)
         return [e for e in entries if e["name"] not in ("rule_close", "give_back")]
 
     def hold(self, question):
@@ -480,11 +484,11 @@ class Driver:
         goes to holds.jsonl."""
         tick = self.tick
         rule, key = question["rule"], question["trade_id"]
-        state, lines, entries = self._read(question)
+        state, lines, entries, entry_readings = self._read(question)
         action, picked, options = co.picking_as_run_9c738b13(entries)
         record = dict(trade_id=key, rule=rule, position=None if tick is None else tick.position,
                       received=question["received"], entries=options,   # every entry with its saying, reason, columns read, reading and disposition: the platform's own journal line holds the same
-                      picking=co.PICKING_IN_FORCE, compared=lines is not None, carried=carried_places(state))
+                      picking=co.PICKING_IN_FORCE, compared=lines is not None, carried=carried_places(state), entry_readings=entry_readings)
         if lines is not None:
             record.update(co.compare_with_whole(state, entries))
         else:      # a manager's trade (id "<parent's>/<manager>") has no opening signal line of its own: its entries say so

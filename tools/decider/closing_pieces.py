@@ -580,6 +580,24 @@ def read_by_kind(state, kind, rules=False, thirteen=True):
     return out
 
 
+def read_forms(state):
+    """WHAT A HOLD CALL READS BESIDE THE 13: (the exit and the hold form of every piece and every rule entry, each under a name of its own,
+    `<name> (exit)` and `<name> (hold)`; the entry forms). The platform takes only close, stay or no reading and no name twice, so the entry
+    forms, which say up or down, are recorded apart and are never among the options. A piece of two kinds is read in each of its forms."""
+    options = [dict(e, name=f"{e['name']} ({kind})") for kind in ("exit", "hold") for e in read_by_kind(state, kind, rules=True, thirteen=False)]
+    return options, read_by_kind(state, "entry", rules=True, thirteen=False)
+
+
+def load_rules(platform=None):
+    """The 32 rules' entries, made once from the rule files of the platform the run loaded."""
+    if not RULES:
+        if platform is None:
+            import paper_platform
+            platform = Path(paper_platform.__file__).resolve().parents[1]
+        register_rules(platform)
+    return RULES
+
+
 # ----------------------------------------------------------------------------------------------- none dropped in silence
 def _line(piece, what, entries=(), why_not=""):
     return dict(piece=piece, what=what, entries=list(entries), why_not=why_not)

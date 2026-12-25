@@ -26,6 +26,17 @@ EXPECTED = ["rule_close", "give_back", "give_back_also_before_profit", "second_d
             "o4_step_against", "o5_step_against_with_the_dipole", "stop_end_of_the_stretch"]
 
 
+def _forms():
+    """The names of the exit and hold forms, from what is registered: every piece and rule entry that serves the kind."""
+    from tools.decider import closing_pieces as cp
+    rules = cp.load_rules(Path("/home/user/paper-trading-platform"))
+    return [f"{n} ({kind})" for kind in ("exit", "hold") for reg in (cp.PIECES, rules) for n, o in reg.items() if kind in o.kind]
+
+
+def _options():
+    return EXPECTED + _forms()
+
+
 # ================================================================================================ P1: the register
 def test_p1_an_option_is_one_entry_and_every_entry_names_what_it_reads_and_why():
     from tools.decider import closing_options as co
@@ -91,7 +102,7 @@ def test_p2_every_entry_gives_a_saying_on_every_tick_of_an_open_trade(run):
     calls = [r for r in rows if r["kind"] == "hold call"]
     assert calls, "no trade was held at any of the first 50 rows: there is no tick of an open trade to read"
     for c in calls:
-        assert c["outcome"] in ("stay", "close") and [e["name"] for e in c["options"]] == EXPECTED, c
+        assert c["outcome"] in ("stay", "close") and [e["name"] for e in c["options"]] == _options(), c
         for e in c["options"]:
             assert e["says"] in ("close", "stay", "no reading") and e["reason"] and isinstance(e["read"], list) and e["read"]
             assert e["disposition"] == "picked" or e["disposition"].startswith("not picked: ")
@@ -129,6 +140,36 @@ def test_a1_on_the_real_run_no_hold_call_is_carried_a_tick_later_than_its_own_an
         last[(c["rule"], c["trade_id"])] = c["sequence"]
         assert carried["opened_tick"] == [opening["received"], carried["opened_tick"][1]] and carried["ticks_held_count"] >= 0
     assert some_signal_read, "no hold call read a signal of the tick before: the case is not held by these rows"
+
+
+def test_a3_the_platforms_own_refusal_function_takes_a_hold_call_with_every_register_read_and_it_ends_in_a_close(run):
+    """Real hold calls of the run, every register read: the platform's own refusal function takes each as journaled, and takes one that
+    ends in a close. The entry forms are in the holds record apart; put among the options they are refused."""
+    from tools.decider import closing_options as co, feed_rows as fr
+    fr.load_engine(base.PLATFORM)
+    from paper_platform.paper_execution import PaperExecution
+    _, rows, holds, _ = run
+    calls = [r for r in rows if r["kind"] == "hold call"]
+    assert calls
+    refusal = PaperExecution._refusal
+    for c, h in zip(calls, holds):
+        offered = ["rule_close", "give_back"] + [e["name"] for e in c["question"]["offered"]]
+        answer = dict(action=c["outcome"], picked=c["picked"], options=c["options"])
+        assert refusal(answer, offered) is None
+        assert h["entry_readings"] and not [e for e in c["options"] if e["says"] in ("up", "down")]
+    # change: ONE saying of one real call, the give-back's, is set to close; the picking in force then closes on it
+    c = calls[0]
+    bare = [{k: v for k, v in e.items() if k not in ("disposition", "picking")} for e in c["options"]]
+    for e in bare:
+        if e["name"] == "give_back":
+            e["says"] = "close"
+    action, picked, options = co.picking_as_run_9c738b13(bare)
+    offered = ["rule_close", "give_back"] + [e["name"] for e in c["question"]["offered"]]
+    assert action == "close" and refusal(dict(action=action, picked=picked, options=options), offered) is None
+    said = [e for h in holds for e in h["entry_readings"] if e["says"] in ("up", "down")]
+    assert said, "no entry form spoke on these real calls"
+    with_entry = options + [dict(said[0], name="an entry form", disposition="not picked: it is an entry form")]
+    assert "close, stay or no reading" in refusal(dict(action=action, picked=picked, options=with_entry), offered)
 
 
 def test_p3_every_call_is_journaled_a_stay_included_and_a_close_rests_on_the_give_back_alone(run):
@@ -231,7 +272,7 @@ def test_p3_real_hold_call_questions_of_a_trade_with_an_opening_signal_of_its_ow
         entries, cmp = _lay(rows, ticks, to_ns, by_trade[c["trade_id"]], c["question"])
         # as the journal says, but for the entry that needs the venue's own position (give_back_also_before_profit: not laid here)
         assert [(e["name"], e["says"]) for e in entries if e["name"] != "give_back_also_before_profit"] == \
-            [(e["name"], e["says"]) for e in c["options"] if e["name"] != "give_back_also_before_profit"]
+            [(e["name"], e["says"]) for e in c["options"] if e["name"] in EXPECTED and e["name"] != "give_back_also_before_profit"]
         if cmp["differs"]:
             listed.append((c["trade_id"], c["received"], cmp))
     assert not [d for d in listed if (d[0], d[1]) not in EXPLAINED_DIFFERENCES], listed
@@ -269,7 +310,7 @@ def test_p4_the_journal_line_of_a_real_call_holds_every_entry_with_its_reading_a
     assert calls and len(holds) == len(calls)
     keys = {"name", "label", "says", "reason", "read", "reading", "disposition", "picking"}
     for c, h in zip(calls, holds):
-        assert [e["name"] for e in h["entries"]] == EXPECTED
+        assert [e["name"] for e in h["entries"]] == _options()
         for e in h["entries"]:
             assert keys <= set(e) and isinstance(e["reading"], dict) and e["disposition"]
         # the two journals agree entry for entry (the platform's hold-call row and the run program's holds.jsonl)
@@ -283,12 +324,12 @@ def test_p6_the_platforms_hold_call_row_names_every_entry_with_its_reading_in_th
     for c in calls:
         q = c["question"]
         offered = q["offered"]
-        assert [e["name"] for e in offered] == [n for n in EXPECTED if n not in ("rule_close", "give_back")]
+        assert [e["name"] for e in offered] == [n for n in _options() if n not in ("rule_close", "give_back")]
         assert set(q) >= {"rule_close", "give_back"}                       # the two the platform reads itself
         for e in offered:
             assert {"says", "reason", "read", "reading"} <= set(e) and "disposition" not in e   # a reading, before any picking
         answered = {e["name"]: e for e in c["options"]}
-        assert list(answered) == EXPECTED
+        assert list(answered) == _options()
         for e in offered:                                                  # the question's reading is the answer's entry's reading
             a = answered[e["name"]]
             assert all(a[k] == e[k] for k in ("says", "reason", "read", "reading"))
