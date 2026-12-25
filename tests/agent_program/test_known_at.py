@@ -124,7 +124,7 @@ SPLIT = {
     'crypto-ng-tick-program-trades': (10, 6, 5),
     'crypto-ng-tick-tape-trades': (10, 1, 0),
     'crypto-ng-tick-turns': (9, 2, 0),
-    'dipole-peaks': (2, 3, 0),
+    'dipole-peaks': (1, 4, 0),
     'dipole-peaks-facts': (23, 7, 0),
     'dipoles-pinned': (0, 24, 0),
     'info-measure': (56, 0, 0),
@@ -310,8 +310,8 @@ _AFTERWARDS_COLUMNS.update({
     'ends-cells-would-take-rule-CX15': 23, 'n20_digest.csv': 24, 'n20_digest_1_load.py': 0, 'n20_digest_2_lean_and_guard.py': 0, 'outputs-points-4-and-5.sha256': 0,
 })
 SPLIT.update({k: (0, n, 0) for k, n in _AFTERWARDS_COLUMNS.items()})
-TOTALS = (2683, 35716, 17)   # the sums over the 622 layers of trade day 2023-10-02 (one for each layer a name is in)
-DAY_TOTALS = {'2023-10-02': TOTALS, '2023-10-03': (2663, 35643, 17), '2023-10-17': (2683, 39426, 17)}   # each trade day its own
+TOTALS = (2682, 35717, 17)   # the sums over the 622 layers of trade day 2023-10-02 (one for each layer a name is in)
+DAY_TOTALS = {'2023-10-02': TOTALS, '2023-10-03': (2662, 35644, 17), '2023-10-17': (2682, 39427, 17)}   # each trade day its own
 
 
 DAYS = ("2023-10-02", "2023-10-03", "2023-10-17")     # the three research trade days; trade day 2023-10-18 is not opened
@@ -461,9 +461,19 @@ def test_the_table_is_the_one_of_the_markets_data_commit_it_names():
     replacing = [c for c in dated if c not in later]     # the program's columns: each line replaces an entry of a layer that had one
     added = {c["layer"] for c in later}                  # each of these lines names one layer by its whole name
     program = {"crypto-ng-tick-program-trades": 3, "crypto-ng-tick-tape-trades": 2, "crypto-ng-tick-turns": 1}
-    assert len(replacing) == 6 and {l: sum(c["layer"] == l for c in replacing) for l in program} == program
+    found = {"dipole-peaks-facts": 1, "dipole-peaks": 1}        # reviewer run 1024's placings, each a dated line of its own
+    assert len(replacing) == 6 + len(found) and {l: sum(c["layer"] == l for c in replacing) for l in {**program, **found}} == {**program, **found}
     head = {"packet:": ka.IN_PACKET, "afterwards layer:": ("afterwards",), "out:": ("out",)}
-    for c in replacing:
+    for c in [c for c in replacing if c["layer"] in found]:        # each dated line says what the module does with its columns
+        kinds = next(k for h, k in head.items() if c["placed"].startswith(h))
+        assert c["shown_by"].startswith("found by reviewer run 1024"), c
+        if c["columns"] != "all":
+            names = c["columns"].split(" columns ", 1)[1].split(", ")
+            got = ka.resolve(c["layer"], names)
+            assert {got[n]["kind"] for n in names} <= set(kinds), (c["layer"], c["placed"])
+        for e in [e for e in ka.entries_of(c["layer"]) if c["placed"].startswith("packet:") and e["kind"] in ka.IN_PACKET]:
+            assert all(t in c["placed"] for t in ka.placing_columns(e)[0] + ka.placing_columns(e)[1] + ka.placing_columns(e)[2]), c
+    for c in [c for c in replacing if c["layer"] in program]:
         kinds = next(k for h, k in head.items() if c["placed"].startswith(h))
         match = [e for e in ka.entries_of(c["layer"]) if e["kind"] in kinds and e["columns"] != "ALL" and "names" in e["columns"]
                  and c["columns"] == f"the {len(e['columns']['names'])} columns " + ", ".join(e["columns"]["names"])]

@@ -125,3 +125,11 @@ def test_a_dipole_fact_holding_a_later_recognition_is_placed_by_it_by_all_three_
     tpos, trec = ticks(day)
     got = _research(day, FACTS, tpos, trec)
     assert got.unplaced == LATER_ROWS[day] and len(got.tick_of) == PLACED_AT_LAST[day]
+
+
+# ---- 2: dipole-peaks: the count of facts known at a tick takes in facts made at the end of the tape ------------------------------
+def test_the_count_of_dipole_facts_known_at_a_tick_is_kept_afterwards(planes):
+    for day in DAYS:
+        lay, _, _ = _lay(planes, day, "dipole-peaks")
+        assert "dipole_peak_facts_known" in lay.columns_afterwards and "dipole_peak_facts_known" not in lay.columns
+        assert lay.columns == ["position_on_tape"]
