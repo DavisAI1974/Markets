@@ -264,7 +264,7 @@ def _g(d, *path):
 
 # Mirrored from the platform (paper_platform/session.py: WALL_CLOCK_FIELDS :125, _without_wall_clock :128, the digest :668), not
 # imported: this digest is made where no platform checkout is named (serve.question_facts, the packet's own leak check). The
-# check tests/agent_program/test_decider.py holds the mirror to the platform's own function.
+# check tests/agent_program/test_signal_packet_state_hash.py holds the mirror to the platform's own function.
 WALL_CLOCK_FIELDS = ("received_by_replay_ns", "received_by_capture_ns")
 
 
