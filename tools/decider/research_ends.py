@@ -1,0 +1,490 @@
+"""Every kind of start counted in price from the END of its own exchange event to ends the data gives (ticket 48; the one research file, N-20 a to d).
+
+PROVISIONAL AND GROSS. Research on stored files: no rule, option, order, fill, trade or decision; no fee, spread cost or slippage in any figure; each trade day its own; each kind of start its own
+files and its own tables; trade day 2023-10-18 is refused before a path is built. No fixed count of ticks, tape trades or seconds is a start, an origin, a hold, an exit or an end: how long a result
+took is written beside it as a result, known only afterwards. What research_cases.py already codes is imported from it, never coded again.
+
+    python3 -m tools.decider.research_ends [days] --part starts|guard --out <folder>
+"""
+from __future__ import annotations
+
+import argparse
+import bisect
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from root import checks
+from tools.decider import research_cases as cases
+from tools.decider import research_combine as rcm
+
+DAYS = cases.DAYS
+refuse = cases.refuse
+NO_PRICE = cases.NO_PRICE
+ROWS_ROOT, T1 = "/home/user/out/rows", "/home/user/out/start/T1"
+MOVE_OF = {"bid-run": "run of the best bid", "ask-run": "run of the best ask", "leg": "trade leg"}
+MOVE_END = {"run of the best bid": "bid_run_end", "run of the best ask": "ask_run_end", "trade leg": "leg_end"}
+MOVE_KINDS_OF_START = tuple(f"{m}-{n}-step" for m in MOVE_OF for n in ("first", "second"))
+KINDS = ("program",) + MOVE_KINDS_OF_START + ("rule", "hump-on-trade", "hump-no-trade")              # `rule` stands for one kind a rule: rule-<name>
+ENDS = ("exit_state", "exit_state_begins", "hold_state_end", "hump_end", "leg_end", "bid_run_end", "ask_run_end")
+PROGRAM_END = "program_end"                                                                           # the stored program's own, for its own starts only
+AFTER, AT, BEFORE, NONE = 0, 1, 2, 3
+STATUS = ("after the origin", "at the origin", "before the origin", "no such end on the trade day")
+QUOTES = ("bid", "ask", "both")
+OUTCOMES = ("with_the_trade", "no_change", "against_the_trade", "no_such_end", "end_at_or_before_the_origin", "no_quote")
+SHARES = ((1, 4), (2, 4), (3, 4))
+MEASURES = ("ticks", "tape_trades", "seconds")
+
+
+def ends_of(kind):
+    return ENDS + ((PROGRAM_END,) if kind == "program" else ())
+
+
+def word_of(value, me):
+    """A line's figure against the trade, in the stored cells' words: own (with the trade), other, none (zero), no reading."""
+    if value is None or value != value:
+        return "no reading"
+    return "none" if value == 0 else "own" if (value > 0) == (me > 0) else "other"
+
+
+SAID = {"own": "with the trade", "other": "against the trade", "none": "zero", "no reading": "no reading"}
+
+
+# ====================================================================================================================== ONE TRADE DAY
+class Day(cases.DayTicks):
+    """A trade day's ticks (research_cases.DayTicks, through the rows gate) and what the ends and the readings need beside them."""
+
+    def __init__(self, rows_root, day, t1=T1):
+        day = refuse(day)
+        super().__init__(rows_root, day)
+        from root import tape                                              # the one gate for stored rows
+        self.day, self.rows_root, self.t1 = day, str(rows_root), Path(t1)
+        folder = Path(rows_root) / day
+        gate = tape.rows_for_calculations(folder, cases.rc.parse_trade_day(day), ["exchange_event", "in_settlement_window", "action", "side"])
+        codes, got = {}, []
+        for at, (event, settle, action, side) in gate:
+            got.append((at, event, bool(settle), codes.setdefault((action, side), len(codes))))
+        got = np.array(got, np.int64)
+        checks.need(np.array_equal(got[:, 0], self.pos), f"{day}: the two passes of the rows gate did not give the same ticks")
+        self.event, self.settle, self.act = got[:, 1], got[:, 2].astype(bool), got[:, 3]
+        self.act_words = {v: k for k, v in codes.items()}
+        checks.need(bool((np.diff(self.event) >= 0).all()), f"{day}: the exchange events are not in tape order")
+        self.event_end = np.searchsorted(self.event, self.event, "right") - 1     # the origin: the last row of the event the tick stands in
+        self.begins = {d: self._begins(self.state[d]["exit"]) for d in ("up", "down")}
+        self.reads = {name: self._reads(folder, name) for name in ("line-20s", "lean-60s")}
+        self._humps(folder)
+        self._moves(folder)
+        self._program(folder)
+
+    @staticmethod
+    def _begins(held):
+        """The ticks at which a state BEGINS: it holds at the tick and did not hold at the tick before."""
+        return held[np.insert(np.diff(held) != 1, 0, True)] if len(held) else held
+
+    def _reads(self, folder, name):
+        t = pq.read_table(folder / "crypto-ng-tick" / f"crypto-ng-tick-{name}-{self.day}.parquet", columns=["moment_received_ns", "position_on_tape", "flow", "bought", "sold"])
+        return dict(at=t.column(0).to_numpy(), pos=np.array([-1 if p is None else p for p in t.column(1).to_pylist()], np.int64),
+                    flow=t.column(2).to_pylist(), bought=t.column(3).to_pylist(), sold=t.column(4).to_pylist())
+
+    def tick_of(self, position):
+        k = int(np.searchsorted(self.pos, position, "left"))
+        checks.need(k < len(self.pos) and int(self.pos[k]) == position, f"{self.day}: position {position} is not a tick of the rows gate")
+        return k
+
+    def _humps(self, folder):
+        """The humps file, with each hump's end tick as the file stores it: ended by a trade, the trade's own tick; ended at a moment with no tick, the last tick at or before that moment
+        (the tick whose quotes the humps file carries as the quotes at the end)."""
+        self.humps = pq.read_table(folder / "research-threads" / f"research-humps-{self.day}.parquet",
+                                   columns=["hump", "side", "began_on", "began_received_ns", "began_position", "ended_on", "ended_received_ns", "best_bid_at_ended", "best_ask_at_ended"]).to_pylist()
+        placed = pq.read_table(self.t1 / "afterwards" / f"research-humps-on-the-tape-{self.day}.parquet", columns=["hump", "ended_place_on_the_tape"]).to_pylist()
+        checks.need([h["hump"] for h in self.humps] == [p["hump"] for p in placed], f"{self.day}: T1's humps are not the humps file's")
+        end = []
+        for h, p in zip(self.humps, placed):
+            if h["ended_received_ns"] is None:
+                end.append(-1)
+            elif h["ended_on"] == cases.HUMP_ON_TRADE:
+                end.append(self.tick_of(p["ended_place_on_the_tape"]))
+            else:
+                end.append(int(np.searchsorted(self.at, h["ended_received_ns"], "right")) - 1)
+        self.hump_end = np.array(end, np.int64)
+        self.hump_began_ns = np.array([h["began_received_ns"] for h in self.humps], np.int64)
+        self.hump_ended_ns = np.array([2**62 if h["ended_received_ns"] is None else h["ended_received_ns"] for h in self.humps], np.int64)
+        checks.need(bool((np.diff(self.hump_began_ns) >= 0).all() and (self.hump_ended_ns[:-1] <= self.hump_began_ns[1:]).all()), f"{self.day}: the humps are not one after another")
+
+    def _moves(self, folder):
+        rows = pq.read_table(folder / "research-threads" / f"research-moves-{self.day}.parquet", columns=["move", "direction", "first_step_position", "end_position"]).to_pylist()
+        self.moves = rows
+        self.move_end = np.array([-1 if r["end_position"] is None else self.tick_of(r["end_position"]) for r in rows], np.int64)
+        self.under = {}
+        for kind in cases.MOVE_KINDS:
+            mine = sorted((i for i, r in enumerate(rows) if r["move"] == kind), key=lambda i: rows[i]["first_step_position"])
+            first = np.array([rows[i]["first_step_position"] for i in mine], np.int64)
+            last = np.array([2**62 if rows[i]["end_position"] is None else rows[i]["end_position"] for i in mine], np.int64)
+            checks.need(bool((last[:-1] <= first[1:]).all()), f"{self.day}: two moves of the kind {kind} are under way at once between first step and end")
+            self.under[kind] = (first, last, mine)
+
+    def _program(self, folder):
+        rows = pq.read_table(folder / "crypto-ng-tick" / f"crypto-ng-tick-program-trades-{self.day}.parquet",
+                             columns=["trade", "side", "onset_position_on_tape", "end_position_on_tape", "end_received_ns"]).to_pylist()
+        self.program = rows
+        data, _quote, _speed = cases.plan_day(self.rows_root, self.day)
+        pieces = cases.stored_pieces(self.rows_root, self.day)
+        checks.need([int(t) for t in pieces["trade"]] == [r["trade"] for r in rows], f"{self.day}: the stored pieces are not the program's trades in order")
+        self.stored = dict(n03=data["n03"][1], st01=data["st01sofar"][1], st03=data["st03"][1], speed=pieces[rcm.TAPE_SPEED + rcm.FIGURE])
+        self.program_tick = [self.tick_of(r["onset_position_on_tape"]) for r in rows]
+
+    def program_end_tick(self, row):
+        """As research_cases.price_day finds it."""
+        if row["end_position_on_tape"] is not None:
+            return int(np.searchsorted(self.pos, row["end_position_on_tape"], "right")) - 1
+        return int(np.searchsorted(self.at, row["end_received_ns"], "right")) - 1
+
+    def speed_at(self, k):
+        """The trades of the last 20 seconds at the line's last read at or before the start tick (known at the tick); None where there is none."""
+        r = self.reads["line-20s"]
+        j = rcm.read_at_or_before_the_start(r["at"], r["pos"], int(self.at[k]), int(self.pos[k]))
+        return None if j < 0 else r["bought"][j] + r["sold"][j]
+
+    def dipole_before(self, k):
+        """The 60-second line's last read BEFORE the start tick."""
+        r = self.reads["lean-60s"]
+        j = rcm.read_at_or_before_the_start(r["at"], r["pos"], int(self.at[k]), int(self.pos[k]) - 1)
+        return None if j < 0 else r["flow"][j]
+
+
+# ====================================================================================================================== THE STARTS
+def kinds_of(D, t1, wanted=KINDS):
+    """{kind of start: its starts in tape order}. A start is a dict: the tick's position, the direction and what the kind says of itself."""
+    out = {}
+    if "program" in wanted:
+        out["program"] = [dict(position=r["onset_position_on_tape"], direction="up" if r["side"] == "buy" else "down", trade=r["trade"], program_row=i) for i, r in enumerate(D.program)]
+    if set(MOVE_KINDS_OF_START) & set(wanted):
+        first, second = cases.move_starts(D.rows_root, t1, D.day, D)
+        for short, full in MOVE_OF.items():
+            for n, found in (("first", first), ("second", second)):
+                if f"{short}-{n}-step" not in wanted:
+                    continue
+                mine = []
+                for q in found:
+                    if q["move_kind"] != full:
+                        continue
+                    row = D.moves[q["move_number"]]
+                    checks.need(row["move"] == full and row["direction"] == q["direction"], f"{D.day}: move {q['move_number']} is not the stored one")
+                    mine.append(dict(position=q["position"], direction=q["direction"], move_number=q["move_number"], move_kind=full))
+                out[f"{short}-{n}-step"] = mine
+    if "rule" in wanted:
+        for rule, found in cases.rule_starts(D.rows_root, D.day).items():
+            out[f"rule-{rule}"] = [dict(position=q["position"], direction=q["direction"], rule=rule, rule_said=q["rule_said"]) for q in found]
+    if "hump-on-trade" in wanted:
+        out["hump-on-trade"] = [dict(position=q["position"], direction=q["direction"], hump=q["hump"]) for q in cases.hump_starts(D.rows_root, D.day)]
+    if "hump-no-trade" in wanted:
+        mine = []
+        for h in D.humps:
+            if h["began_on"] == cases.HUMP_ON_TRADE:
+                continue
+            k = int(np.searchsorted(D.at, h["began_received_ns"], "left"))
+            checks.need(k < len(D.pos), f"{D.day}: hump {h['hump']} began after the trade day's last tick")
+            ended = h["ended_received_ns"] is not None and D.at[k] >= h["ended_received_ns"]
+            mine.append(dict(position=int(D.pos[k]), direction="up" if h["side"] == "buy" else "down", hump=h["hump"], hump_had_ended_before_the_start_tick="yes" if ended else "no"))
+        out["hump-no-trade"] = mine
+    return {k: sorted(v, key=lambda q: q["position"]) for k, v in out.items()}
+
+
+# ====================================================================================================================== THE ENDS
+def read_ends(D, kind, k, direction, starts=None):
+    """Every end of each start, worked out at its origin (the end of the start tick's own event). `k` the start ticks, `direction` "up"/"down" for each. `starts` the real starts: a move step's
+    own move is then the end of its kind, a program start has the program's end. With none (a moved-along tick) every end is read from what is under way at the origin."""
+    n = len(k)
+    k = np.asarray(k, np.int64)
+    o = D.event_end[k]
+    names = ends_of(kind) if starts is not None else ENDS
+    end = {e: np.full(n, -1, np.int64) for e in names}
+    hold_began, hump_at = np.full(n, -1, np.int64), np.full(n, -1, np.int64)
+    move_row = {e: np.full(n, -1, np.int64) for e in MOVE_END.values()}
+    for i in range(n):
+        oi, d = int(o[i]), direction[i]
+        got = D.exit_tick("exit_state", d, oi, None)
+        end["exit_state"][i] = -1 if got is None else got
+        got = D.first_at(D.begins[d], oi + 1)
+        end["exit_state_begins"][i] = -1 if got is None else got
+        began = D.first_at(D.state[d]["hold"], oi)
+        if began is not None:
+            hold_began[i] = began
+            got = D.exit_tick("hold_state_ends", d, oi, None)
+            end["hold_state_end"][i] = -1 if got is None else got
+        h = int(np.searchsorted(D.hump_began_ns, D.at[oi], "right")) - 1
+        if h >= 0 and D.at[oi] < D.hump_ended_ns[h]:
+            hump_at[i] = h
+            end["hump_end"][i] = D.hump_end[h]
+        own = None if starts is None else starts[i].get("move_number")
+        for full, name in MOVE_END.items():
+            if own is not None and D.moves[own]["move"] == full:
+                row = own
+            else:
+                first, last, rows = D.under[full]
+                j = int(np.searchsorted(first, D.pos[oi], "right")) - 1
+                row = rows[j] if j >= 0 and D.pos[oi] < last[j] else -1
+            move_row[name][i] = row
+            if row >= 0:
+                end[name][i] = D.move_end[row]
+        if PROGRAM_END in names:
+            end[PROGRAM_END][i] = D.program_end_tick(D.program[starts[i]["program_row"]])
+    nothing = {e: np.zeros(n, bool) for e in names}                     # no hump or move under way: there is nothing for the start to be open to
+    nothing["hump_end"] = hump_at < 0
+    for name, rows in move_row.items():
+        nothing[name] = rows < 0
+    return dict(k=k, o=o, direction=np.array(direction, object), me=np.where(np.array(direction, object) == "up", 1, -1), inside=D.settle[k], end=end, hold_began=hold_began, hump_at=hump_at,
+                move_row=move_row, nothing=nothing)
+
+
+def figures(D, R, name):
+    """For one end: its status, the bid's, the ask's and the two quotes' change from the origin (with a mask where a quote is missing) and how long it took, three ways."""
+    j, o, me = R["end"][name], R["o"], R["me"]
+    status = np.where(j < 0, NONE, np.where(j > o, AFTER, np.where(j == o, AT, BEFORE)))
+    at = np.where(status == AFTER, j, o)
+    change, known = {}, {}
+    for s in cases.SIDES:
+        p = D.price[s]
+        known[s] = (p[o] != NO_PRICE) & (p[at] != NO_PRICE)
+        change[s] = np.where(known[s], (np.where(known[s], p[at], 0) - np.where(known[s], p[o], 0)) * me // D.step, 0)
+    known["both"] = known["bid"] & known["ask"]
+    change["both"] = change["bid"] + change["ask"]
+    took = dict(ticks=at - o, tape_trades=np.searchsorted(D.tape, D.pos[at], "right") - np.searchsorted(D.tape, D.pos[o], "left"), seconds=(D.at[at] - D.at[o]) / 1e9)
+    return status, change, known, took
+
+
+def outcome_codes(status, change, known):
+    """The place among OUTCOMES of each start for one quote."""
+    code = np.where(change > 0, 0, np.where(change < 0, 2, 1))
+    code = np.where(known, code, 5)
+    return np.where(status == NONE, 3, np.where(status != AFTER, 4, code))
+
+
+# ====================================================================================================================== THE READINGS AT THE START TICK
+def readings(D, kind, R, starts):
+    """The readings known at each start tick and the cells of N-03, ST-01 (the tape's speed so far, placed two ways) and ST-03."""
+    n = len(starts)
+    out = {c: [""] * n for c in ("size_at_start_tick", "size_at_origin", "line_20s_at_start_tick", "dipole_60s_at_start_tick", "cell_n03", "cell_st03", "speed_figure_at_start_tick",
+                                 "speed_word_among_program_so_far", "speed_word_among_own_kind_so_far", "cell_st01_speed_among_program_so_far", "cell_st01_speed_among_own_kind_so_far")}
+    program = sorted(range(len(D.program)), key=lambda i: D.program_tick[i])
+    so_far, own, at = {"up": [], "down": []}, {"up": [], "down": []}, 0
+    place_word = lambda values, v: rcm.SPEED_WORDS[rcm.THIRDS.index(rcm.third_of(bisect.bisect_right(values, v) + 1, len(values) + 1))]
+    for i in range(n):                                                      # the starts are in tape order
+        k, o, d = int(R["k"][i]), int(R["o"][i]), R["direction"][i]
+        me, side = (1, "buy") if d == "up" else (-1, "sell")
+        ex, dp = word_of(D.line["exhaustion_20s"][k], me), word_of(D.line["dipole_60s"][k], me)
+        figure = D.speed_at(k)
+        while at < len(program) and D.program_tick[program[at]] <= k:
+            row = D.program[program[at]]
+            bisect.insort(so_far["up" if row["side"] == "buy" else "down"], D.stored["speed"][program[at]])
+            at += 1
+        out["size_at_start_tick"][i] = cases.size_word(side, int(D.size["bid"][k]), int(D.size["ask"][k]))
+        out["size_at_origin"][i] = cases.size_word(side, int(D.size["bid"][o]), int(D.size["ask"][o]))
+        out["line_20s_at_start_tick"][i], out["dipole_60s_at_start_tick"][i] = SAID[ex], SAID[dp]
+        out["speed_figure_at_start_tick"][i] = "" if figure is None else int(figure)
+        among_own = "no reading" if figure is None else place_word(own[d], figure)
+        if figure is not None:
+            bisect.insort(own[d], figure)
+        out["speed_word_among_own_kind_so_far"][i] = among_own
+        if kind == "program":                                               # the stored cells, as N-03, H-16 and ST-03 have them
+            row = starts[i]["program_row"]
+            out["cell_n03"][i], out["cell_st03"][i] = D.stored["n03"][row], D.stored["st03"][row]
+            out["cell_st01_speed_among_program_so_far"][i] = D.stored["st01"][row]
+            out["speed_word_among_program_so_far"][i] = D.stored["st01"][row].split(" & ")[-1]
+        else:
+            among_program = "no reading" if figure is None else place_word(so_far[d], figure)
+            out["cell_n03"][i], out["cell_st03"][i] = f"{ex} & {dp}", word_of(D.dipole_before(k), me)
+            out["speed_word_among_program_so_far"][i] = among_program
+            out["cell_st01_speed_among_program_so_far"][i] = f"{ex} & {dp} & {among_program}"
+        out["cell_st01_speed_among_own_kind_so_far"][i] = f"{ex} & {dp} & {among_own}"
+    return out
+
+
+# ====================================================================================================================== ONE LINE A START
+def price_or_empty(v):
+    return "" if v == NO_PRICE else int(v)
+
+
+def lines_of(D, kind, starts):
+    """One line a start, as columns."""
+    R = read_ends(D, kind, [D.tick_of(q["position"]) for q in starts], [q["direction"] for q in starts], starts)
+    n = len(starts)
+    k, o, me = R["k"], R["o"], R["me"]
+    bid, ask, step = D.price["bid"], D.price["ask"], D.step
+    cols = dict(trade_day=[D.day] * n, start_kind=[kind] * n)
+    for x in ("trade", "move_number", "move_kind", "rule", "rule_said", "hump", "hump_had_ended_before_the_start_tick"):
+        if starts and x in starts[0]:
+            cols[x] = [q[x] for q in starts]
+    cols["direction"] = list(R["direction"])
+    cols["side"] = ["buy" if m > 0 else "sell" for m in me]
+    cols["start_position_on_tape"] = [int(x) for x in D.pos[k]]
+    cols["origin_position_on_tape"] = [int(x) for x in D.pos[o]]
+    cols["microseconds_start_to_origin"] = [float(x) / 1e3 for x in D.at[o] - D.at[k]]
+    cols["start_row_action"] = [D.act_words[int(a)][0] for a in D.act[k]]
+    cols["start_row_side"] = [D.act_words[int(a)][1] for a in D.act[k]]
+    cols["price_step"] = [step] * n
+    cols["start_tick_in_settlement_window"] = ["yes" if x else "no" for x in R["inside"]]
+    for where, t in (("start_tick", k), ("origin", o)):
+        cols[f"best_bid_at_{where}"] = [price_or_empty(x) for x in bid[t]]
+        cols[f"best_ask_at_{where}"] = [price_or_empty(x) for x in ask[t]]
+        cols[f"gap_in_price_steps_at_{where}"] = ["" if NO_PRICE in (b, a) else int((a - b) // step) for b, a in zip(bid[t], ask[t])]
+    for s, p in (("bid", bid), ("ask", ask)):
+        cols[f"{s}_change_start_tick_to_origin"] = ["" if NO_PRICE in (a, b) else int((b - a) * m // step) for a, b, m in zip(p[k], p[o], me)]
+    cols.update(readings(D, kind, R, starts))
+    for name in ends_of(kind):
+        status, change, known, took = figures(D, R, name)
+        j = R["end"][name]
+        after = status == AFTER
+        cols[f"{name}_status"] = [STATUS[x] for x in status]
+        cols[f"{name}_position_on_tape"] = ["" if x < 0 else int(D.pos[x]) for x in j]
+        for m in MEASURES:
+            cols[f"{name}_{m}"] = [v.item() if a else "" for v, a in zip(took[m], after)]
+        for s, price in D.price.items():
+            got = [D.change(s, int(me[i]), int(o[i]), int(j[i])) if after[i] else None for i in range(n)]
+            for x, word in enumerate(("change", "furthest_with", "furthest_against")):
+                cols[f"{name}_{s}_{word}"] = ["" if g is None else g[x] for g in got]
+        cols[f"{name}_both_change"] = [int(v) if a and g else "" for v, a, g in zip(change["both"], after, known["both"])]
+        cols[f"{name}_in_settlement_window"] = ["" if x < 0 else "yes" if D.settle[x] else "no" for x in j]
+        if name == "exit_state":
+            cols["exit_state_stood_at_origin"] = ["yes" if i in D.state_sets[d]["exit"] else "no" for i, d in zip(o.tolist(), R["direction"])]
+        if name == "hold_state_end":
+            began = R["hold_began"]
+            cols["hold_state_stood_at_origin"] = ["yes" if b == t else "no" for b, t in zip(began, o)]
+            cols["hold_state_began_position_on_tape"] = ["" if b < 0 or b == t else int(D.pos[b]) for b, t in zip(began, o)]
+        if name == "hump_end":
+            at = R["hump_at"]
+            cols["hump_under_way_at_origin"] = ["" if h < 0 else D.humps[h]["hump"] for h in at]
+            cols["hump_end_side"] = ["no hump under way" if h < 0 else "with the trade" if (D.humps[h]["side"] == "buy") == (m > 0) else "against the trade" for h, m in zip(at, me)]
+        if name in MOVE_END.values():
+            rows = R["move_row"][name]
+            cols[f"{name}_move_number"] = ["" if r < 0 else int(r) for r in rows]
+            cols[f"{name}_direction"] = ["none under way" if r < 0 else "with the trade" if (D.moves[r]["direction"] == "up") == (m > 0) else "against the trade" for r, m in zip(rows, me)]
+    checks.need(all(len(v) == n for v in cols.values()), f"{D.day} {kind}: a column has not one value a start")
+    return cols
+
+
+def column_rows(kind, names):
+    """Every column of a kind's file: what it is and when its value is known."""
+    start, origin, later = "at the start tick", "at the end of the start's own event", "only afterwards"
+    own = {
+        "trade_day": (start, "the trade day"), "start_kind": (start, "the kind of start"), "trade": (start, "the stored program's trade number"),
+        "move_number": (start, "the stored move's row number (a file reference); the start is that move's step, known at the step's tick"), "move_kind": (start, "the stored move's kind"),
+        "rule": (start, "the rule"), "rule_said": (start, "what the rule's stored `fires` says at the tick; buy+sell makes one line each way"),
+        "hump": (start, "the hump whose beginning this is"),
+        "hump_had_ended_before_the_start_tick": (start, "yes where the hump began and ended between ticks, so that it was over at the first tick after its beginning"),
+        "direction": (start, "the plan's direction: up or down"), "side": (start, "the plan's own side: buy for up, sell for down (not the side of the tape trade at the tick: start_row_side)"),
+        "start_position_on_tape": (start, "the start tick"), "start_row_action": (start, "the start tick's row: action"), "start_row_side": (start, "the start tick's row: side"),
+        "origin_position_on_tape": (origin, "the origin: the last row of the exchange event the start tick stands in"),
+        "microseconds_start_to_origin": (origin, "received time of the origin less that of the start tick"),
+        "price_step": (later, "the smallest price step, worked out from the whole trade day's best prices"),
+        "start_tick_in_settlement_window": (start, "the row's own in_settlement_window"),
+        "size_at_start_tick": (start, "the larger size at the best quote on the start tick's row, against the plan's side"), "size_at_origin": (origin, "the same at the origin"),
+        "line_20s_at_start_tick": (start, "the 20-second line's side at the start tick, with or against the trade"),
+        "dipole_60s_at_start_tick": (start, "the 60-second dipole's side at the start tick, with or against the trade"),
+        "cell_n03": (start, "N-03's cell: the 20-second line's side & the dipole's side (own = with the trade, other = against)"),
+        "cell_st03": (start, "ST-03's cell: the dipole's side at its last read before the start tick (own = with the trade)"),
+        "speed_figure_at_start_tick": (start, "trades bought and sold in the last 20 seconds at the line's last read at or before the start tick"),
+        "speed_word_among_program_so_far": (start, "few | middle | many: placed among the stored program's trades of the trade day and direction up to this tick (program file: the stored H-16 figure, "
+                                                   "the line's last read of the start tick's own nanosecond, which can hold trades at later tape positions of that nanosecond)"),
+        "speed_word_among_own_kind_so_far": (start, "few | middle | many: speed_figure_at_start_tick placed among this kind's own starts of the trade day and direction so far"),
+        "cell_st01_speed_among_program_so_far": (start, "ST-01's cell: N-03's two and the speed word placed among the program's trades so far"),
+        "cell_st01_speed_among_own_kind_so_far": (start, "ST-01's cell with the speed word placed among this kind's own starts so far"),
+        "exit_state_stood_at_origin": (origin, "the exit state (line against, dipole with) already held at the origin"),
+        "hold_state_stood_at_origin": (origin, "the hold state (line with, dipole against) held at the origin"),
+        "hold_state_began_position_on_tape": (later, "where it did not hold at the origin, the tick at which it began"),
+        "hump_under_way_at_origin": (origin, "the hump of the 20-second line under way at the origin"), "hump_end_side": (origin, "that hump's side, with or against the trade"),
+    }
+    for where, when in (("start_tick", start), ("origin", origin)):
+        note = "as the start tick's row holds it: on a trade row this stands BEFORE the start trade's own effect" if where == "start_tick" else "at the end of the start's own event"
+        for c in ("best_bid", "best_ask", "gap_in_price_steps"):
+            own[f"{c}_at_{where}"] = (when, f"{c} {note}")
+    for s in cases.SIDES:
+        own[f"{s}_change_start_tick_to_origin"] = (origin, f"the best {s}'s change from the start tick to the origin, in price steps, plus = with the trade")
+    for e in ENDS + (PROGRAM_END,):
+        own[f"{e}_status"] = (later, "after the origin | at the origin | before the origin | no such end on the trade day; results are filled only for `after the origin`")
+        own[f"{e}_position_on_tape"] = (later, "the end's tick")
+        for m in MEASURES:
+            own[f"{e}_{m}"] = (later, f"{m.replace('_', ' ')} from the origin to the end: a result, never a rule (tape trades count both end ticks)")
+        for s in cases.SIDES:
+            own[f"{e}_{s}_change"] = (later, f"the best {s}'s change from the origin to the end, price steps, plus = with the trade")
+            own[f"{e}_{s}_furthest_with"] = (later, f"the furthest the best {s} went with the trade on the way, both ends in")
+            own[f"{e}_{s}_furthest_against"] = (later, f"the furthest the best {s} went against the trade on the way, both ends in")
+        own[f"{e}_both_change"] = (later, "the bid's change plus the ask's change")
+        own[f"{e}_in_settlement_window"] = (later, "the end's tick stands in the settlement window")
+    for e in MOVE_END.values():
+        own[f"{e}_move_number"] = (origin, "the move of this kind under way at the origin (first step at or before it, end after it); for a start that is a step of a move of this kind, that move")
+        own[f"{e}_direction"] = (origin, "that move's direction, with or against the trade, or none under way")
+    return [dict(file=f"ends-starts-{kind}-<trade day>.parquet", column=c, what=own[c][1], known=own[c][0]) for c in names]
+
+
+# ====================================================================================================================== THE PARTS
+def load(rows_root, day, t1):
+    D = Day(rows_root, day, t1)
+    D.state_sets = {d: {"exit": set(D.state[d]["exit"].tolist())} for d in ("up", "down")}
+    return D
+
+
+def write_parquet(path, cols):
+    pq.write_table(pa.table({c: [None if x == "" else x for x in v] for c, v in cols.items()}), path, compression="zstd")
+
+
+READ_FIRST = """READ FIRST (research_ends, {part}). PROVISIONAL AND GROSS. Counts and one line a start; each trade day its own; nothing pooled, averaged or ranked; no rule, option, order, fill, spread,
+fee or slippage; NOTHING HERE IS A RULE. Trade day 2023-10-18 is refused.
+THE ORIGIN. Every price result is counted from the ORIGIN: the last row of the exchange event the start tick stands in (known at the end of the start's own event). WITH THE TRADE: the quote moved
+up for an up start and down for a down start; AGAINST THE TRADE: the other way; NO CHANGE: the same price at the end as at the origin. Changes are in price steps.
+THE ENDS, each its own, none combined, none picked: exit_state (the first tick after the origin at which the 20-second line is against the trade and the 60-second dipole with it: X-04);
+exit_state_begins (the first tick after the origin at which that state begins); hold_state_end (the first tick at or after the origin at which the line is with and the dipole against, then the first
+tick after it at which that no longer holds); hump_end (the end of the hump of the 20-second line under way at the origin, as the humps file stores it: the trade's own tick, or for an end between
+ticks the last tick at or before it, known at the next tick); leg_end, bid_run_end, ask_run_end (the end of the stored move of that kind under way at the origin: first step at or before it, end
+after it; for a start that is a step of a move, that move's own end is the end of its kind); program_end (the stored program's own, program starts only). An end at or before the origin is said as
+such and has no result. No fixed count of ticks, tape trades or seconds is used anywhere; how long is a result, known only afterwards.
+THE KINDS, never mixed: program; bid-run, ask-run and leg, each first-step and second-step; rule-<name> (each rule its own; a buy+sell fire is one line each way); hump-on-trade (the trade on which a
+hump began); hump-no-trade (a hump that began at a moment with no tick: its start tick is the FIRST TICK at or after that moment, the first at which it can be read; many of them had already ended by
+then and say so). The hump-no-trade starts were left out of the older tables (research_cases.hump_starts takes only humps that began on a trade, and a hump with no trade has no began_position).
+"""
+
+READ_FIRST_PART = {
+    "starts": """FILES. ends-starts-<kind>-<trade day>.parquet: one line a start (those inside the settlement window stay, marked). ends-starts-columns-<kind>.csv: every column, what it is, when known.
+""",
+}
+
+
+def run(part, days, rows_root, t1, out, wanted=KINDS):
+    days = tuple(refuse(d) for d in days)
+    checks.need(set(days) <= set(DAYS), f"not a research trade day: {days}")
+    rows_root, out = Path(rows_root).resolve(), Path(out).resolve()
+    checks.need(rows_root not in out.parents and out != rows_root, f"--out {out} is inside --rows-root {rows_root}: nothing is written")
+    out.mkdir(parents=True, exist_ok=True)
+    made, columns = {}, {}
+    for day in days:
+        D = load(rows_root, day, t1)
+        for kind, starts in kinds_of(D, t1, wanted).items():
+            if starts:
+                cols = lines_of(D, kind, starts)
+                write_parquet(out / f"ends-starts-{kind}-{day}.parquet", cols)
+                columns.setdefault(kind, list(cols))
+            made[f"ends-starts-{kind}-{day}"] = len(starts)
+        del D
+    for kind, names in columns.items():
+        made[f"ends-starts-columns-{kind}.csv"] = cases._write(out / f"ends-starts-columns-{kind}.csv", column_rows(kind, names))
+    (out / f"ends-{part}-READ-FIRST.txt").write_text(READ_FIRST.format(part=part) + READ_FIRST_PART[part])
+    return made
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("days", nargs="*", default=list(DAYS))
+    ap.add_argument("--part", choices=tuple(READ_FIRST_PART), required=True)
+    ap.add_argument("--rows-root", default=ROWS_ROOT)
+    ap.add_argument("--t1", default=T1)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--kinds", default=",".join(KINDS), help="a named part: kinds of start (`rule` is all the rules)")
+    a = ap.parse_args(argv)
+    for name, n in run(a.part, tuple(a.days), a.rows_root, a.t1, a.out, tuple(a.kinds.split(","))).items():
+        print(name, n, "lines")
+
+
+if __name__ == "__main__":
+    main()
