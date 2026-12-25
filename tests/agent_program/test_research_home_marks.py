@@ -61,7 +61,8 @@ def _head_names_the_day(a: dict, dirs: dict, seen: dict, day=None) -> bool:
         return False
     while k > 0 and lines[k - 1].lstrip().startswith("|"):
         k -= 1
-    return bool((day or TEST_DAY_WRITTEN).search(lines[k]))
+    below = max(a.get("line_end") or 0, a.get("line_start", 0)) - 1 > k          # the claim reaches below the head line: it is a row under it
+    return below and bool((day or TEST_DAY_WRITTEN).search(lines[k]))
 
 
 def _words(a: dict) -> str:
@@ -125,6 +126,20 @@ def test_a_clock_time_after_a_trade_day_is_not_the_test_day(live):
     assert [c for c in FALSE_NAMINGS if CHECK_FORMS.search(_words(claims[c]))] == []
 
 
+FIGURELESS_ROWS = _ids("a91dd5b3fd34 d71682319225 23b597249011 3260524aaa0f")          # reviewer run 1016: rows that state a reading in words only
+
+
+def test_a_row_under_a_head_that_names_the_day_is_kept_out_with_or_without_a_figure(live):
+    store, dirs, root = live
+    d = research_home.due(store, dirs)
+    marks = {m["claim"]: m for m in d["marks"]}
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    assert [c for c in FIGURELESS_ROWS if research_home.holds_figure(_words(claims[c]))] == []
+    assert [c for c in FIGURELESS_ROWS if c not in marks] == []
+    assert {marks[c]["why"] for c in FIGURELESS_ROWS} == {"it is a row of a table whose head line names trade day 2023-10-18: kept out with or without a figure"}
+    assert "claim:d0b94fec1063" in {x["claim"] for x in d["stays"]}          # the head line itself, holding nothing but trade days, is no row under it
+
+
 def test_every_claim_that_names_the_test_day_is_asked_whoever_said_it_and_nothing_else_is_marked(world):
     """Greg, 2026-12-25: every claim that carries a figure of trade day 2023-10-18 is kept out of a session's text; one that names the day and holds no
     figure stays. Every claim of the graph is asked (no document rule, no line range, no kind): the check finds the claims that name the day itself."""
@@ -137,7 +152,9 @@ def test_every_claim_that_names_the_test_day_is_asked_whoever_said_it_and_nothin
     extra = (marked | stays) - set(named)
     assert not extra, sorted(extra)                                                               # nothing that does not name the day
     assert len(d["marks"]) == len(marked) and len(d["stays"]) == len(stays)
-    assert all(not _digits_left(claims[c]) for c in named if c in stays and named[c] == "table head")
+    seen = {}
+    under = {c for c, a in claims.items() if _head_names_the_day(a, dirs, seen, CHECK_FORMS)}
+    assert under and sorted(under - marked) == []                              # a row under a head that names the day is kept out with or without a figure
     assert marked and stays
     his = {c for c, a in claims.items() if re.search(r"\bGreg\b", " ".join(str(a.get(k) or "") for k in ("said_by", "text", "quote")))}
     assert his & marked and his & stays                                        # his own claims are kept out by the same rule as any other
@@ -252,11 +269,11 @@ def test_the_list_file_holds_a_line_with_its_reason_for_every_claim_kept_out_and
 
 
 def _unread(store, dirs):
-    """The check's own count: claims with a source that cannot be read at its commit and whose own words do not name the day."""
+    """The check's own count: claims with a source that cannot be read at its commit, so no table head is asked, and that their own words do not keep out."""
     n, seen = 0, {}
     for c in store.nodes("Claim"):
         a = c["attrs"]
-        if not a.get("source") or CHECK_FORMS.search(_words(a)):
+        if not a.get("source") or (CHECK_FORMS.search(_words(a)) and research_home.holds_figure(_words(a))):
             continue
         parts = a["source"].split(":", 2)
         key = tuple(parts[1:]) + (a.get("source_commit"),) if len(parts) == 3 else None
@@ -452,7 +469,7 @@ def test_a_source_git_cannot_give_is_counted_unread(world, monkeypatch, error):
 
     monkeypatch.setattr(research_home, "git_text", refuses)
     d = research_home.due(store, dirs)
-    n = sum(1 for c in store.nodes("Claim") if c["attrs"].get("source") == f"src:markets-data:{path}" and not CHECK_FORMS.search(_words(c["attrs"])))
+    n = sum(1 for c in store.nodes("Claim") if c["attrs"].get("source") == f"src:markets-data:{path}" and not (CHECK_FORMS.search(_words(c["attrs"])) and research_home.holds_figure(_words(c["attrs"]))))
     assert n and d["unread"] == before + n
 
 
@@ -603,11 +620,8 @@ def test_a_row_of_a_table_whose_head_names_the_test_day_is_a_test_day_claim(now)
     d = research_home.due(store, dirs)
     marks = {m["claim"]: m for m in d["marks"]}
     stays = {x["claim"] for x in d["stays"]}
-    for c in set().union(*found.values()):              # reached by the old rules or not (handoff Q was not): kept out where its row holds a figure
-        if _digits_left(claims[c]):
-            assert marks[c]["by"] == "table head" and c not in stays, c
-        else:
-            assert c in stays, c
+    for c in set().union(*found.values()):              # reached by the old rules or not (handoff Q was not): every one kept out, with a figure or without
+        assert marks[c]["by"] == "table head" and c not in stays, c
     assert "claim:c4c1720c0c10" in marks and "claim:06563d3cfd8e" in marks
 
 

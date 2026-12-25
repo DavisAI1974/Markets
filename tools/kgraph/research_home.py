@@ -7,6 +7,7 @@ of each document. Nothing else reads the mark: no piece, rule, option or finding
 rule on digits decides that a claim's result is held in the one file; a research result stays in a text as well as in the one file.
 
 WHICH CLAIMS, asked of EVERY claim of the graph, whoever said it (his words too) and whatever its kind:
+  A ROW OF A MARKDOWN TABLE UNDER A HEAD LINE THAT NAMES THE DAY IS KEPT OUT WITH OR WITHOUT A FIGURE (a row can state a reading in words). Else:
   (1) IT NAMES THE DAY: in its text or quote, in any written form ("2023-10-18", "Oct 18", "10-18", "the 18th", a list of trade days that holds the 18th), or
       it is a row of a markdown table whose head line names it (the head read in its source at its `source_commit`; a claim whose source cannot be read here is
       asked by its own words only, and how many, is said);
@@ -18,7 +19,7 @@ WHICH CLAIMS, asked of EVERY claim of the graph, whoever said it (his words too)
       after the word; what follows a colon or a comma is a figure); commit
       and claim ids (7 or more hex digits with a letter and a digit); names that hold digits (CL07, D-01, names that mix letters and digits). A number written
       in words is not a figure.
-  A claim that names the day and holds no figure stays in a text; so does every claim that does not name it.
+  A claim that names the day, holds no figure and is no row under such a head stays in a text; so does every claim that does not name it.
 
   python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] mark [--list FOLDER]
       refuses until the one file has been read into the graph at its current commit (a mark is a link to that file's node); makes the marks; prints how many it
@@ -105,11 +106,13 @@ def holds_figure(words: str) -> bool:
 _NUMBER_WORD = re.compile(r"\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty"
                           r"|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)\b", re.I)     # a fact shown of a claim that stays: it writes a number in words
 NAMED_BY = {"own words": "its own words name trade day 2023-10-18", "table head": "it is a row of a table whose head line names trade day 2023-10-18"}
+UNDER_WHY = NAMED_BY["table head"] + ": kept out with or without a figure"
 
 
 def _table_head(a: dict, dirs: dict, seen: dict) -> str | None:
     """A claim whose first line, in its source as it stood at its `source_commit`, is a row of a markdown table (the line begins with "|") stands under that
-    table's head: the first line of the unbroken run of such lines. The head line; "" where the claim is no table row; None where its source cannot be read."""
+    table's head: the first line of the unbroken run of such lines. The head line; "" where the claim is no table row under one (the head line itself is none);
+    None where its source cannot be read."""
     parts = (a.get("source") or "").split(":", 2)
     if len(parts) != 3 or parts[1] not in dirs or not a.get("source_commit"):
         return None
@@ -126,7 +129,7 @@ def _table_head(a: dict, dirs: dict, seen: dict) -> str | None:
         return ""
     while k > 0 and lines[k - 1].lstrip().startswith("|"):
         k -= 1
-    return lines[k]
+    return lines[k] if max(a.get("line_end") or 0, a.get("line_start") or 0) - 1 > k else ""
 
 
 def due(store: GraphStore, dirs: dict) -> dict:
@@ -138,20 +141,20 @@ def due(store: GraphStore, dirs: dict) -> dict:
     for c in store.nodes("Claim"):
         a = c["attrs"]
         words = (a.get("text") or "") + " \n " + (a.get("quote") or "")
-        if TEST_DAY.search(words):
-            by = "own words"
-        else:
-            head = _table_head(a, dirs, seen) if a.get("source") else ""
+        own = bool(TEST_DAY.search(words))
+        head = _table_head(a, dirs, seen) if a.get("source") else ""
+        under = bool(TEST_DAY.search(head or ""))          # a row under a head line that names the day
+        if not own and not under:
             unread += head is None
-            if not TEST_DAY.search(head or ""):
-                continue
-            by = "table head"
+            continue
+        by = "own words" if own else "table head"
         parts = (a.get("source") or "").split(":", 2)
         row = {"claim": c["id"], "document": parts[2] if len(parts) == 3 else "no source", "by": by, "statement_kind": a.get("statement_kind")}
-        if holds_figure(words):
-            marks.append({**row, "why": NAMED_BY[by] + " and it holds a figure", "kept_for": "test_day", "kept_why": TEST_DAY_WHY})
+        if under or holds_figure(words):
+            marks.append({**row, "why": UNDER_WHY if under else NAMED_BY[by] + " and it holds a figure", "kept_for": "test_day", "kept_why": TEST_DAY_WHY})
             per_doc[row["document"]] = per_doc.get(row["document"], 0) + 1
         else:
+            unread += head is None
             stays.append({**row, "why": NAMED_BY[by] + " and it holds no figure: it stays in a text", "number_words": bool(_NUMBER_WORD.search(words)),
                           "at": f"{a['source']}:{a.get('line_start')}" if a.get("source") else "no source"})
     return {"marks": marks, "stays": stays, "unread": unread, "documents": per_doc,
