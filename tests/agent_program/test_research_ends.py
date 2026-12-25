@@ -1,5 +1,6 @@
 """Checks of tools/decider/research_ends.py, on the real stored rows of the three research trade days only (no made-up number). The figures are reviewer 992's, counted from the stored rows with its own
 script (REVIEW_RUN_992_TICKET_48_THE_READ_OF_THE_PRICE_TABLES.md); each trade day its own, in the order 2023-10-02, 2023-10-03, 2023-10-17."""
+import ast
 import collections
 import csv
 import inspect
@@ -206,7 +207,7 @@ def test_overlap_taken_out_holds_no_start_open_on_an_end_it_does_not_have(built)
                 assert bool(keep[i]) == (R["k"][i] >= open_to), (name, d, i)
                 if keep[i]:
                     j = int(R["end"][name][i])
-                    assert j >= 0 or R["nothing"][name][i] or name not in ("leg_end", "bid_run_end", "ask_run_end") or R["move_row"][name][i] >= 0
+                    assert not (R["nothing"][name][i] and j >= 0), (name, d, i)          # nothing under way, so no end may be named
                     open_to = j if j >= 0 else R["k"][i] if R["nothing"][name][i] else 2**62
 
 
@@ -507,3 +508,89 @@ def test_every_column_has_the_same_type_in_every_file_of_the_starts(built, tmp_p
             for field in pq.read_schema(path):
                 assert str(field.type) != "null", (kind, day, field.name)
                 assert types.setdefault(field.name, str(field.type)) == str(field.type), (kind, day, field.name, str(field.type), types[field.name])
+
+
+def test_every_number_written_in_the_source_is_a_unit_a_code_a_third_or_a_quarter():
+    """A start, a hold or an exit a fixed count away (k + 200) would put a new number here."""
+    found = {n.value for n in ast.walk(ast.parse(inspect.getsource(E))) if isinstance(n, ast.Constant) and type(n.value) in (int, float)}
+    assert found <= {0, 1, 2, 3, 4, 5, 6, 10, 62, 100, 1000.0, 1000000000.0}, sorted(found)          # 10**6 and 2**62: "no gap" and "open for ever"; 1000 and 1e9: nanoseconds to micro and seconds
+
+
+def test_no_guard_tables_column_name_carries_a_fixed_mark(built):
+    D, starts, _lines = built["20231002"]
+    q = starts["rule-CL17"]
+    k = np.array([D.tick_of(x["position"]) for x in q], np.int64)
+    direction = np.array([x["direction"] for x in q], object)
+    for moved, ways in E.moved_sets(D, "rule-CL17", k, direction, E.like_codes(D)).values():
+        for rows in E.table_rows(D, "rule-CL17", E.read_ends(D, "rule-CL17", moved, ways), E.ENDS):
+            assert not [n for n in rows[0] if re.search(r"\bMARKS?\b|mark_|from200|from_50|_at_200\b", n, re.I)]
+
+
+def test_the_move_and_the_hump_under_way_are_the_ones_the_stored_files_give_and_none_means_none(built):
+    """Every start of every kind, found again from the stored moves and humps by plain search, not by the program's own arrays."""
+    kinds_of_move = {"leg_end": "trade leg", "bid_run_end": "run of the best bid", "ask_run_end": "run of the best ask"}
+    for day, (D, starts, lines) in built.items():
+        placed = pq.read_table(E.Path(E.T1) / "afterwards" / f"research-humps-on-the-tape-{day}.parquet", columns=["ended_place_on_the_tape"]).column(0).to_pylist()
+        begin_place = np.array([h["began_position"] if h["began_on"] == cases.HUMP_ON_TRADE else D.pos[np.searchsorted(D.at, h["began_received_ns"])] for h in D.humps])
+        over_place = np.array([2**62 if h["ended_received_ns"] is None else p if h["ended_on"] == cases.HUMP_ON_TRADE else D.pos[min(np.searchsorted(D.at, h["ended_received_ns"]), len(D.pos) - 1)]
+                               for h, p in zip(D.humps, placed)])
+        moves = {full: sorted((r["first_step_position"], 2**62 if r["end_position"] is None else r["end_position"], n) for n, r in enumerate(D.moves) if r["move"] == full) for full in kinds_of_move.values()}
+        for kind, L in lines.items():
+            origin = np.array(L["origin_position_on_tape"])
+            h = np.searchsorted(begin_place, origin, "right") - 1
+            want = [D.humps[j]["hump"] if j >= 0 and origin[n] < over_place[j] else "" for n, j in enumerate(h.tolist())]
+            assert L["hump_under_way_at_origin"] == want, (day, kind)
+            for name, full in kinds_of_move.items():
+                first = np.array([m[0] for m in moves[full]])
+                j = np.searchsorted(first, origin, "right") - 1
+                own = {q["move_number"] for q in starts[kind] if "move_number" in q and q.get("move_kind") == full}
+                for n, (x, said) in enumerate(zip(j.tolist(), L[f"{name}_move_number"])):
+                    if starts[kind][n].get("move_kind") == full:
+                        assert said == starts[kind][n]["move_number"], (day, kind, name, n)
+                    else:
+                        under = moves[full][x][2] if x >= 0 and origin[n] < moves[full][x][1] else ""
+                        assert said == under, (day, kind, name, n)
+
+
+def test_the_guard_moves_every_kind_tried_on_every_trade_day_off_its_real_ticks(built):
+    for _day, (D, starts, _lines) in built.items():
+        codes = E.like_codes(D)
+        for kind in ("program", "leg-second-step", "rule-CL17"):
+            k = np.array([D.tick_of(q["position"]) for q in starts[kind]], np.int64)
+            direction = np.array([q["direction"] for q in starts[kind]], object)
+            for name, (moved, ways) in E.moved_sets(D, kind, k, direction, codes).items():
+                if name.startswith("any ticks") or name.startswith("like ticks moved"):
+                    assert len(moved) == len(k) and (ways == direction).all() and (moved != k).all(), (kind, name)
+
+
+def test_the_furthest_the_lengths_the_gap_the_size_at_the_origin_and_the_programs_end_from_the_stored_rows(built):
+    """Four program starts of each trade day (the first two of each direction whose exit state and program's end both stand after the origin), worked out from the rows gate read here."""
+    from root import tape
+    for day, (D, starts, lines) in built.items():
+        gate = tape.rows_for_calculations(ROWS / day, cases.rc.parse_trade_day(day), ["received_time_ns", "best_bid", "best_ask", "best_bid_size", "best_ask_size", "exchange_event"])
+        rows = [(p, *v) for p, v in gate]
+        place = {r[0]: n for n, r in enumerate(rows)}
+        tape_trades = pq.read_table(ROWS / day / "crypto-ng-tick" / f"crypto-ng-tick-tape-trades-{day}.parquet", columns=["position_on_tape"]).column(0).to_pylist()
+        program = pq.read_table(ROWS / day / "crypto-ng-tick" / f"crypto-ng-tick-program-trades-{day}.parquet", columns=["end_position_on_tape", "end_received_ns"]).to_pylist()
+        L = lines["program"]
+        chosen = [n for d in ("up", "down") for n in [i for i, x in enumerate(L["direction"]) if x == d and L["exit_state_status"][i] == L["program_end_status"][i] == "after the origin"][:2]]
+        for n in chosen:
+            me = 1 if L["direction"][n] == "up" else -1
+            k = place[starts["program"][n]["position"]]
+            o = place[L["origin_position_on_tape"][n]]
+            for where, t in (("start_tick", k), ("origin", o)):
+                assert L[f"gap_in_price_steps_at_{where}"][n] == (rows[t][3] - rows[t][2]) // D.step
+            assert L["size_at_origin"][n] == cases.size_word("buy" if me > 0 else "sell", rows[o][4], rows[o][5])
+            own_end = program[starts["program"][n]["program_row"]]
+            want_end = own_end["end_position_on_tape"]
+            if want_end is None:
+                want_end = [r[0] for r in rows if r[1] <= own_end["end_received_ns"]][-1]
+            assert L["program_end_position_on_tape"][n] <= want_end < rows[place[L["program_end_position_on_tape"][n]] + 1][0]
+            for end in ("exit_state", "program_end"):
+                j = place[L[f"{end}_position_on_tape"][n]]
+                assert L[f"{end}_ticks"][n] == j - o
+                assert L[f"{end}_seconds"][n] == (rows[j][1] - rows[o][1]) / 1e9
+                assert L[f"{end}_tape_trades"][n] == sum(rows[o][0] <= p <= rows[j][0] for p in tape_trades)
+                for side, column in (("bid", 2), ("ask", 3)):
+                    path = [(rows[t][column] - rows[o][column]) * me // D.step for t in range(o, j + 1) if rows[t][column] != E.NO_PRICE]
+                    assert (L[f"{end}_{side}_furthest_with"][n], L[f"{end}_{side}_furthest_against"][n], L[f"{end}_{side}_change"][n]) == (max(0, max(path)), max(0, -min(path)), path[-1])
