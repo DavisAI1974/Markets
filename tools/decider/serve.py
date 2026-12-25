@@ -1,6 +1,6 @@
 """Watch a platform mailbox, hand each question to an agent as a brief, turn the agent's decision into the answer.
 
-  python3 -m tools.decider.serve --mailbox <folder> --data <markets-data> --platform <checkout> --budget <tokens>
+  python3 -m tools.decider.serve --mailbox <folder> --data <markets-data> --platform <checkout> [--budget <tokens>]
         --by <agent run> [--graph-dir D] [--poll-s N] [--max-wall-clock-s N] [--once]
 
 A question folder `q-<sequence>/` moves through these files, each written whole (temp name, then rename):
@@ -485,7 +485,7 @@ def main(argv=None):
     ap.add_argument("--mailbox", required=True)
     ap.add_argument("--data", required=True)
     ap.add_argument("--platform", required=True)
-    ap.add_argument("--budget", type=int, required=True, help="packet tokens")
+    ap.add_argument("--budget", type=int, default=None, help="packet tokens")
     ap.add_argument("--by", required=True)
     ap.add_argument("--graph-dir")
     ap.add_argument("--poll-s", type=float, default=1.0)

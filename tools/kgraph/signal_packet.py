@@ -3,9 +3,9 @@ run's own journal AS IT STOOD BEFORE that signal.
 
   python3 -m tools.kgraph.signal_packet --data <markets-data> (--run <run id> [--at <commit>] |
         --journal <events.jsonl> [--start <start.json>]) --sequence <journal sequence of an opening signal>
-        --budget <tokens> [--platform <paper-trading-platform checkout>] [--graph-dir D] [--json]
+        [--budget <tokens>] [--platform <paper-trading-platform checkout>] [--graph-dir D] [--json]
   python3 -m tools.kgraph.signal_packet ... --all-opens --out <file>      one line a signal, nothing else
-  build(journal_rows, sequence, budget, *, store, platform_dir, question=None) -> {"text", "tokens_estimated",
+  build(journal_rows, sequence, budget=None, *, store, platform_dir, question=None) -> {"text", "tokens_estimated",
         "lines", "cut", "not_in_packet", "moment_ns", "sha256", ...}
 
 WITH A QUESTION (the platform's own question.json for this signal, Greg 2026-11-24: "all of data depth back in"):
@@ -523,7 +523,6 @@ def planes_named(store, day, platform_dir):
 # to the afterwards layer are in the afterwards file; the program's own trades are in neither.
 
 EPOCH_LO, EPOCH_HI = 10**18, 25 * 10**17
-PLANE_ROW_CHARS = 110
 FOUR_TRADE_DAYS = ("2023-10-02", "2023-10-03", "2023-10-17", "2023-10-18")
 PLANE_OUT_WHY = ("the crypto and ng program's own trades, prices and maker marks: observation and verification only (CLAUDE.md, "
                  "Greg 2026-11-23), not a strategy input unless he says; in neither the packet nor the afterwards file")
@@ -927,8 +926,6 @@ def plane_id(key, n):
 def plane_row_text(lay, key, n):
     row = lay.row(n)
     t = "; ".join(f"{k}={_v(v)}" for k, v in row.items() if v is not None)
-    if len(t) > PLANE_ROW_CHARS:
-        t = t[:PLANE_ROW_CHARS] + f"... ({len(t) - PLANE_ROW_CHARS} more characters, whole in planes_since.json)"
     return f"{plane_id(key, n)} | {t}"
 
 
@@ -1171,8 +1168,9 @@ def _digits(n):  # a number's width, for the reserved size of the foot
     return len(str(n))
 
 
-def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=None, question=None, planes=None) -> dict:
-    budget_chars = budget * dp.CHARS_PER_TOKEN
+def build(journal_rows, sequence, budget=None, *, store, platform_dir=None, trials=None, question=None, planes=None) -> dict:
+    # no budget: nothing is cut (the room is larger than any text); a budget an old caller gives is held and what it cut is said
+    budget_chars = sys.maxsize if budget is None else budget * dp.CHARS_PER_TOKEN
     prior = [r for r in journal_rows if r["sequence"] < sequence]          # nothing at or after is read
     sig = next((r for r in journal_rows if r["sequence"] == sequence), None)
     if sig is None or sig["kind"] != "signal" or sig.get("action") != "open":
@@ -1284,7 +1282,8 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
 
     def foot(cut: dict) -> list[str]:
         out = ["NOT IN THIS PACKET:"]
-        out.append("- cut for want of budget (the oldest first): " + ", ".join(f"{k} {cut[k]}" for k in variable) + ".")
+        out.append("- nothing is cut: no budget was given." if budget is None else
+                   "- cut for want of budget (the oldest first): " + ", ".join(f"{k} {cut[k]}" for k in variable) + ".")
         if question is not None:
             if q_meta is None:
                 out.append("- the data at the signal: the question carried no state, so none is shown; the "
@@ -1292,7 +1291,7 @@ def build(journal_rows, sequence, budget, *, store, platform_dir=None, trials=No
             else:
                 shown = [l["source"] for l in lines["data_at_signal"]]
                 nb = {s: sum(1 for x in shown if x.startswith(f"state:book:{s}:")) for s in ("bid", "ask")}
-                out.append(f"- book levels not shown in the text (cut for want of budget): bid "
+                out.append(f"- book levels not shown in the text{'' if budget is None else ' (cut for want of budget)'}: bid "
                            f"{cut.get('book_bid', q_meta['book_bid'] - nb['bid'])} of {q_meta['book_bid']}, ask "
                            f"{cut.get('book_ask', q_meta['book_ask'] - nb['ask'])} of {q_meta['book_ask']}; all of them, "
                            "with the queue at each level, are in state.json"
@@ -1791,8 +1790,10 @@ def leakage_check(pk: dict, *, store=None, journal_rows=None, planes=None) -> li
                 want = row_line(row, run)
                 if want["text"] != ln["text"] or want["known_at_ns"] != k:
                     out.append(f"{who}: the line is not its journal row's allowed fields")
-    if dp.estimate_tokens(pk["text"]) > pk["budget_tokens"] or pk["tokens_estimated"] != dp.estimate_tokens(pk["text"]):
+    if pk["budget_tokens"] is not None and dp.estimate_tokens(pk["text"]) > pk["budget_tokens"]:
         out.append(f"the packet is {dp.estimate_tokens(pk['text'])} estimated tokens, budget {pk['budget_tokens']}")
+    if pk["tokens_estimated"] != dp.estimate_tokens(pk["text"]):
+        out.append(f"the packet says {pk['tokens_estimated']} estimated tokens and its text is {dp.estimate_tokens(pk['text'])}")
     return out
 
 
@@ -1813,7 +1814,7 @@ def main(argv=None) -> int:
     ap.add_argument("--journal")
     ap.add_argument("--start")
     ap.add_argument("--sequence", type=int)
-    ap.add_argument("--budget", type=int, required=True, help="tokens")
+    ap.add_argument("--budget", type=int, default=None, help="tokens; without it nothing is cut")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--all-opens", action="store_true")
     ap.add_argument("--out")

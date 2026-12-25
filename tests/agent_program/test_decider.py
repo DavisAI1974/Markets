@@ -632,7 +632,7 @@ def test_the_afterwards_file_is_written_beside_the_question_and_reaches_no_decid
 # The three real opening signals are the first, middle and last of run 0f33fec4; the question state is the STAND-IN
 # above (named, scratch only). The planes are real stored rows.
 
-PLANES_BUDGET = 12000
+PLANES_BUDGET = None      # no budget: nothing is cut (tickets 44 and 50, F2); the foot alone holds every file of the branch
 EXPECTED_ROOT_LAYERS = {
     'book-pictures', 'calc-book_totals', 'calc-chain_peaks', 'calc-chain_peaks-before', 'calc-chain_peaks-facts',
     'calc-chain_peaks-open-at-the-end', 'calc-flow_peak', 'calc-leg_peaks', 'calc-leg_peaks-facts',
@@ -694,7 +694,7 @@ def test_stored_planes_hold_only_rows_known_by_the_moment_and_every_layer_of_the
         assert [l["plane"] for l in plane_lines] == sorted(placed, key=sp.plane_order)      # the sheet's order
         assert all(l["known_at_ns"] <= pk["moment_ns"] for l in plane_lines)
         assert "mid" not in " ".join(l["text"] for l in plane_lines).replace("middle", "").lower()      # no mid price in any plane line, whole text
-        assert pk["tokens_estimated"] <= PLANES_BUDGET
+        assert pk["budget_tokens"] is None and pk["cut"] and not any(pk["cut"].values())
         # the whole of each layer's rows made known since the start, re-read from the stored files and checked a chunk at a time
         ps = sp.plane_state(planes, pk["trade_day"], pk["moment_ns"], pk["moment_position"])
         head = {"moment_ns": pk["moment_ns"], "moment_position": pk["moment_position"], "since_moment_ns": None,
@@ -1437,7 +1437,12 @@ def _packet_at_tick(world, planes, day, which):
     # change: the real signal row of this sequence has `received` and `position` set to the stored tick's own; nothing else
     rows = [dict(r, received=int(lay.known[i]), position=int(lay.pos[i])) if r["sequence"] == s else r for r in world["rows"]]
     q = {"sequence": s, "tape_received_ns": int(lay.known[i]), "state": None, "lines": None, "exchange_ns": None}
-    return rows, sp.build(rows, s, 200000, store=world["store"], platform_dir=world["plat"], question=q, planes=planes)
+    pk = sp.build(rows, s, store=world["store"], platform_dir=world["plat"], question=q, planes=planes)   # no budget given
+    assert pk["budget_tokens"] is None and pk["cut"] and not any(pk["cut"].values()), pk["cut"]
+    row = lay.row(i)
+    text = sp.plane_row_text(lay, "rows", i)                                     # a stored row's text is given whole
+    assert "more characters" not in text and all(f"{k}={sp._v(v)}" in text for k, v in row.items() if v is not None)
+    return rows, pk
 
 
 @pytest.mark.parametrize("day", RESEARCH_DAYS)

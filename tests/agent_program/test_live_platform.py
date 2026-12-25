@@ -139,6 +139,22 @@ def test_first_middle_last_packets_pass_and_a_later_row_fails_naming_it(pk_env):
     assert sp.leakage_check(edited)
 
 
+def test_with_no_budget_nothing_is_cut(pk_env, tmp_path):
+    root, plat, tip, commits, rows, store = pk_env
+    opens = sp.open_sequences(rows)
+    for s in (opens[0], opens[len(opens) // 2], opens[-1]):
+        p = sp.build(rows, s, store=store, platform_dir=plat)
+        assert p["budget_tokens"] is None and p["cut"] and not any(p["cut"].values()), p["cut"]
+        assert "- nothing is cut: no budget was given." in p["foot"] and "cut for want of budget" not in p["text"]
+        assert sp.leakage_check(p, store=store, journal_rows=rows) == []
+        held = sp.build(rows, s, 6000, store=store, platform_dir=plat)        # a budget given is held, and what it cut is said
+        assert set(held["cut"]) == set(p["cut"]) and len(p["lines"]) == len(held["lines"]) + sum(held["cut"].values())
+    out = tmp_path / "opens.jsonl"
+    assert sp.main(["--data", str(root), "--run", R0, "--all-opens", "--out", str(out), "--platform", plat]) == 0
+    got = [json.loads(l) for l in out.read_text().splitlines()]
+    assert len(got) == 217 and all(g["lines_cut"] == 0 and g["leakage_breaches"] == 0 for g in got)
+
+
 def test_all_opens_gives_a_line_for_each_with_no_breach(pk_env, tmp_path):
     root, plat, tip, commits, rows, store = pk_env
     out = tmp_path / "opens.jsonl"

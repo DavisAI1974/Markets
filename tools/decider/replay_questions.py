@@ -142,7 +142,7 @@ def main(argv=None) -> int:
     ap.add_argument("--run")
     ap.add_argument("--journal")
     ap.add_argument("--platform", required=True)
-    ap.add_argument("--budget", type=int, required=True, help="packet tokens")
+    ap.add_argument("--budget", type=int, default=None, help="packet tokens")
     how = ap.add_mutually_exclusive_group(required=True)
     how.add_argument("--program")
     how.add_argument("--mailbox-only", action="store_true")
