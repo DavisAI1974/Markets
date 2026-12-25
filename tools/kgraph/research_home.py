@@ -19,6 +19,8 @@ WHICH CLAIMS, asked of EVERY claim of the graph, whoever said it (his words too)
       after the word; what follows a colon or a comma is a figure); commit
       and claim ids (7 or more hex digits with a letter and a digit); names that hold digits (CL07, D-01, names that mix letters and digits). A number written
       in words is not a figure.
+  AND A LIST BY ID (`LISTED`), each with its reason: claims that state a reading or a count of the day in words, and claims that give four figures in the order of the
+  four trade days, whether or not they name the day.
   A claim that names the day, holds no figure and is no row under such a head stays in a text; so does every claim that does not name it.
 
   python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] mark [--list FOLDER]
@@ -109,6 +111,35 @@ NAMED_BY = {"own words": "its own words name trade day 2023-10-18", "table head"
 UNDER_WHY = NAMED_BY["table head"] + ": kept out with or without a figure"
 
 
+# CLAIMS KEPT OUT BY ID, whatever their words: what no rule of the words can tell. An id is taken off the list, with its reason, by a later commit (`withdraw` then
+# takes its mark). Reviewer run 1016 named them all.
+IN_WORDS_WHY = "it states a reading or a count of the test day in words, with no figure; named by reviewer run 1016"
+FOUR_WHY = ("four figures in the order of the four trade days, the fourth the test day's; named by reviewer run 1016 from the wording, not yet held against its "
+            "source")
+_IN_WORDS = "e1f9d339ff83 f5d0936a1792 279bf1bed1f4 e739ef470ad3"
+_FOUR = (
+    "44aad13a97d2 3513b86afc5c c6efe0586860 4be0da9c49ae 915c43a68de4 f0612a6ef676 f6930bd396cd 4b35fb19535b 41ca49ab14bb "
+    "55dfe5588f79 d17bbff66e15 d0159e92b777 1edd3a40c123 c18899910879 0f28add11703 8893a9c85eb6 9fff566025de e6e23177a221 "
+    "49b3464b6f7d b2498dfefdbe 330f058c1f7d 150a57a4bb90 27f202ee41be a0774784ca81 a7c3d9253f7f f3ac79b94e3b 39c9bc3cf2fa "
+    "e25a95410697 1efd04a7610a 6947038b1790 4d38ba46ca4a 99b2f08c3865 e3822b75f085 5636465f9b6c 81cd77b1eebf fe859cd08f27 "
+    "2807ea64d758 cabe8d19f11a acb740bce926 4dd63d774431 6eff1494fdf8 075d477e295f ce7b9ea25767 27a290642587 01e04320ee73 "
+    "dbbbf90dbfce f03dcd5d503e f434979ed96c 8d3cf2ff9f4d 90979c8aef56 2a276a3f4779 16e69c68959e 77f186e23a97 f9e7e0cfe00c "
+    "e372609fb555 ae0a5b325723 78ba3b937733 d1a82aec592a 2e7eac7a7be8 8bd5c3e34bc0 1298b0f5de09 efb900c26845 d4be44eeca2b "
+    "9642a5210be7 27988dcb316b f41c00c2e39d 7ef3e4cd641f 40fd1a8ba1fb 40bfe8fa07c6 59c2dc1d2cf2 22f45a87fd66 082266239bc1 "
+    "eea159ca69ae 8e51455696a1 1b0e035dfc56 edee0b8590c2 b3eddd7a6754 360169d488c9 bbe45f3faa3c 2839822d6a4e d33ef521e4e2 "
+    "6d00bd68146d 2e6c231a0445 c6ced09941bd b2f8ee23f1bc 5026c9305c85 9894ab5e9726 e3f663cef828 dfb977242cfa 7d65e11e2018 "
+    "5b268fb635f7 dac294f7b094 a3ccdc9fb18f 0a37f840248e ed3de4093606 671d8dacba69 11d0fe864984 777bd5ada689 12d931567076 "
+    "6ca5d269defd 38ec94de5d1f "
+    "535d1d33a9b6 3003f245cbd9 fd53627c5ed0 911a56444536 f0750e1b110d 0c8804c760be 33cd38488e78 eba6b9236b5a 01e24071fd2b "
+    "49763ed48a38 11b62e40575f 7fd7f70640f5 9a78993493ad 07930e45b77f 8382ebc8c8ff 4a85e7f5f305 09b98f7bf4ed 661d0598ff12 "
+    "203cd22c4336 dba3cbd8f16d a5b0777137be a691286249f5 28d03cdc2069 040754068615 f72a31822f4a 22a8e65e3785 3a735d5ab71e "
+    "69fa24b0f007 76ef34e9752a d39f27cddc55 e38788825202 509faf8efb6e a8abb05e9094 ec168f257f70 e165a4a58bf6 c88d5f11ce5b "
+    "0e7cb8848dfc 57dceb38cffd 5acc52c3f297 336de5b3763c 7c3ed837ef6e 56da2c141282 2766936dbc20 7732c4c118a6 466c776755ac "
+    "e597948b4df5 e74f2941f5f3 e362bb3f2335 11afec360e87 5fed1dce2df0 ae4c5b300f3e 9695c1f9625e "
+)
+LISTED = {**{"claim:" + i: IN_WORDS_WHY for i in _IN_WORDS.split()}, **{"claim:" + i: FOUR_WHY for i in _FOUR.split()}}
+
+
 def _table_head(a: dict, dirs: dict, seen: dict) -> str | None:
     """A claim whose first line, in its source as it stood at its `source_commit`, is a row of a markdown table (the line begins with "|") stands under that
     table's head: the first line of the unbroken run of such lines. The head line; "" where the claim is no table row under one (the head line itself is none);
@@ -144,20 +175,26 @@ def due(store: GraphStore, dirs: dict) -> dict:
         own = bool(TEST_DAY.search(words))
         head = _table_head(a, dirs, seen) if a.get("source") else ""
         under = bool(TEST_DAY.search(head or ""))          # a row under a head line that names the day
-        if not own and not under:
+        listed = LISTED.get(c["id"])
+        if not own and not under and not listed:
             unread += head is None
             continue
         by = "own words" if own else "table head"
         parts = (a.get("source") or "").split(":", 2)
         row = {"claim": c["id"], "document": parts[2] if len(parts) == 3 else "no source", "by": by, "statement_kind": a.get("statement_kind")}
-        if under or holds_figure(words):
+        figure = under or (own and holds_figure(words))
+        if figure:
             marks.append({**row, "why": UNDER_WHY if under else NAMED_BY[by] + " and it holds a figure", "kept_for": "test_day", "kept_why": TEST_DAY_WHY})
+        elif listed:
+            marks.append({**row, "by": "list by id", "why": listed, "kept_for": "test_day_listed", "kept_why": listed + "; reachable by its id"})
+        if figure or listed:
             per_doc[row["document"]] = per_doc.get(row["document"], 0) + 1
         else:
             unread += head is None
             stays.append({**row, "why": NAMED_BY[by] + " and it holds no figure: it stays in a text", "number_words": bool(_NUMBER_WORD.search(words)),
                           "at": f"{a['source']}:{a.get('line_start')}" if a.get("source") else "no source"})
     return {"marks": marks, "stays": stays, "unread": unread, "documents": per_doc,
+            "listed_not_in_graph": sorted(set(LISTED) - {c["id"] for c in store.nodes("Claim")}),
             "home": {"source": home["id"], "commit": home["attrs"]["commit"]}}
 
 
@@ -192,14 +229,19 @@ def mark(store: GraphStore, dirs: dict, list_to: Path | None = None) -> dict:
             listed = folder / f"research-home-marks-{(int(re.search(r'-(\d+)[.]jsonl$', files[-1].name).group(1)) + 1) if files else 1}.jsonl"
             listed.write_text(body, encoding="utf-8")
     return {"marked": len(edges), "no_longer_due": no_longer_due(store, d), "by_document": d["documents"], "stays": len(d["stays"]), "written": res, "list": str(listed) if listed else None,
-            "home_claims": n, "unread": d["unread"], "home": d["home"], "test_day": len(d["marks"])}
+            "home_claims": n, "unread": d["unread"], "home": d["home"], "test_day": len(d["marks"]), "by_list": _by_list(d["marks"]), "listed_not_in_graph": d["listed_not_in_graph"]}
 
 
 UNREAD_WHY = "their source cannot be read at its commit here: asked by their own words only, not about a table head"
 
 
-def _print_counts(marked: int, stays: int, unread: int) -> None:
-    print(f"trade day 2023-10-18  {marked} claims name it and hold a figure: kept out of a session's text; {stays} name it and hold no figure: they stay")
+def _by_list(marks: list[dict]) -> int:
+    return sum(1 for m in marks if m["kept_for"] == "test_day_listed")
+
+
+def _print_counts(marked: int, by_list: int, stays: int, unread: int, missing: list[str]) -> None:
+    print(f"trade day 2023-10-18  {marked} claims are kept out of a session's text ({by_list} of them by the list by id); {stays} name it and hold no figure: they stay")
+    print(f"listed ids not in this graph  {len(missing)}{': ' + ' '.join(missing) if missing else ''}")
     print(f"table head not readable here  {unread} claims: {UNREAD_WHY}")
 
 
@@ -264,7 +306,7 @@ def main(argv=None) -> int:
     try:
         if a.verb == "mark":
             r = mark(store, dirs, Path(a.list) if a.list else None)
-            _print_counts(r["test_day"], r["stays"], r["unread"])
+            _print_counts(r["test_day"], r["by_list"], r["stays"], r["unread"], r["listed_not_in_graph"])
             for doc, n in sorted(r["by_document"].items()):
                 print(f"{n:6d} claims marked  {doc}")
             print(f"{r['marked']} claims marked in all; links written {r['written']}")
@@ -281,7 +323,7 @@ def main(argv=None) -> int:
             _print_test_day_left(test_day_left(store, d), d["unread"])
         else:
             d = due(store, dirs)
-            _print_counts(len(d["marks"]), len(d["stays"]), d["unread"])
+            _print_counts(len(d["marks"]), _by_list(d["marks"]), len(d["stays"]), d["unread"], d["listed_not_in_graph"])
             for doc, n in sorted(d["documents"].items()):
                 print(f"{n:6d} claims would be marked  {doc}")
             print(f"{len(d['marks'])} claims would be marked in all")

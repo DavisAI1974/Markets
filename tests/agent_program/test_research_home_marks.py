@@ -140,6 +140,31 @@ def test_a_row_under_a_head_that_names_the_day_is_kept_out_with_or_without_a_fig
     assert "claim:d0b94fec1063" in {x["claim"] for x in d["stays"]}          # the head line itself, holding nothing but trade days, is no row under it
 
 
+IN_WORDS = _ids("e1f9d339ff83 f5d0936a1792 279bf1bed1f4 e739ef470ad3")          # reviewer run 1016: a reading or a count of the test day in words
+FOUR_REASON = ("four figures in the order of the four trade days, the fourth the test day's; named by reviewer run 1016 from the wording, not yet held against "
+               "its source")
+
+
+def test_the_claims_listed_by_id_are_kept_out_each_with_its_reason_and_every_listed_id_is_in_the_graph(live):
+    """The 157: the four that state a reading in words, and reviewer run 1016's 153 (the main session's decision) that give four figures in the order of the four
+    trade days, whether or not they name the day. An id that leaves the graph fails here."""
+    store, dirs, root = live
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    listed = research_home.LISTED
+    assert (len(listed), sum(why == FOUR_REASON for why in listed.values())) == (157, 153)
+    assert [c for c in listed if c not in claims] == []
+    assert [c for c in IN_WORDS if "in words" not in listed.get(c, "")] == []
+    assert [c for c in _ids("44aad13a97d2 38ec94de5d1f 535d1d33a9b6 9695c1f9625e") if listed.get(c) != FOUR_REASON] == []
+    d = research_home.due(store, dirs)
+    marks = {m["claim"]: m for m in d["marks"]}
+    assert len(marks) == len(d["marks"]) and d["listed_not_in_graph"] == []
+    assert [c for c in listed if c not in marks] == [] and not set(listed) & {x["claim"] for x in d["stays"]}
+    by_list = [m for m in d["marks"] if m["kept_for"] == "test_day_listed"]
+    assert {m["claim"] for m in by_list} <= set(listed) and len(by_list) >= 157 - len([c for c in listed if CHECK_FORMS.search(_words(claims[c]))])
+    assert [m["claim"] for m in by_list if m["kept_why"] != listed[m["claim"]] + "; reachable by its id"] == []
+    assert {"claim:19f40b9664f7", "claim:9988ea2c1cb3"} <= {x["claim"] for x in d["stays"]}          # the main session: these two stay, neither gives a reading
+
+
 def test_every_claim_that_names_the_test_day_is_asked_whoever_said_it_and_nothing_else_is_marked(world):
     """Greg, 2026-12-25: every claim that carries a figure of trade day 2023-10-18 is kept out of a session's text; one that names the day and holds no
     figure stays. Every claim of the graph is asked (no document rule, no line range, no kind): the check finds the claims that name the day itself."""
@@ -149,7 +174,7 @@ def test_every_claim_that_names_the_test_day_is_asked_whoever_said_it_and_nothin
     named = _named_claims(store, dirs)
     marked, stays = {m["claim"] for m in d["marks"]}, {x["claim"] for x in d["stays"]}
     assert not marked & stays and set(named) <= marked | stays                                    # each is in one of the two, exactly once
-    extra = (marked | stays) - set(named)
+    extra = (marked | stays) - set(named) - set(research_home.LISTED)
     assert not extra, sorted(extra)                                                               # nothing that does not name the day
     assert len(d["marks"]) == len(marked) and len(d["stays"]) == len(stays)
     seen = {}
@@ -158,9 +183,9 @@ def test_every_claim_that_names_the_test_day_is_asked_whoever_said_it_and_nothin
     assert marked and stays
     his = {c for c, a in claims.items() if re.search(r"\bGreg\b", " ".join(str(a.get(k) or "") for k in ("said_by", "text", "quote")))}
     assert his & marked and his & stays                                        # his own claims are kept out by the same rule as any other
-    assert not (his - set(named)) & marked
+    assert not (his - set(named) - set(research_home.LISTED)) & marked
     for x in d["marks"] + d["stays"]:
-        assert x["by"] == named[x["claim"]] and x["why"] and x["statement_kind"] == claims[x["claim"]]["statement_kind"]
+        assert x["by"] == ("list by id" if x.get("kept_for") == "test_day_listed" else named[x["claim"]]) and x["why"] and x["statement_kind"] == claims[x["claim"]]["statement_kind"]
     print("name the day:", len(named), "kept out:", len(marked), "stay:", len(stays), "unread:", d["unread"])
 
 
@@ -234,11 +259,11 @@ def test_no_result_mark_is_written_on_the_real_claims_the_figure_rule_marked(wor
     for c in store.nodes("Claim"):
         a = c["attrs"]
         mine = set(re.findall(r"\d{2,}", _words(a).replace(",", "")))
-        if a.get("statement_kind") == "measurement" and c["id"] not in named and mine and mine <= held and not re.search(r"\bGreg\b", _words(a) + str(a.get("said_by"))):
+        if a.get("statement_kind") == "measurement" and c["id"] not in named and c["id"] not in research_home.LISTED and mine and mine <= held and not re.search(r"\bGreg\b", _words(a) + str(a.get("said_by"))):
             old.add(c["id"])
     assert len(old) > 100 and {"claim:289af0302c5e", "claim:e04c81af7e3d"} & old
     assert not old & {m["claim"] for m in d["marks"]} and not old & set(research_home.kept(store))
-    assert all(a.get("kept_for") == "test_day" for a in research_home.kept(store).values())
+    assert all(a.get("kept_for") in ("test_day", "test_day_listed") for a in research_home.kept(store).values())
     gone = ("held_reason", "figures", "left_reason", "RESULT_KINDS", "dec_pointers", "HEAD_LINE")
     assert not [n for n in gone if hasattr(research_home, n)] and not {"owed_test_day", "left", "not_located"} & set(d)
     print("claims of the shape the figure rule marked, all left in every text:", len(old))
@@ -262,7 +287,7 @@ def test_the_list_file_holds_a_line_with_its_reason_for_every_claim_kept_out_and
     store, dirs, root = world
     d = marked["d"]
     lines = [json.loads(l) for l in marked["files"][0].read_text(encoding="utf-8").splitlines()]
-    assert [x["claim"] for x in lines if x.get("kept_for") == "test_day"] == [m["claim"] for m in d["marks"]]
+    assert [x["claim"] for x in lines if x.get("kept_for")] == [m["claim"] for m in d["marks"]]
     assert [x["claim"] for x in lines if x.get("left")] == [x["claim"] for x in d["stays"]]
     assert all(x["why"] for x in lines) and not [x for x in lines if "owed" in x]
     assert [x["claims"] for x in lines if x.get("passed_over") == "table head not readable"] == [d["unread"]]
@@ -273,7 +298,7 @@ def _unread(store, dirs):
     n, seen = 0, {}
     for c in store.nodes("Claim"):
         a = c["attrs"]
-        if not a.get("source") or (CHECK_FORMS.search(_words(a)) and research_home.holds_figure(_words(a))):
+        if not a.get("source") or c["id"] in research_home.LISTED or (CHECK_FORMS.search(_words(a)) and research_home.holds_figure(_words(a))):
             continue
         parts = a["source"].split(":", 2)
         key = tuple(parts[1:]) + (a.get("source_commit"),) if len(parts) == 3 else None
@@ -291,7 +316,8 @@ def test_a_claim_whose_source_cannot_be_read_is_asked_by_its_own_words_and_count
     want = _unread(store, without)
     assert want > 0 and d["unread"] == want and want >= _unread(store, dirs)
     named = _named_claims(store, without)                                               # asked by their words whatever their repository
-    assert set(named) == {m["claim"] for m in d["marks"]} | {x["claim"] for x in d["stays"]}
+    got = {m["claim"] for m in d["marks"]} | {x["claim"] for x in d["stays"]}
+    assert set(named) <= got and got - set(named) <= set(research_home.LISTED)
     monkeypatch.setattr(research_home, "due", lambda *a: d)
     monkeypatch.setattr(research_home, "mark", lambda *a: {**marked["r"], "unread": d["unread"]})
     for verb in ("list", "mark"):
@@ -321,6 +347,15 @@ ONE_FILE_LINE = re.compile(r"- (\d+) claims of (.+) are research results kept in
 TEST_DAY_LINE = re.compile(r"- (\d+) claims of (.+) name the test trade day and are kept out of this text: (.+)\.")
 
 
+LISTED_LINE = re.compile(r"- (\d+) claims of (.+) are listed by id as carrying a figure or a reading of the test trade day and are kept out of this text: (.+)\.")
+
+
+def _counted_out(text: str) -> int:
+    """How many claims the foot says are kept out: the day's lines and the list's, one for each document and reason."""
+    lines = text.split("## NOT IN THIS TEXT")[1].splitlines()
+    return sum(int(m.group(1)) for l in lines for shape in (TEST_DAY_LINE, LISTED_LINE) if (m := shape.fullmatch(l)))
+
+
 def _foot(text: str, shape) -> dict:
     """{document: (count, *the rest of the line)} for the foot's lines of one shape; a document with two lines of a shape fails here."""
     found = [shape.fullmatch(l) for l in text.split("## NOT IN THIS TEXT")[1].splitlines()]
@@ -338,7 +373,7 @@ def test_g_one_the_text_writes_no_marked_claim_as_a_line_and_names_their_count_b
     assert set(out["kept_in_the_one_file"]) == set(kept) and len(out["included"]) + len(out["not_reached"]) == store.counts()["nodes"]["Claim"]
     one_file, test_day = _foot(text, ONE_FILE_LINE), _foot(text, TEST_DAY_LINE)
     assert one_file == {} and "the result is read in the one file" not in text            # nothing is said to be a result left out
-    assert sum(n for n, _ in test_day.values()) == len(kept)                              # every claim kept out is counted, once
+    assert _counted_out(text) == len(kept)                                                # every claim kept out is counted, once
     stays = [x["claim"] for x in marked["d"]["stays"]]
     for c in [*stays, "claim:289af0302c5e"]:                                              # every claim that stays, and a real measurement, is written as a line
         assert f"[c:{c.split(':', 1)[1]} |" in text, c
@@ -362,7 +397,7 @@ def test_g_one_a_text_for_a_task_that_reaches_marked_claims_holds_none_of_them_a
         if t["kept_in_the_one_file"]:
             assert not any(f"[c:{c.split(':', 1)[1]} |" in t["text"] for c in kept)
             assert _foot(t["text"], ONE_FILE_LINE) == {}
-            assert sum(v[0] for v in _foot(t["text"], TEST_DAY_LINE).values()) == len(t["kept_in_the_one_file"])
+            assert _counted_out(t["text"]) == len(t["kept_in_the_one_file"])
             return
     raise AssertionError("no one of these tasks reaches a marked claim in this graph")
 
@@ -469,7 +504,7 @@ def test_a_source_git_cannot_give_is_counted_unread(world, monkeypatch, error):
 
     monkeypatch.setattr(research_home, "git_text", refuses)
     d = research_home.due(store, dirs)
-    n = sum(1 for c in store.nodes("Claim") if c["attrs"].get("source") == f"src:markets-data:{path}" and not (CHECK_FORMS.search(_words(c["attrs"])) and research_home.holds_figure(_words(c["attrs"]))))
+    n = sum(1 for c in store.nodes("Claim") if c["attrs"].get("source") == f"src:markets-data:{path}" and not (CHECK_FORMS.search(_words(c["attrs"])) and research_home.holds_figure(_words(c["attrs"]))) and c["id"] not in research_home.LISTED)
     assert n and d["unread"] == before + n
 
 
@@ -508,7 +543,7 @@ def test_a_claim_kept_out_is_marked_under_the_true_reason(world):
     d = research_home.due(store, dirs)
     why = ("it names trade day 2023-10-18, the test, and may carry a figure of it; such a figure is not copied into the one file and stays unseen until Greg "
            "says; reachable by its id")
-    assert d["marks"] and {(m["kept_for"], m["kept_why"]) for m in d["marks"]} == {("test_day", why)}
+    assert d["marks"] and {(m["kept_for"], m["kept_why"]) for m in d["marks"] if m["kept_for"] != "test_day_listed"} == {("test_day", why)}
     assert not any("owed" in x or "figures_not_found" in x for k in ("marks", "stays") for x in d[k])
 
 
@@ -518,14 +553,16 @@ def test_the_marks_of_the_test_trade_day_say_so_on_their_links_in_the_list_and_i
     test = {m["claim"] for m in d["marks"] if m.get("kept_for") == "test_day"}
     assert test and {c for c, a in research_home.kept(store).items() if a.get("kept_for") == "test_day"} == test
     lines = [json.loads(l) for l in marked["files"][0].read_text(encoding="utf-8").splitlines()]
-    assert [x["claim"] for x in lines if x.get("kept_for") == "test_day"] == [m["claim"] for m in d["marks"]]
-    assert marked["r"]["test_day"] == len(test)
+    assert [x["claim"] for x in lines if x.get("kept_for")] == [m["claim"] for m in d["marks"]]
+    assert [x["claim"] for x in lines if x.get("kept_for") == "test_day"] == [m["claim"] for m in d["marks"] if m["claim"] in test]
+    assert marked["r"]["test_day"] == len(d["marks"]) and marked["r"]["by_list"] == len(d["marks"]) - len(test)
     monkeypatch.setattr(research_home, "due", lambda *a: d)
     monkeypatch.setattr(research_home, "mark", lambda *a: marked["r"])
     for verb in ("list", "mark"):
         assert research_home.main(["--data", str(root), "--graph-dir", str(store.dir), verb]) == 0
         out = capsys.readouterr().out.splitlines()
-        assert sum(1 for l in out if l.startswith(f"trade day 2023-10-18  {len(test)} claims name it and hold a figure")
+        n_listed = sum(m["kept_for"] == "test_day_listed" for m in d["marks"])
+        assert sum(1 for l in out if l.startswith(f"trade day 2023-10-18  {len(d['marks'])} claims are kept out of a session's text ({n_listed} of them by the list by id)")
                    and f"; {len(d['stays'])} name it and hold no figure" in l) == 1, verb
 
 
@@ -565,14 +602,14 @@ def test_a_reason_the_foot_does_not_know_is_still_counted_with_its_own_words(wor
     """change: kept() answers one real mark's claim with kept_for and kept_why changed to values the foot does not know; nothing else is changed."""
     store, dirs, root = world
     real = research_home.kept(store)
-    one = sorted(real)[0]
+    one = sorted(c for c, a in real.items() if a["kept_for"] == "test_day")[0]
     monkeypatch.setattr(research_home, "kept", lambda s: {**real, one: {**real[one], "kept_for": "change: another", "kept_why": "change: its own words"}})
     out = context.build(store, None, dirs=dirs)
     foot = out["text"].split("## NOT IN THIS TEXT")[1].splitlines()
     mine = [l for l in foot if "change: its own words" in l]
     assert len(mine) == 1 and re.fullmatch(r"- 1 claims of .+ are kept out of this text \(change: another\): change: its own words\.", mine[0])
     assert _foot(out["text"], ONE_FILE_LINE) == {}
-    assert sum(v[0] for v in _foot(out["text"], TEST_DAY_LINE).values()) + 1 == len(out["kept_in_the_one_file"]) == len(real)
+    assert _counted_out(out["text"]) + 1 == len(out["kept_in_the_one_file"]) == len(real)
 
 
 # ---- point 12: the claims that name the test trade day and stay in a text are counted, not changed; none of their words or figures is printed ----
@@ -600,7 +637,7 @@ def test_the_claims_naming_the_test_day_that_stay_in_a_text_are_printed_a_line_e
         assert m.group(2) == a["statement_kind"] and (m.group(3) == "no source") == (not a.get("source"))
         if m.group(5) == "no":
             assert not words.search(_words(a)), m.group(1)
-    assert {m.group(1) for m in rows if m.group(5) == "yes"} >= {"claim:e1f9d339ff83"}
+    assert {m.group(1) for m in rows if m.group(5) == "yes"} >= {"claim:ec7b46a5b35f"}
     for i, name in ((2, "kind"), (4, "named by"), (5, "number words")):
         for v in {m.group(i) for m in rows}:
             assert f"by {name}  {v}: {sum(1 for m in rows if m.group(i) == v)}" in out
