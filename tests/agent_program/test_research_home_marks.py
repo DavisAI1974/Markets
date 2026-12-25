@@ -165,6 +165,21 @@ def test_the_claims_listed_by_id_are_kept_out_each_with_its_reason_and_every_lis
     assert {"claim:19f40b9664f7", "claim:9988ea2c1cb3"} <= {x["claim"] for x in d["stays"]}          # the main session: these two stay, neither gives a reading
 
 
+STANDING_WORDS = _ids("c74b8f95cf13 a1a6fa5cf352 7ce566baebd8 c325f8e0dff2")   # reviewer run 1016: kept out only by "30 minutes", "the 30" or "all 4 days"
+
+
+def test_the_stretchs_30_minutes_and_all_4_days_are_no_figure_and_nothing_else_is_freed_by_that(live, monkeypatch):
+    store, dirs, root = live
+    d = research_home.due(store, dirs)
+    assert [c for c in STANDING_WORDS if c not in {x["claim"] for x in d["stays"]}] == []
+    name = "the standing stretch and count of days"
+    assert name in dict(research_home._NOT_A_FIGURE)
+    monkeypatch.setattr(research_home, "_NOT_A_FIGURE", tuple(x for x in research_home._NOT_A_FIGURE if x[0] != name))
+    without = research_home.due(store, dirs)
+    freed = {m["claim"] for m in without["marks"]} - {m["claim"] for m in d["marks"]}
+    assert freed == set(STANDING_WORDS) and {m["claim"] for m in d["marks"]} <= {m["claim"] for m in without["marks"]}
+
+
 def test_every_claim_that_names_the_test_day_is_asked_whoever_said_it_and_nothing_else_is_marked(world):
     """Greg, 2026-12-25: every claim that carries a figure of trade day 2023-10-18 is kept out of a session's text; one that names the day and holds no
     figure stays. Every claim of the graph is asked (no document rule, no line range, no kind): the check finds the claims that name the day itself."""
@@ -486,6 +501,16 @@ def test_a_count_written_after_the_test_day_is_no_date(now):
     lost = [added for added in (" Oct 18, 3 in all.", " Oct 18, 17 trades.", " Oct 3, 17 ticks.", " Table 4 count in lines: 5.", " In lines: 12, 14.", " tickets: 7.")
             if not research_home.holds_figure(words + added)]
     assert (plain, lost) == (False, [])
+
+
+def test_the_test_day_written_with_th_names_it(now):
+    """change: a real claim that names no day and holds no figure (claim:d6bd67f190d7) with the day put after its words as "Oct 18th" and "October 18th" (no claim
+    of the graph writes it so today), alone and at the end of a list; nothing else is changed."""
+    store, dirs, root = now
+    words = _words({c["id"]: c["attrs"] for c in store.nodes("Claim")}["claim:d6bd67f190d7"])
+    assert not research_home.TEST_DAY.search(words)
+    added = (" On Oct 18th.", " On October 18th.", " On Oct 2, 3, 17 and 18th.")
+    assert [a for a in added if not research_home.TEST_DAY.search(words + a) or research_home.holds_figure(words + a)] == []
 
 
 @pytest.mark.parametrize("error", [RuntimeError, UnicodeDecodeError])

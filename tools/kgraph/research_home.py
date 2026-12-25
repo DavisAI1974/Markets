@@ -16,7 +16,7 @@ WHICH CLAIMS, asked of EVERY claim of the graph, whoever said it (his words too)
       counts, is a figure); dates and timestamps' dates; the years 2023 and 2026; the day
       ordinals 2nd, 3rd, 16th, 17th, 18th, and "on the <n>th"; the trade day's boundaries (5 pm, 6 pm, 17:00, 18:00); the number of a run of an agent or a run
       record ("run 995", "builder 1008", "auditor 998"), of a ticket or a session, of a line, table or item ("lines 240 to 421", "L123", "file.md:12": one number or one range
-      after the word; what follows a colon or a comma is a figure); commit
+      after the word; what follows a colon or a comma is a figure); the standing stretch and count of days ("30 minutes", "the 30", "all 4 days"); commit
       and claim ids (7 or more hex digits with a letter and a digit); names that hold digits (CL07, D-01, names that mix letters and digits). A number written
       in words is not a figure.
   AND A LIST BY ID (`LISTED`), each with its reason: claims that state a reading or a count of the day in words, and claims that give four figures in the order of the
@@ -54,8 +54,8 @@ RULE = "trade day 2023-10-18, the test: kept out of a session's text (Greg, 2026
 KEPT_IN = "ALL_RESEARCH_IN_ONE_PLACE.md"
 
 # trade day 2023-10-18, the test, in the forms it is written in (with its list forms: "Oct 2, 3, 17 and 18", "2023-10-02, -03, -17, -18")
-TEST_DAY = re.compile(r"2023-10-18|20231018|\bOct(?:ober)?\.?[ -]*18\b|\b18[ -]+Oct(?:ober)?\b|(?<![\d-])10-18(?![\d-])|(?<![\d/])10/18(?![\d/])|\bthe 18th\b"
-                      r"|(?:\bOct(?:ober)?\.? +|\b2023-10-)\d\d?(?:\s*(?:,|/|and|&)\s*(?:and )?(?:-|10-)?\d\d?)*\s*(?:,|/|and|&)\s*(?:and )?(?:-|10-)?18\b(?!:\d)", re.I)      # the list form only: "2023-10-02, 18:30" is a day and a clock time
+TEST_DAY = re.compile(r"2023-10-18|20231018|\bOct(?:ober)?\.?[ -]*18(?:th)?\b|\b18[ -]+Oct(?:ober)?\b|(?<![\d-])10-18(?![\d-])|(?<![\d/])10/18(?![\d/])|\bthe 18th\b"
+                      r"|(?:\bOct(?:ober)?\.? +|\b2023-10-)\d\d?(?:\s*(?:,|/|and|&)\s*(?:and )?(?:-|10-)?\d\d?)*\s*(?:,|/|and|&)\s*(?:and )?(?:-|10-)?18(?:th)?\b(?!:\d)", re.I)      # the list form only: "2023-10-02, 18:30" is a day and a clock time
 TEST_DAY_WHY = ("it names trade day 2023-10-18, the test, and may carry a figure of it; such a figure is not copied into the one file and stays unseen until Greg "
                 "says; reachable by its id")
 _MONTHS = r"(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)"
@@ -78,7 +78,7 @@ def _day_after(rest: tuple[str, ...]) -> str:
 _DAYS = ("0?2", "0?3", "16", "17", "18")
 # trade days written together, the first with its month: all dates, none a figure; then the test day's own single forms
 _DAY_LIST = re.compile(_DAY_HEAD + "(?:" + "|".join(rf"{day}(?!\d){_day_after(_DAYS[i + 1:])}" for i, day in enumerate(_DAYS)) + ")", re.I)
-_TEST_DAY_ONE = re.compile(r"2023-10-18|20231018|\bOct(?:ober)?\.?[ -]*18\b|\b18[ -]+Oct(?:ober)?\b|(?<![\d-])10-18(?![\d-])|(?<![\d/])10/18(?![\d/])|\bthe 18th\b", re.I)
+_TEST_DAY_ONE = re.compile(r"2023-10-18|20231018|\bOct(?:ober)?\.?[ -]*18(?:th)?\b|\b18[ -]+Oct(?:ober)?\b|(?<![\d-])10-18(?![\d-])|(?<![\d/])10/18(?![\d/])|\bthe 18th\b", re.I)
 # what is taken out of a claim's words before its figures are looked for (each of these is no figure of a trade day)
 _NOT_A_FIGURE = (
     ("date", re.compile(rf"\b\d{{4}}-\d{{2}}-\d{{2}}(?:T[\d:.]+Z?)?(?:\s*(?:,|/|and)\s*-\d{{2}}(?!\d))*|\b20\d{{6}}\b|\b{_MONTHS}\b\.? +\d{{1,2}}\b(?!:)"
@@ -92,6 +92,8 @@ _NOT_A_FIGURE = (
     ("line, table or item number", re.compile(r"\b(?:lines?|tables?|items?)[ #]+\d{1,5}(?![\d,.]\d|\d)(?:\s*(?:to|-)\s*\d+(?![\d,.]\d|\d))?"
                                               r"|\bL\d+(?:-L?\d+)?\b|\.(?:py|md|json|jsonl|txt|csv|parquet):\d+(?:-\d+)?", re.I)),
     ("commit or claim id", re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b")),
+    ("the standing stretch and count of days", re.compile(r"(?<![\d,.:])30[- ]minutes?\b|\bthe 30\b(?! +(?:trades?|ticks?|lines?|times|steps?|claims?|of)\b)"
+                                                          r"|\ball (?:the )?4 (?:trade )?days\b", re.I)),
     ("name that holds digits", re.compile(r"\b[A-Z]{1,5}-?\d{1,3}\b|\b\d+[A-Za-z_]+\d[A-Za-z0-9_]*\b")),
 )
 _FIGURE = re.compile(r"(?<![A-Za-z_\d])(?<!\d[.,])(?:\d{1,2}(?::\d{2})+|\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")     # a time of day is one figure
