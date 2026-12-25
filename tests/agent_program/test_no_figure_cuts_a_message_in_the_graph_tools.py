@@ -80,6 +80,7 @@ ALLOWED = {
     ('run_plan.py', 'x.split()[1:]'): "parse",
     ('run_record.py', 'raw[:2]'): "bytes",
     ('run_record.py', 'brief[:200]'): "window",
+    ('run_record.py', 'users[1:]'): "parse",       # start_and_end: the user lines after the first, which is the relayed request already in hand; the computed task is looked for among them
     ('short_page.py', 'l[3:]'): "parse",
     ('short_page.py', 'head[:7]'): "abbrev",
     ('short_page.py', 'lines[start][3:]'): "parse",
