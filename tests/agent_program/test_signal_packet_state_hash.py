@@ -3,6 +3,7 @@
 Real records only: the first trial's kept journal and decider mailbox, read from markets-data git at the commit that kept them;
 the archive is read in memory and never unpacked. A file of its own, so that it runs whole without test_decider.py's fixtures."""
 
+import inspect
 import json
 import subprocess
 import sys
@@ -27,10 +28,11 @@ def _kept(name):
     try:
         root = markets_data_root()
     except FileNotFoundError as e:
-        pytest.skip(f"no markets-data checkout: {e}")
+        pytest.fail(f"the proof cannot be made: no markets-data checkout: {e}")
     r = subprocess.run(["git", "-C", str(root), "show", f"{TRIAL_COMMIT}:{TRIAL}/{name}"], capture_output=True)
     if r.returncode:
-        pytest.skip(f"the commit {TRIAL_COMMIT[:8]} that kept the first trial is not in {root}")
+        pytest.fail(f"the proof cannot be made: {name} at the commit {TRIAL_COMMIT[:8]} that kept the first trial is not "
+                    f"in {root}: {r.stderr.decode()}")
     return r.stdout
 
 
@@ -60,16 +62,33 @@ def test_c4_the_state_hash_is_the_journals_on_all_217_kept_questions_of_the_firs
     assert with_the_wall_clock_in == 0 and as_made_now == 217
 
 
-def test_c4_what_the_hash_leaves_out_is_what_the_platforms_own_function_leaves_out():
-    """signal_packet mirrors paper_platform/session.py WALL_CLOCK_FIELDS and _without_wall_clock: held to the platform's own
-    on a kept state that holds such a field, so a change on the platform's side shows here."""
+def _platform_session():
     if not (PLATFORM_CHECKOUT / "paper_platform" / "session.py").exists():
-        pytest.skip(f"no paper-trading-platform checkout at {PLATFORM_CHECKOUT}")
+        pytest.fail(f"the mirror cannot be held to the platform: no paper-trading-platform checkout at {PLATFORM_CHECKOUT}")
     sys.path.insert(0, str(PLATFORM_CHECKOUT))
     try:
         from paper_platform import session as platform_session
     finally:
         sys.path.remove(str(PLATFORM_CHECKOUT))
+    return platform_session
+
+
+# The platform's digest statement as it stands in `Session._ask_decider` (the JSON form, the sorting, the separators, the
+# algorithm) and the name it goes to the journal under. The 217 kept hashes are old, so only the source shows a change of it.
+PLATFORM_DIGEST = """digest_ = hashlib.sha256(json.dumps(_without_wall_clock(state), sort_keys=True, separators=(",", ":"),
+                                    allow_nan=False).encode()).hexdigest()"""
+
+
+def test_c4_the_platforms_own_digest_line_is_the_one_mirrored():
+    source = " ".join(inspect.getsource(_platform_session().Session._ask_decider).split())
+    assert source.count(" ".join(PLATFORM_DIGEST.split())) == 1
+    assert source.count("digest_ = ") == 2 and "state_sha256=digest_," in source       # the None before it, and this one
+
+
+def test_c4_what_the_hash_leaves_out_is_what_the_platforms_own_function_leaves_out():
+    """signal_packet mirrors paper_platform/session.py WALL_CLOCK_FIELDS and _without_wall_clock: held to the platform's own
+    on a kept state that holds such a field, so a change on the platform's side shows here."""
+    platform_session = _platform_session()
     assert sp.WALL_CLOCK_FIELDS == platform_session.WALL_CLOCK_FIELDS
     state = next(_kept_questions())["state"]
     left = sp._without_wall_clock(state)
