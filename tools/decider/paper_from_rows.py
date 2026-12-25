@@ -107,6 +107,8 @@ class Source:
 
 
 def build_session(args, day, plan, plan_source, source, go, decider=None, on_event=None, hold_call=None, hold_readings=None):
+    if go is None:
+        raise SystemExit(f"refused: {fr.NEEDS_GO}")
     fr.load_engine(args.platform)
     from paper_platform.session import Session
     return Session(args.data, day, message_budget=LIFTED, output_budget=LIFTED, execution_plan=plan, plan_source=plan_source,

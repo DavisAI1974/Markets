@@ -23,7 +23,7 @@ import pytest
 from tools.decider import answer as answer_tool
 from tools.decider import mailbox_git as mg
 
-from .test_row_feed_run import folder, DAY, FROM_NS, TO_NS, PLAN, _scratch_data     # fixtures and constants of the row checks
+from .test_row_feed_run import folder, DAY, FROM_NS, TO_NS, PLAN, _scratch_data, _check_go     # fixtures and constants of the row checks
 from .test_mailbox_git import real, world, BRANCH, sha, _tree, _branches, _runner, _session, _hand
 
 PLATFORM = Path(os.environ.get("PLATFORM_DIR", "/home/user/wt/paper-trading-platform"))
@@ -43,7 +43,7 @@ def platform():
     return PLATFORM
 
 
-def _session_on_rows(folder, platform, tmp_path, decider, rows=ROWS_ASKED_FOR):
+def _session_on_rows(folder, platform, tmp_path, decider, rows=ROWS_ASKED_FOR, no_go=False):
     from tools.decider import feed_rows as fr, row_feed as rf, paper_from_rows as pr
     fr.load_engine(platform)
     to_bound = fr.end_of_first(folder, DAY, FROM_NS, TO_NS, rows)
@@ -51,7 +51,12 @@ def _session_on_rows(folder, platform, tmp_path, decider, rows=ROWS_ASKED_FOR):
     feed = rf.RowFeed(folder, DAY, platform, rf.instrument_id_of(platform / "paper_platform" / "execution_plans" / PLAN), to_ns=to_bound)
     source = pr.Source(feed, FROM_NS, to_bound)
     args = type("Args", (), dict(platform=platform, data=_scratch_data(tmp_path / "data"), from_ns=FROM_NS))()
-    session = pr.build_session(args, DAY, plan, source_name, source, None, decider=decider)
+    go = None
+    if not no_go:                    # the check's own go file, held to the rows it asks for (WIRING_BUILD_PLAN C1)
+        go = pr.read_go(platform, _check_go(tmp_path, rows_at_most=rows, given_by="a check of test_gate_on_rows.py"),
+                        DAY, FROM_NS, TO_NS)
+        assert go["a_check"] is True and go["rows_at_most"] == rows <= 50
+    session = pr.build_session(args, DAY, plan, source_name, source, go, decider=decider)
     return session, source, to_bound, pr
 
 
@@ -69,6 +74,14 @@ def _answerer(mailbox, action, seen, stop):
                 {"id": "decision-1", "action": action, "asked_at_sequence": seen[0]["sequence"], "by": "check", "why": "a check's answer"}))
             return
         time.sleep(0.01)
+
+
+def test_no_row_reaches_the_session_through_a_direct_call_without_a_go(folder, platform, tmp_path):
+    """WIRING_BUILD_PLAN C1 [m16]: rows go through the platform's session only through a go file, a direct call included."""
+    with pytest.raises(SystemExit) as e:
+        _session_on_rows(folder, platform, tmp_path, None, no_go=True)
+    assert "go file" in str(e.value) and "Greg's word" in str(e.value)
+    assert not (tmp_path / "data" / "paper-trading").exists()
 
 
 def test_P9_the_first_opening_signal_writes_q1_and_an_answer_placed_in_the_folder_is_read_and_acted_on(folder, platform, tmp_path):
