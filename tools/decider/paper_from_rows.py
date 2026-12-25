@@ -93,6 +93,11 @@ class Source:
         self.pace = Paced(None, from_ns) if pace == "tape" else None
         self.rows_in_stretch_run = 0
 
+    @property
+    def book(self):
+        """The feed's own book at the message under way: what the session puts into a question's state (`feed.book`)."""
+        return self.feed.book
+
     def messages(self):
         stream = self.feed.messages()
         if self.pace is not None:
