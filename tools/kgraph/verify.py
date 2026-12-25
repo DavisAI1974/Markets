@@ -14,7 +14,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import defend, outcome, schema
+from . import defend, outcome, research_home, schema
 from .extract import repo_dirs
 from .sources import code_stamp, git, link
 from .store import GraphStore, sha
@@ -340,18 +340,22 @@ def conflicts_lines(store: GraphStore) -> list[str]:
     """Every open conflict, each its own line: first each live CONTRADICTS link, then each seen observation of a
     model-assisted check that waits for a human reading. Nothing is counted into one figure."""
     out = []
+    kept_out = research_home.kept(store)                                          # a marked claim is named by its id and its words are not given
     for e in sorted(store.edges("CONTRADICTS"), key=lambda x: x["id"]):
         src = store.node(e["src"])
         a = e["attrs"]
         said = f'"{_short(src["attrs"].get("text"))}"' if src and src["type"] == "Claim" else "(not a claim of this graph)"
-        extra = (f" at revision {a['claim_revision']}, check {a['check']}, falsifier '{_short(a.get('falsifier'), 80)}'"
-                 if "check" in a else "")
+        if e["src"] in kept_out:
+            said = f"({research_home.KEPT_OUT})"
+        falsifier = research_home.KEPT_OUT if e["dst"] in kept_out else f"'{_short(a.get('falsifier'), 80)}'"
+        extra = f" at revision {a['claim_revision']}, check {a['check']}, falsifier {falsifier}" if "check" in a else ""
         out.append(f"- {e['src']} contradicts {e['dst']}{extra}: {said} (link {e['id']})")
     for x in waiting(store):
         o = x["observation"]
-        q = _short(o["observed_at"]["quote"])
+        seen = (research_home.KEPT_OUT if x["claim"] in kept_out
+                else f"event {_short(o['event'], 80)}: '{_short(o['observed_at']['quote'])}'")
         out.append(f"- waiting for a human reading: check {x['check']} on {x['claim']} revision {x['claim_revision']}, "
-                   f"event {_short(o['event'], 80)}: '{q}' (a model-assisted check writes no link)")
+                   f"{seen} (a model-assisted check writes no link)")
     return out
 
 
@@ -381,11 +385,14 @@ def place(store: GraphStore, c: dict) -> str:
 def registered_lines(store: GraphStore) -> list[str]:
     out = ["", "REGISTERED CLAIMS (where each stands in the process, a plain statement, no grade):"]
     cs = [c for c in sorted(store.nodes("Claim"), key=lambda n: n["id"]) if c["attrs"].get("registration") == defend.REGISTRATION]
+    kept_out = research_home.kept(store)
     for c in cs:
         d = newest_disposition(store, c["id"])
-        out.append(f"- {c['id']} revision {c['rev']}: {_short(c['attrs']['exact_claim'])}: {place(store, c)}"
+        hidden = c["id"] in kept_out
+        out.append(f"- {c['id']} revision {c['rev']}: {research_home.KEPT_OUT if hidden else _short(c['attrs']['exact_claim'])}: {place(store, c)}"
                    + (f"; newest disposition: {'confidence ' + repr(d['attrs']['confidence']) if d['attrs']['confidence'] else 'no confidence given'}, "
-                      f"his words '{_short(d['attrs']['quote'], 80)}' ({d['attrs']['path'].rsplit('/', 1)[-1]} lines "
+                      + ("" if hidden else f"his words '{_short(d['attrs']['quote'], 80)}' ")
+                      + f"({d['attrs']['path'].rsplit('/', 1)[-1]} lines "
                       f"{d['attrs']['line_start']}-{d['attrs']['line_end']}, recorded by {d['attrs']['reviewer']})" if d else ""))
     return out + ([] if cs else ["- No claim is registered."])
 

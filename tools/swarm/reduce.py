@@ -28,7 +28,7 @@ import json
 import re
 from decimal import Decimal, InvalidOperation
 
-from tools.kgraph import schema
+from tools.kgraph import research_home, schema
 from tools.kgraph.extract import claim_id
 from tools.kgraph.sources import code_stamp, link
 from tools.kgraph.store import GraphStore, sha
@@ -364,6 +364,11 @@ def synthesis(store: GraphStore, event_ids: list[str]) -> str:
         if e["type"] in ("SUPPORTS", "DERIVED_FROM", "EVALUATES", "CONTRADICTS"):
             key = e["src"] if e["type"] == "DERIVED_FROM" else e["dst"]
             ed_in.setdefault(key, []).append(e)
+    kept_out = research_home.kept(store)                                          # a marked claim is named by its id and its words are not given
+
+    def words(c: dict) -> str:
+        return research_home.KEPT_OUT if c["id"] in kept_out else c["attrs"]["text"]
+
     out = []
     for ev in event_ids:
         node = store.node(ev)
@@ -383,12 +388,12 @@ def synthesis(store: GraphStore, event_ids: list[str]) -> str:
             links += [e["id"] for e in store.edges("DERIVED_FROM") if e["src"] == c["id"]]
             evals = [e["src"] for e in ed_in.get(c["id"], []) if e["type"] == "EVALUATES"]
             kind = "an inference" if at["inference"] else "cells of " + str(at.get("cited_node"))
-            out.append(f"claim {c['id']} | {at['text']} | {kind} | confidence {at['confidence']}")
+            out.append(f"claim {c['id']} | {words(c)} | {kind} | confidence {at['confidence']}")
             out.append(f"    link {', '.join(sorted(links)) or 'none'} | evaluations {', '.join(sorted(evals)) or 'none'}")
             for e in ed_in.get(c["id"], []):
                 if e["type"] == "CONTRADICTS" and e["src"] in counters:
                     cc = counters[e["src"]]
-                    out.append(f"    contradicted by claim {cc['id']} | {cc['attrs']['text']} | "
+                    out.append(f"    contradicted by claim {cc['id']} | {words(cc)} | "
                                f"cells of {cc['attrs'].get('cited_node')} | link {e['id']}")
         if held:
             out.append("    held under the cutoff (kept in the graph, not sent): " + ", ".join(held))

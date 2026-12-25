@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.kgraph import context, extract, grounding, research_home, schema
+from tools.kgraph import context, defend, extract, grounding, research_home, schema, verify
 from tools.kgraph.sources import link, source_node
 from tools.kgraph.store import GraphStore
 
@@ -609,7 +609,8 @@ def test_the_mark_is_read_only_where_a_sessions_text_is_built_and_by_nothing_tha
     assert any(n.startswith("tools/decider/") for n in code) and "tools/kgraph/defend.py" in code
     assert {n for n, t in code.items() if MARK_NAMES.search(t)} == {
         "tools/kgraph/research_home.py",       # makes the mark
-        "tools/kgraph/context.py"}             # builds a session's text: the one reader
+        "tools/kgraph/context.py",             # builds a session's text
+        "tools/kgraph/grounding.py", "tools/kgraph/verify.py", "tools/swarm/reduce.py"}   # print claim words: a marked claim is named by its id
     assert {n for n, t in code.items() if re.search(r"\bMEMBER_OF\b", t)} == {
         "tools/kgraph/research_home.py", "tools/kgraph/schema.py",      # makes the mark; names the link type
         "tools/kgraph/ingest_det.py",                                  # writes a manifest's own links, reads none
@@ -621,6 +622,67 @@ def test_the_mark_is_read_only_where_a_sessions_text_is_built_and_by_nothing_tha
         "tools/token_test/trigger.py"}                                      # builds a text for the token test
     if Path(PLATFORM).exists():
         assert not [n for n, t in _program_files(Path(PLATFORM)).items() if MARK_NAMES.search(t) or re.search(r"\bMEMBER_OF\b", t)]
+
+
+# ---- reviewer run 1016: every other place that prints a claim's words asks the mark: a marked claim is named by its id and its words are not given ----
+KEPT_OUT = "kept out of a session's text; reachable by its id"
+
+
+def _mark_for_the_check(monkeypatch, store, *ids):
+    """change: kept() also answers these real claims with a mark's two fields (the real graph has no such claim marked); nothing else is changed."""
+    real = research_home.kept(store)
+    monkeypatch.setattr(research_home, "kept", lambda s: {**real, **{i: {"kept_for": "test_day", "kept_why": "change: marked for the check"} for i in ids}})
+
+
+def test_the_check_of_a_sentence_names_a_marked_claim_by_id_and_gives_none_of_its_words(world, marked):
+    store, dirs, root = world
+    kept_out = research_home.kept(store)
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    for cid in sorted(kept_out)[:3]:
+        res = grounding.check_text(store, claims[cid]["text"], dirs)
+        shown = [c["claim"] for c in res["supporting_candidates"]]
+        assert [c for c in shown if c in kept_out] == [] and res["candidates_not_shown"] == 0
+        lines = [o for o in res["what_was_observed"] if "marked claim(s) also match" in o]
+        assert len(lines) == 1 and cid in lines[0]
+        named = re.findall(r"claim:[\w-]+", lines[0])
+        assert set(named) <= set(kept_out) and int(lines[0].split()[0]) == len(named) == len(set(named))
+
+
+def test_the_list_of_registered_claims_names_a_marked_one_by_id_and_gives_none_of_its_words(live, monkeypatch):
+    store, dirs, root = live
+    one = sorted((c for c in store.nodes("Claim") if c["attrs"].get("registration") == defend.REGISTRATION), key=lambda n: n["id"])[0]
+    before = verify.registered_lines(store)
+    place = {"attrs": {"confidence": None, "quote": "change: his words", "path": "change: a file", "line_start": "change: first", "line_end": "change: last",
+                       "reviewer": "change: reviewer"}}
+    monkeypatch.setattr(verify, "newest_disposition", lambda s, c: place if c == one["id"] else None)   # change: a disposition is put on that one claim (the graph has none)
+    _mark_for_the_check(monkeypatch, store, one["id"])
+    after = verify.registered_lines(store)
+    mine = [l for l in after if l.startswith(f"- {one['id']} ")]
+    words = " ".join(one["attrs"]["exact_claim"].split())
+    assert len(mine) == 1 and KEPT_OUT in mine[0] and words not in mine[0] and "change: his words" not in mine[0] and "change: a file" in mine[0]
+    assert [l for l in after if l != mine[0]] == [l for l in before if not l.startswith(f"- {one['id']} ")]
+
+
+@pytest.mark.parametrize("which", ["the claim that contradicts", "the claim contradicted"])
+def test_the_open_conflicts_name_a_marked_claim_by_id_and_give_none_of_its_words(live, monkeypatch, which):
+    store, dirs, root = live
+    a, b = sorted((c for c in store.nodes("Claim") if c["attrs"].get("registration") == defend.REGISTRATION), key=lambda n: n["id"])[:2]
+    falsifier = b["attrs"]["falsifiers"][0]
+    edge = {"id": "change: a link", "src": a["id"], "dst": b["id"], "attrs": {"claim_revision": b["rev"], "check": "change: a check", "falsifier": falsifier}}
+    edges = store.edges
+    monkeypatch.setattr(store, "edges", lambda t=None: [edge] if t == "CONTRADICTS" else edges(t))   # change: one link and one waiting reading between two real claims
+    monkeypatch.setattr(verify, "waiting", lambda s: [{"check": "change: a check", "claim": b["id"], "claim_revision": b["rev"],
+                                                       "observation": {"event": "change: an event", "observed_at": {"quote": "change: observed words"}}}])
+    said, quoted = " ".join(a["attrs"]["text"].split()), " ".join(str(falsifier).split())
+    out = "\n".join(verify.conflicts_lines(store))
+    assert said in out and quoted in out and "change: observed words" in out
+    _mark_for_the_check(monkeypatch, store, (a if which == "the claim that contradicts" else b)["id"])
+    out = "\n".join(verify.conflicts_lines(store))
+    assert KEPT_OUT in out and a["id"] in out and b["id"] in out
+    if which == "the claim that contradicts":
+        assert said not in out and "change: observed words" in out
+    else:
+        assert said in out and quoted not in out and "change: observed words" not in out and "change: an event" not in out
 
 
 def test_a_reason_the_foot_does_not_know_is_still_counted_with_its_own_words(world, marked, monkeypatch):

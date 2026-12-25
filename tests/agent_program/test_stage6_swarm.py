@@ -25,7 +25,7 @@ from pathlib import Path
 import openpyxl
 import pytest
 
-from tools.kgraph import ingest_agent_runs
+from tools.kgraph import ingest_agent_runs, research_home
 from tools.kgraph.store import GraphStore, markets_data_root
 from tools.swarm import layers as L
 from tools.swarm import model as M
@@ -574,6 +574,23 @@ def test_one_check_that_raises_does_not_stop_the_others(real, root, worker_read,
 def test_a_check_for_a_document_claim_is_kept_as_a_task():
     pytest.skip("no real refute answer names a document claim (a claim without `about`), so the refusal has no real "
                 "record to be checked on; no check is made up for it")
+
+
+def test_synthesis_names_a_marked_claim_by_id_and_gives_none_of_its_words(real, root, worker_read, refute_read, tmp_path, monkeypatch):
+    sc = _loaded(real, root, worker_read, tmp_path)
+    F.load_refute_result(sc, refute_read, RUN_ID, R.review_set(sc, [EVENT], 0.7))
+    before = R.synthesis(sc, [EVENT])
+    claims = {c["id"]: c["attrs"] for c in sc.nodes("Claim") if c["attrs"].get("about") == EVENT}
+    one = R.review_set(sc, [EVENT], 0.7)[0]
+    others = sorted(c for c in claims if claims[c].get("counter_to") and f"contradicted by claim {c} |" in before)
+    marked = [one] + others
+    # change: kept() answers these real claims of the event with a mark; nothing else is changed
+    monkeypatch.setattr(research_home, "kept", lambda s: {c: {"kept_for": "test_day"} for c in marked})
+    text = R.synthesis(sc, [EVENT])
+    for c in marked:
+        assert c in text and claims[c]["text"] not in text
+    assert text.count("kept out of a session's text; reachable by its id") >= len(marked)
+    assert all(claims[c]["text"] in text for c in re.findall(r"^claim (claim:[0-9a-f]+) \|", text, re.M) if c not in marked)
 
 
 def test_synthesis_names_only_that_events_claims(real, root, worker_read, refute_read, tmp_path):

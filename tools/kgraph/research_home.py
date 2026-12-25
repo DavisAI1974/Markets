@@ -3,7 +3,9 @@
 EVERY CLAIM THAT CARRIES A FIGURE OF TRADE DAY 2023-10-18, THE TEST, IS KEPT OUT of the text built from the graph; it stays in the graph, addressable by its
 id. It is MARKED: one MEMBER_OF link from the claim to the one research file's document node (`ALL_RESEARCH_IN_ONE_PLACE.md`, the Source node), with the
 reason in words. `grounding` still follows a marked claim to its file and line; the text does not write it as a line and says at its foot how many it left out
-of each document. Nothing else reads the mark: no piece, rule, option or finding is taken away from what a decider is offered. NO RESULT MARK IS WRITTEN: no
+of each document. Every other place
+that prints a claim's words asks the mark too (`grounding text`, the synthesis of events, the lists of registered claims and of open conflicts) and names a marked
+claim by its id. Nothing else reads the mark: no piece, rule, option or finding is taken away from what a decider is offered. NO RESULT MARK IS WRITTEN: no
 rule on digits decides that a claim's result is held in the one file; a research result stays in a text as well as in the one file.
 
 WHICH CLAIMS, asked of EVERY claim of the graph, whoever said it (his words too) and whatever its kind:
@@ -52,6 +54,7 @@ WORK = "tasks/family-research-20261022/research-union-current"
 HOME = f"{WORK}/ALL_RESEARCH_IN_ONE_PLACE.md"
 RULE = "trade day 2023-10-18, the test: kept out of a session's text (Greg, 2026-12-25: only these claims are marked, no result mark is written)"
 KEPT_IN = "ALL_RESEARCH_IN_ONE_PLACE.md"
+KEPT_OUT = "kept out of a session's text; reachable by its id"      # what every other printer of claim words says in their place
 
 # trade day 2023-10-18, the test, in the forms it is written in (with its list forms: "Oct 2, 3, 17 and 18", "2023-10-02, -03, -17, -18")
 TEST_DAY = re.compile(r"2023-10-18|20231018|\bOct(?:ober)?\.?[ -]*18(?:th)?\b|\b18[ -]+Oct(?:ober)?\b|(?<![\d-])10-18(?![\d-])|(?<![\d/])10/18(?![\d/])|\bthe 18th\b"
