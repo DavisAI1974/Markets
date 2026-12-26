@@ -5,7 +5,8 @@ Greg's go (2026-12-26, forty-fifth session: "Take recommendations and you have m
 the look-ahead table and the join table. WHAT IS BUILT IS SAID, BEFORE ANY JOINED RESULT EXISTED, ON ONE PAGE: markets-data
 `tasks/family-research-20261022/research-union-current/the-bigger-swings-step-6-part-2-s45/THE_OPTIONS_OF_STEP_6_PART_2_20261226.md`
 (third writing, commit acd5f29934da76aa91c8bfafa7dd48de3caf1ba3). This program builds that page ONE way and adds nothing to
-it. HOW IT IS READ (his words): no right or wrong, only why and how; "We want explains it"; nothing dropped or ranked;
+it BUT ONE GROUP of what came after the ride exit's close, which the page does not name: 'the close itself stood below the
+bail level' (so that no line is left without a group). HOW IT IS READ (his words): no right or wrong, only why and how; "We want explains it"; nothing dropped or ranked;
 "Anything that goes further is better". So this program COUNTS NOTHING AS RIGHT OR WRONG AND DRAWS NO LINE: every start,
 bail, hold and way out is an OPTION with its record, never a gate.
 
@@ -162,7 +163,7 @@ OWN = [   # (name, what, known)
     ("other_kinds_at_this_print_side_and_bail_level", "the other kinds of start that share this start print, side and bail level (two "
                                                       "kinds at one print are two lines, and each names the other); empty where none", AT_THE_START),
     ("first_seen_position_on_tape", "FIRST SEEN, the first of the start's two times: where the last piece of its pattern first stood on "
-                                    "the tape. The low's print for 'at the low' and 'above'; the higher low's print for 'higher'; for "
+                                    "the tape. The low's print for 'at the low' and 'above'; for 'higher' the higher low's print, THE FIRST print at the dip's lowest price; for "
                                     "'back' the first print at the deepest price of the stay below of the earliest low", AT_THE_START),
     ("first_seen_received_ns", "its received time", AT_THE_START),
     ("seconds_from_first_seen_to_known", "seconds from first seen to the start print (0 for 'at the low')", AT_THE_START),
@@ -217,7 +218,10 @@ PER_OUT = [   # for each way out
                                          "origin, in price steps, the trade's way counted up (empty where either is empty). IT IS NOT A "
                                          "TRADE'S RESULT: a trade opened by taking at the other-side quote stands lower by the gap at the origin", AT_ITS_EVENT_END),
     ("_other_quote_steps_from_the_origin", "the other-side quote's change, read the same way", AT_ITS_EVENT_END),
-    ("_result", "the own-side quote's change in one of five groups: " + "; ".join(repr(w) for w in RESULTS), AT_ITS_EVENT_END),
+    ("_result", "the own-side quote's change in one of five groups: " + "; ".join(repr(w) for w in RESULTS) + ". IT IS NOT A TRADE'S RESULT "
+                "(see `_own_quote_steps_from_the_origin`). A line that closed AT the origin (the quote bail's 'no life at the quote', the "
+                "guard's quote form 'closed at the origin') carries 'unchanged' here by what it is; the receipt's counts by this change "
+                "leave those lines out and count them apart, so a count of the raw column holds more 'unchanged' than the receipt", AT_ITS_EVENT_END),
     ("_line20", "the 20-second line at the closing tick", AT_ITS_TICK),
     ("_line60", "the 60-second dipole at the closing tick", AT_ITS_TICK),
     ("_seconds_from_the_origin", "HOW LONG, SIDE BY SIDE: seconds from the origin to the closing tick", AT_ITS_TICK),
@@ -721,7 +725,10 @@ HOW_THE_COUNTS_ARE_NAMED = {
                                "inside several swings counted in each. It is a record of RIDES, not of trades: a swing is a low's ride whether "
                                "or not a start was taken there, and two touches of one low are two swings. The ride exit also speaks at a print "
                                "at the same price as the print before and at a print below the bail level; those are on the trades' own lines "
-                               "and are not in this record. 'A new high of the ride came' is read from two columns of that table: the print is "
+                               "and are not in this record. THE TWO HOLDS (H1, H2) HAVE A RECORD ONLY HERE, ON THE RIDES: the join table "
+                               "holds no column of a hold, so a hold at a print at the same price as the print before is counted NOWHERE "
+                               "(the options page's sentence that puts H2 at a repeated price on the trades' own lines is not so, and is "
+                               "not to be copied). 'A new high of the ride came' is read from two columns of that table: the print is "
                                "neither the swing's peak nor after it; the peak of a swing whose low never broke is its peak by the trade "
                                "day's end only, and is counted apart",
 }

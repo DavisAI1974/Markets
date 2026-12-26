@@ -159,10 +159,15 @@ def test_every_distinct_start_by_a_plain_pass_over_the_placed_lows_table(made):
 @there
 def test_the_print_bail_and_the_quote_bail_are_the_lows_tables_own_and_bail_3_and_the_clocks_bail_2_are_step_5s(made):
     """The second method for four things on EVERY line: the placed tables of two other checked programs. Every low a line
-    stands for gives the same print bail and quote bail; a line at the low holds step 5's bail 3 and, beside its tick,
-    step 5's bail 2 by the clock (step 5 reads from the entry, this table from the origin: on a line that is a start no
-    print between the two stands below the level)."""
+    stands for gives the same print bail and quote bail. EVERY KIND holds step 5's bail 3 and, beside its tick, step 5's
+    bail 2 by the clock, taken from THE LOW THE BAIL LEVEL IS THE PRICE OF: the earliest low for the three kinds under the
+    low, and for 'higher' under the higher low and for 'back' the low printed where the start was first seen (step 5 reads
+    from that low's entry, this table from the origin: on a line that is a start no print between the two stands below the
+    level). THE HANDOVER is made again on every line from the written closes of bail 2, bail 3 and the exit state and the
+    first tick the dipole was with the trade: a bail closes it only STRICTLY BEFORE that tick."""
     c, lows, step5 = made["c"], made["lows"], made["step5"]
+    low_at = {(lows["direction"][i], lows["print_position_on_tape"][i]): i for i in range(len(lows["low_line"]))}
+    assert len(low_at) == len(lows["low_line"])
     held = collections.Counter()
     for n in range(len(c["trade_line"])):
         prefix = KIND_PREFIX[c["kind"][n]]
@@ -175,21 +180,35 @@ def test_the_print_bail_and_the_quote_bail_are_the_lows_tables_own_and_bail_3_an
             assert same(c["bq_position_on_tape"][n], lows[f"{prefix}_quote_bail_position_on_tape"][i]), (n, i)
         assert (c["b1"][n] == SW.OPEN) == empty(c["b1_position_on_tape"][n]) and (c["bq"][n] == SW.OPEN) == empty(c["bq_position_on_tape"][n])
         assert (c["bq"][n] == SW.NO_LIFE) == (c["bq_position_on_tape"][n] == c["origin_position_on_tape"][n])
-        if prefix == "at_the_low":
+        if prefix in ("higher_under_the_higher_low", "back"):       # the low whose price is the bail level: printed where the start was first seen
+            i = low_at[(c["direction"][n], c["first_seen_position_on_tape"][n])]
+            assert int(round(lows["low_price"][i] * PS.STEPS_PER_DOLLAR)) == int(round(c["bail_level_price"][n] * PS.STEPS_PER_DOLLAR)), n
+        else:
             i = c["earliest_low_line"][n]
-            assert same(c["b3_print_position_on_tape"][n], step5["bail3_print_position_on_tape"][i] if step5["bail3_fired"][i] else None), n
-            assert same(c["b2_by_the_clock_received_ns"][n], step5["bail2_received_ns"][i] if step5["bail2_fired"][i] else None), n
-            held["at the low"] += 1
+        assert same(c["b3_print_position_on_tape"][n], step5["bail3_print_position_on_tape"][i] if step5["bail3_fired"][i] else None), n
+        assert same(c["b2_by_the_clock_received_ns"][n], step5["bail2_received_ns"][i] if step5["bail2_fired"][i] else None), n
+        held[c["kind"][n]] += 1                                    # every kind, "at the low" among them
         # what must hold between the ways out, whatever the tape
         place = {name: c[f"{name}_position_on_tape"][n] for name in SW.OUT_NAMES}
         later = lambda a, b: empty(place[a]) or (not empty(place[b]) and place[b] <= place[a])
         assert later("b1", "x3p") and later("bq", "x3q") and later("b2", "b1") and later("b3", "b1") and later("j2", "j1")
         three = [place[x] for x in ("b2", "b3", "x1") if not empty(place[x])]
         assert same(place["j1"], min(three) if three else None)
+        came = c["dipole_first_with_position_on_tape"][n]            # the handover, made again from the written columns
+        before = {x: place[x] for x in ("b2", "b3") if not empty(place[x]) and (empty(came) or place[x] < came)}
+        if before:
+            tick = min(before.values())
+            spoke = " and ".join(SW.SPOKE[x] for x in ("b2", "b3") if before.get(x) == tick)
+        else:
+            tick, spoke = place["x1"], "" if empty(place["x1"]) else SW.SPOKE["x1"]
+        assert same(place["j2"], tick) and c["j2_spoke"][n] == spoke, (n, place, came, c["j2_spoke"][n])
+        held["the handover closed by a bail before the dipole came over"] += bool(before)
+        held["a bail on the very tick the dipole came over"] += any(not empty(place[x]) and not empty(came) and place[x] == came for x in ("b2", "b3"))
         if not empty(c["b2_by_the_clock_seconds_before_the_tick"][n]):
             assert c["b2_by_the_clock_seconds_before_the_tick"][n] >= 0
         assert empty(place["b2"]) or not empty(c["b2_by_the_clock_received_ns"][n])
-    assert held["at the low"] > 1000
+    assert held["at the low"] > 1000 and all(held[kind] > 500 for kind in SW.KINDS.values())
+    assert held["the handover closed by a bail before the dipole came over"] > 1000
     print("\nlines held against the placed tables:", dict(held))
 
 
@@ -440,6 +459,23 @@ def test_every_column_says_when_it_is_known_and_the_counts_are_the_tables_own(ma
     assert receipt["files"][name] == dict(lines=len(c["trade_line"]), columns=len(SW.NAMES), sha256=hashlib.sha256((out / name).read_bytes()).hexdigest())
     assert receipt["place"] == SW.PLACE == "afterwards/swing-trades/" and receipt["trade_day"] == DAY and receipt["provisional_and_gross"] is True
     assert SW.KNOWN["x2_then"] == SW.AFTERWARDS and all(SW.KNOWN[f"{x}_own_quote_steps_from_the_origin"] == SW.AT_ITS_EVENT_END for x in SW.OUT_NAMES)
+    # THE EARLIEST LABEL IS PINNED, NAME BY NAME: a column said known at the start print's own tick is one of these and no other
+    # (each is made from the start print, the prints before it, or the earliest low's own print and the way into it)
+    assert {x for x in SW.NAMES if SW.KNOWN[x] == SW.AT_THE_START} == {
+        "trade_day", "kind", "direction", "start_print_position_on_tape", "start_print_number", "start_received_ns", "start_price", "bail_level_price",
+        "start_steps_from_the_bail_level", "low_lines", "lows_it_stands_for", "earliest_low_line", "other_kinds_at_this_print_side_and_bail_level",
+        "first_seen_position_on_tape", "first_seen_received_ns", "seconds_from_first_seen_to_known", "prints_in_the_20_seconds_up_to_the_start",
+        "prints_in_the_60_seconds_up_to_the_start", "start_earlier_lows_unbroken", "start_earlier_lows_unbroken_distinct_prices",
+        "start_earlier_lows_unbroken_the_trades_own", "start_steps_above_the_trade_days_low_so_far", "start_place_in_the_trade_days_range_so_far",
+        "low_level_size_before_the_print", "low_seconds_of_the_way_in", "low_steps_of_the_way_in"}
+    # and the next: known at the origin, the last row of the start print's own exchange event
+    assert {x for x in SW.NAMES if SW.KNOWN[x] == SW.AT_THE_ORIGIN_KNOWN} == {
+        "origin_position_on_tape", "origin_received_ns", "no_start", "origin_best_bid", "origin_best_ask", "origin_own_quote_steps_from_the_bail_level",
+        "origin_other_quote_steps_from_the_bail_level", "origin_own_quote_size", "origin_other_quote_size", "origin_line20", "origin_line60",
+        "seconds_left_in_the_trade_day", "low_level_at_the_event_end", "low_level_size_at_the_event_end", "dipole_with_at_the_origin"}
+    assert all(SW.KNOWN[x] != SW.AT_THE_START for x in SW.NAMES if x.startswith("origin_"))
+    said = receipt["how_the_counts_are_named"]["the record of the holds"]
+    assert "THE TWO HOLDS (H1, H2) HAVE A RECORD ONLY HERE" in said and "counted NOWHERE" in said
     lines = range(len(c["trade_line"]))
     for direction in SIGN:
         for kind in SW.KINDS.values():
