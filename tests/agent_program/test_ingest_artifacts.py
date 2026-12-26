@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -192,6 +193,85 @@ def test_codex_branch_artifact_from_the_remote_ref(world):
                  "that ref's tip, and needs the ref to be there (fetched by whoever may fetch)")
     n = world["store"].node("artifact:paper-trading-platform:codex-branch")
     assert n["attrs"]["head"] == tip and n["attrs"]["branch"] == CODEX
+
+
+# The text rule of step (b) was narrowed (reviewer 1021's read, run 1009's red check): a commit is claimed only where a
+# repository word stands directly before it or before the list it is in. BEFORE_THE_NARROWING is the program as it stood
+# (Markets), read with git; RECORD_OF_THE_NARROWING the record both rules are read on (markets-data). Every token the old
+# rule credited and no field of its run holds, that the new rule does not credit, is named here, run by run: nothing
+# falls away unseen. A token that is no commit (a date, a branch's id, a paper run's id) is named too.
+BEFORE_THE_NARROWING = "b157f32"
+RECORD_OF_THE_NARROWING = "fa6d6962"
+FALLS_AWAY = {
+    30: "d2f8f826",
+    37: "1696206142",
+    77: "9637393",
+    78: "0ac78691",
+    80: "53d46c9",
+    84: "0ac78691",
+    89: "0ac78691",
+    106: "0ac78691",
+    114: "ef55c31",
+    128: "cd9c7fd",
+    130: "74006f2",
+    137: "931b2b3",
+    147: "b12d8ef",
+    185: "20261124",
+    192: "20261124 557a3b0 a3b0687",
+    194: "20261124 8715471 f9b1920",
+    195: "0abcb7d 20261124",
+    212: "20261124 3336512 6d8a1d9",
+    213: "20261124 4f0757c d2715be",
+    221: "a6a4213",
+    242: "036ed57524584afdaeb0bc60be6aaa71 20261124 7a0230c 7abbc2e 90468471 9313f7f db94e6f dca205b dcbf7dd",
+    248: "20261124",
+    252: "20261124",
+    287: "20261124 23444fd",
+    289: "20261124",
+    294: "20261124 fbe40a3",
+    298: "20261124",
+    321: "20261124 9ac0ea5",
+    327: "20261124 2e522b3 3947029 7484932 9e56eca a20374e c19f5b3 e2910a0",
+    468: "c5cab97",
+    470: "ce6deb7",
+    491: "8920669 bdb2c55",
+    560: "6549e44",
+    916: "1a96302",
+    918: "11cb895",
+    919: "d7fe0a7",
+    995: "20261124 2a84c8f",
+    1009: "43bd591 ff20103",
+    1013: "43bd591",
+}
+
+
+def test_what_the_narrowed_text_rule_no_longer_credits_is_named_run_by_run():
+    old_src = subprocess.run(["git", "-C", str(MARKETS), "show", f"{BEFORE_THE_NARROWING}:tools/kgraph/ingest_artifacts.py"],
+                             capture_output=True, text=True, check=True).stdout
+    old = types.ModuleType("tools.kgraph._ingest_artifacts_before")
+    old.__package__ = "tools.kgraph"
+    exec(compile(old_src, "before", "exec"), old.__dict__)
+    gone, added = {}, {}
+    for n, (_, d) in ingest_artifacts.run_lines(data_root(), RECORD_OF_THE_NARROWING).items():
+        if not ingest_artifacts._is_builder(d):
+            continue
+        text = str(d.get("outcome") or "")
+        was, is_ = old._claimed_tokens(text), ingest_artifacts._claimed_tokens(text)
+        held = [s for _, s in ingest_artifacts._field_tokens(d)]          # step (a) credits these whatever the text says
+        lost = {t for t in was - is_ if not any(t.startswith(h) or h.startswith(t) for h in held)}
+        if lost:
+            gone[n] = " ".join(sorted(lost))
+        if is_ - was:
+            added[n] = is_ - was
+    assert added == {} and gone == FALLS_AWAY
+
+
+def test_a_commit_a_run_only_mentions_is_not_claimed_and_a_list_behind_the_repository_word_is():
+    runs = ingest_artifacts.run_lines(data_root(), RECORD_OF_THE_NARROWING)
+    claimed = lambda n: ingest_artifacts._claimed_tokens(str(runs[n][1].get("outcome") or ""))
+    assert "ff20103" in str(runs[1009][1]["outcome"]) and not claimed(1009) & {"ff20103", "43bd591"}
+    assert {"923a016", "2fc12c7", "3a98333"} <= claimed(121)          # a list, each with its note in brackets
+    assert {"dfb5879", "313c7da", "d7962d0", "643ca97"} <= claimed(128) and "cd9c7fd" not in claimed(128)
 
 
 def test_authoring_run_from_a_field_in_the_real_record(world):

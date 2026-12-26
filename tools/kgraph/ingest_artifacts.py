@@ -13,8 +13,9 @@ WHO MADE AN ARTIFACT (`authorship`): the first of these four that holds, never g
   field              exactly one run's newest line names the commit in `code_commit`, `data_commits`
                      or `commits` (items "repo:sha" or {"repo","sha"})
   outcome text of a builder   exactly one run whose agent is the builder names the commit's first 7
-                     characters as a whole token in its `outcome` text. A commit named in a `task`
-                     text, or by a reviewer, scout or auditor, is not authorship: they read it.
+                     characters as a whole token in its `outcome` text, with a repository word directly
+                     before it or before the list it is in. A commit the text only mentions, one named
+                     in a `task` text, or by a reviewer, scout or auditor, is not authorship.
   the main session's commits  the commit is in markets-data, carries a Claude-Session line of a
                      session of the record, and its committer time lies inside that session's span.
                      The span is read from each run's NEWEST line (a correcting line replaces the start it
@@ -138,29 +139,33 @@ def _field_tokens(d: dict) -> list:
     return [(r, s) for r, s in out if s]
 
 
-# Step (b): a builder's outcome text credits the run with a commit only when it CLAIMS the commit as the run's
-# own work. The words are those the main session's outcome texts use (read from the real record). A commit the
-# text merely names (a fact measured, another run's commit, a commit the main session made) is not claimed.
-CLAIM_WORDS = ("committed", "pushed", "on github from it")                  # "committed and pushed", "Pushed before the stop"
+# Step (b): a builder's outcome text credits the run with a commit only where it names the commit as the run's own:
+# a repository word standing DIRECTLY before the commit, or before a list of commits ("Markets 06ced22, 890c18e"). A
+# list goes on over ",", "and", "then" and "to", each commit with or without a note in brackets; any other words end it.
+# A commit the text only mentions ("the platform at 43bd591 holds a fourth commit ff20103") is not claimed. The words
+# are those the main session's outcome texts use (read from the real record); the fields of the line are step (a).
 CLAIM_LEADS = ("markets", "markets-data", "paper-trading-platform", "platform")   # "Markets 06ced22, 890c18e", "platform 227f4dd"
 NOT_ITS_OWN = ("main session", "measured", "changed", "none of")           # a clause that says someone else made it, or reports a fact
 NO_COMMIT = ("no commit", "before any commit", "nothing committed", "nothing was committed")   # the run made no commit: nothing is claimed
 
 
+_HASH = r"`?(?<![0-9A-Za-z])([0-9a-f]{7,40})(?![0-9A-Za-z])`?"
+_FIRST_RE = re.compile(r"(?<![\w-])(?i:%s)\s+%s" % ("|".join(map(re.escape, CLAIM_LEADS)), _HASH))
+_NEXT_RE = re.compile(r"(?:\s*\((?:[^()]|\([^()]*\))*\))?(?:\s*,\s*(?:and\s+|then\s+)?|\s+(?:and|then|to)\s+)" + _HASH)
+
+
 def _claimed_tokens(text: str) -> set:
-    """The hex tokens of an outcome text that the run claims as its own commits (see CLAIM_WORDS)."""
-    low = text.lower()
-    if any(w in low for w in NO_COMMIT):
+    """The hex tokens of an outcome text that the run claims as its own commits (see CLAIM_LEADS)."""
+    if any(w in text.lower() for w in NO_COMMIT):
         return set()
     out = set()
     for seg in re.split(r"\.\s|\n", text):
-        sl = seg.lower()
-        if any(w in sl for w in NOT_ITS_OWN):
+        if any(w in seg.lower() for w in NOT_ITS_OWN):
             continue
-        for m in HEX_RE.finditer(seg):
-            before = sl[:m.start()]
-            if any(w in before for w in CLAIM_WORDS) or re.search(r"(?<![\w-])(%s)\s" % "|".join(map(re.escape, CLAIM_LEADS)), before):
+        for m in _FIRST_RE.finditer(seg):
+            while m:
                 out.add(m.group(1))
+                m = _NEXT_RE.match(seg, m.end())
     return out
 
 
