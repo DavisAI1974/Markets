@@ -21,7 +21,7 @@ from tools.kgraph import context, extract, ingest_agent_runs, ingest_artifacts
 from tools.kgraph.ingest_agent_runs import RUNS_FILE
 from tools.kgraph.store import GraphStore
 
-from .realrecords import data_root, graph_at_commit
+from .realrecords import data_root, graph_at_commit, scratch_markets_data
 
 MARKETS = Path(__file__).resolve().parents[2]
 PLATFORM = Path("/home/user/paper-trading-platform")
@@ -343,6 +343,30 @@ def test_a_commit_the_listed_log_does_not_hold_keeps_its_own_session_line(world)
 
 
 EARLIER_RECORD = "b0c1f81"      # a markets-data commit: the record as it stood there, read with git
+
+
+def test_a_run_plan_committed_between_the_two_reads_of_the_log_does_not_stop_the_snapshot(tmp_path, monkeypatch):
+    """`read_snapshot` reads markets-data's log twice (every commit, then the commits that added a run plan): both at one
+    commit, resolved once, so a plan committed in between is in neither."""
+    d = scratch_markets_data(tmp_path, CORRECTED_RECORD, (RUNS_FILE, f"{ingest_artifacts.PAPER_REL}/run-plans",
+                                                          f"{ingest_artifacts.PAPER_REL}/tickets-44-20261124"))
+    plans, real, added = d / ingest_artifacts.PAPER_REL / "run-plans", ingest_artifacts.git, []
+
+    def git_then_a_commit(repo, *args):
+        out = real(repo, *args)
+        if args[0] == "log" and "--diff-filter=A" not in args and not added and str(repo) == str(d):
+            # change: the real plan of run 993 under a number no run has, committed in the scratch clone with a real session line
+            (plans / "run-9999.json").write_bytes((plans / "run-0993.json").read_bytes())
+            git(d, "read-tree", "HEAD")
+            git(d, "add", "--", f"{ingest_artifacts.PAPER_REL}/run-plans/run-9999.json")
+            git(d, "-c", "user.name=scratch", "-c", "user.email=scratch@example.invalid", "commit", "-q", "-m",
+                "a plan\n\nClaude-Session: https://claude.ai/code/session_017eY1WPWdR2YNJdoTKdkycA")
+            added.append(git(d, "rev-parse", "HEAD"))
+        return out
+
+    monkeypatch.setattr(ingest_artifacts, "git", git_then_a_commit)
+    snap = ingest_artifacts.read_snapshot(d, {"markets-data": str(d)})
+    assert added and added[0] != git(d, "rev-parse", "HEAD~1") and snap["sessions"]      # the commit landed
 
 
 def test_the_same_rule_holds_on_the_record_read_at_an_earlier_commit(world):

@@ -226,14 +226,16 @@ def read_snapshot(data_root, dirs: dict, data_rev=None) -> dict:
     snap = {"read_at": now(), "runs": runs, "files": [], "heads": [], "skipped": [], "info": {}, "commits": {}}
     mdlog = {}
     if "markets-data" in dirs:
-        for chunk in git(dirs["markets-data"], "log", data_rev or "HEAD", "--format=%H%x00%cI%x00%B%x01").split("\x01"):
+        # HEAD is resolved once, for both logs: a commit that lands between them is in neither, not in the second alone
+        md_at = data_rev or git(dirs["markets-data"], "rev-parse", "HEAD")
+        for chunk in git(dirs["markets-data"], "log", md_at, "--format=%H%x00%cI%x00%B%x01").split("\x01"):
             if chunk.strip():
                 h, t, m = chunk.strip().split("\x00", 2)
                 found = SESSION_RE.findall(m)
                 mdlog[h] = (t, found[-1] if found else None)
     planned: dict = {}      # session -> the times of its own commits that added a run plan
     if "markets-data" in dirs:
-        for h in git(dirs["markets-data"], "log", data_rev or "HEAD", "--diff-filter=A", "--format=%H", "--",
+        for h in git(dirs["markets-data"], "log", md_at, "--diff-filter=A", "--format=%H", "--",
                      f"{PAPER_REL}/run-plans/run-*.json").split():
             t, sid = mdlog[h]
             if sid and _time(t):
