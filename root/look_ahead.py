@@ -62,7 +62,7 @@ from pathlib import Path
 
 import numpy as np
 
-from crypto_ng import tick
+from crypto_ng.tick import line as line_of_the_reads, reads as reads_of_a_line      # the two line functions, exactly as they are; nothing else of that package
 from . import checks
 from . import leg_renders as LR
 from . import price_swings as PS
@@ -280,15 +280,16 @@ def the_lines(rows_folder: Path, day: str, r: dict, closes: int, upto=None) -> d
     s_recv, s_buy, s_size, s_position = t_recv[sided], side[sided] == BOUGHT, size[sided], t_position[sided]
     until = max(closes, int(r["received"][-1]) + 1) if upto is None else int(r["received"][-1]) + 1
     out = {}
-    for name, file, span in (("line_20s", "crypto-ng-tick-line-20s", tick.LINE_NS), ("line_60s", "crypto-ng-tick-lean-60s", tick.LEAN_NS),
-                             ("flow_300s", None, FLOW_SECONDS * tick.NS)):
-        made = tick.reads(s_recv, s_buy, s_size, span, until)
+    (file_60, seconds_60), (file_20, seconds_20) = LR.LINES["dipole"], LR.LINES["exhaustion"]      # the stored lines' own files and spans
+    for name, file, seconds in (("line_20s", file_20, seconds_20), ("line_60s", file_60, seconds_60), ("flow_300s", None, FLOW_SECONDS)):
+        span = seconds * NS_PER_SECOND
+        made = reads_of_a_line(s_recv, s_buy, s_size, span, until)
         made = {key: np.asarray(made[key], np.int64) for key in ("moment", "trade", "bought", "sold")}
-        flow, quiet = tick.line(made["bought"], made["sold"])
+        flow, quiet = line_of_the_reads(made["bought"], made["sold"])
         if file is None:
-            again = tick.recount(s_recv, s_buy, s_size, span, made)
+            again = _counted_again(s_recv, s_buy, s_size, span, made)
             checks.need(np.array_equal(again[0], made["bought"]) and np.array_equal(again[1], made["sold"]),
-                        "the flow over 300 seconds differs from its recount (running totals and two look-ups on the clock)")
+                        "the flow over 300 seconds differs from its second count (running totals and two look-ups on the clock)")
         elif upto is None:
             stored = LR.table(folder / f"{file}-{day}.parquet", ["moment_received_ns", "bought", "sold", "nothing_traded"])
             checks.need(np.array_equal(made["moment"], np.array(stored["moment_received_ns"], np.int64))
@@ -296,11 +297,22 @@ def the_lines(rows_folder: Path, day: str, r: dict, closes: int, upto=None) -> d
                         and np.array_equal(made["sold"], np.array(stored["sold"], np.int64))
                         and np.array_equal(quiet, np.array(stored["nothing_traded"], bool)),
                         f"the stored {file} is not what crypto_ng.tick makes from the stored tape trades")
-        out[name] = dict(moment=made["moment"], position=np.where(made["trade"] != tick.NONE, s_position[np.maximum(made["trade"], 0)], NO)
+        out[name] = dict(moment=made["moment"], position=np.where(made["trade"] >= 0, s_position[np.maximum(made["trade"], 0)], NO)
                          if len(s_position) else np.full(len(flow), NO), side=np.where(quiet, 0, np.sign(flow)).astype(np.int8),
                          turn=_turn(flow, quiet), reads=int(len(flow)), value=flow, quiet=quiet)
     out["prints"] = dict(position=t_position, received=t_recv, steps=np.round(price * PS.STEPS_PER_DOLLAR).astype(np.int64))
     return out
+
+
+def _counted_again(received: np.ndarray, is_buy: np.ndarray, size: np.ndarray, span: int, made: dict) -> tuple:
+    """A second count of the size bought and sold at every read, from running totals and two look-ups on the clock: at a
+    trade's read every sided trade up to and including it, at a read of trades leaving every one received up to that
+    moment; less, at both, every one received `span` or more before the read's moment."""
+    bought = np.r_[0, np.cumsum(np.where(is_buy, size, 0))]
+    sold = np.r_[0, np.cumsum(np.where(is_buy, 0, size))]
+    through = np.where(made["trade"] >= 0, made["trade"] + 1, np.searchsorted(received, made["moment"], "right"))
+    gone = np.searchsorted(received, made["moment"] - span, "right")
+    return bought[through] - bought[gone], sold[through] - sold[gone]
 
 
 def the_readings(r: dict, lines: dict) -> dict:
@@ -755,7 +767,8 @@ def write(day: str, w: dict, out: Path, began: float = None) -> dict:
         reads_of_the_lines={name: lines[name]["reads"] for name in ("line_20s", "line_60s", "flow_300s")},
         the_lines_made_again="the 20-second and the 60-second line were made again from the stored tape trades by crypto_ng.tick.reads and "
                              "crypto_ng.tick.line and equal the stored ones read for read; the flow over 300 seconds is those two functions with "
-                             "a span of 300 seconds, and equals its recount",
+                             "a span of 300 seconds, and equals a second count made here; nothing else of that package is used (no turn amount, no "
+                             "wait, no fee setting, none of its trades)",
         moves={kind: dict(lines=int(moves[kind]["n"]), places_with_no_quote_or_price=moves[kind]["empty_places"]) for kind in KINDS},
         times_each_reading_came_over={name: int(len(w["came"][name]["_side"])) for name in READINGS},
         files=files, columns_of_the_moves_table=[dict(name=n, what=t, known=k, holds=h) for n, t, k, h in MOVES_COLUMNS],
