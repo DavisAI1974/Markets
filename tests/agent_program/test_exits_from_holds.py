@@ -14,6 +14,10 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from tools.decider.exits_from_holds import PIECE_COLUMNS, TRADE_COLUMNS  # noqa: E402
+
 KEPT = (Path(os.environ.get("MARKETS_DATA", "/home/user/markets-data"))
         / "paper-trading" / "13dd4a06e157480988cb1aa6a07a76b2")
 LINE_PIECE = "line_against_the_trade_once_the_dipole_is_with (exit)"
@@ -141,6 +145,31 @@ def test_the_line_of_every_trade_and_piece(made, again):
     assert receipt["rows"] == again["total"] and receipt["trades"] == len(again["rows"])
     assert sorted(receipt["piece_names"]) == sorted(names)
     assert {n: list(c.values()) for n, c in receipt["by_piece_name"].items()} == counts
+
+
+def test_the_header_row_of_each_table(made):
+    for name, columns in (("exits-first-close-by-trade.csv", TRADE_COLUMNS),
+                          ("exits-first-close-by-trade-and-piece.csv", PIECE_COLUMNS)):
+        with open(made[0] / name, newline="", encoding="utf-8") as f:
+            assert next(csv.reader(f)) == list(columns)
+
+
+def test_a_sha256_that_differs_fails_and_nothing_is_written(tmp_path):
+    if not KEPT.is_dir():
+        pytest.skip(f"the kept run is not on this machine: {KEPT}")
+    run = tmp_path / "run"
+    run.mkdir()
+    for path in [KEPT / "start.json", *KEPT.glob("holds.jsonl.gz*")]:
+        (run / path.name).symlink_to(path)
+    text = (KEPT / "FILES.json").read_text(encoding="utf-8")
+    sha = next(f["sha256"] for f in json.loads(text)["files"] if f["file"] == "holds.jsonl.gz")
+    changed = ("0" if sha[0] != "0" else "1") + sha[1:]
+    assert text.count(sha) == 1
+    (run / "FILES.json").write_text(text.replace(sha, changed), encoding="utf-8")
+    done = run_program(run, tmp_path / "out")
+    assert done.returncode != 0
+    assert f"FILES.json says {changed}" in done.stderr
+    assert not (tmp_path / "out").exists()
 
 
 def test_the_counts_add_up(made, again):
