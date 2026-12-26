@@ -278,8 +278,11 @@ def check_text(store: GraphStore, text: str, dirs: dict | None = None, top: int 
     checked = ["claims of the graph that carry every number of the sentence",
                "claims of the graph that carry the sentence's own words and names"]
     tied = platform_scope.members(store)
+    # a marked claim is not searched at all: counted toward the decision, or toward "no claim carries the figure", the answer would tell its figure
+    kept_out = research_home.kept(store)
+    searched = [c for c in store.nodes("Claim") if c["id"] not in kept_out]
     cands = []
-    for c in store.nodes("Claim"):
+    for c in searched:
         a = c["attrs"]
         body = (a["text"] + " " + (a.get("quote") or ""))
         have_n = set(n.replace(",", "") for n in _num.findall(body))
@@ -321,7 +324,7 @@ def check_text(store: GraphStore, text: str, dirs: dict | None = None, top: int 
         required.append("evidence that does not come from the tastytrade sandbox or its thin feed")
     else:
         have_all = set()
-        for c in store.nodes("Claim"):
+        for c in searched:
             have_all |= set(n.replace(",", "") for n in _num.findall(c["attrs"]["text"] + " " + (c["attrs"].get("quote") or "")))
         missing = [n for n in numbers if n not in have_all]
         reason = "no claim in the graph carries the sentence's numbers together with its words"
@@ -334,12 +337,8 @@ def check_text(store: GraphStore, text: str, dirs: dict | None = None, top: int 
             required.append("a source line that states it, about: " + ", ".join(words))
     if decision is None:
         decision = "revise"
+    observed.append("marked claims are not searched (kept out of a session's text; reachable by id)")
     res = _result(target, checked, observed, open_, [], required, reason, decision=decision)
-    kept_out = research_home.kept(store)                  # a marked claim still counts above; it is named here by its id and its words are not given
-    also = [c["claim"] for c in cands if c["claim"] in kept_out]
-    if also:
-        cands = [c for c in cands if c["claim"] not in kept_out]
-        res["what_was_observed"].append(f"{len(also)} marked claim(s) also match, by id: {', '.join(also)} (kept out of a session's text; reachable by id)")
     res["supporting_candidates"] = cands if top is None else cands[:top]
     res["candidates_not_shown"] = 0 if top is None else max(0, len(cands) - top)
     return res

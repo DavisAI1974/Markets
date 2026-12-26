@@ -667,18 +667,31 @@ def _mark_for_the_check(monkeypatch, store, *ids):
     monkeypatch.setattr(research_home, "kept", lambda s: {**real, **{i: {"kept_for": "test_day", "kept_why": "change: marked for the check"} for i in ids}})
 
 
-def test_the_check_of_a_sentence_names_a_marked_claim_by_id_and_gives_none_of_its_words(world, marked):
+NOT_SEARCHED = "marked claims are not searched (kept out of a session's text; reachable by id)"
+
+
+def _another_digit(text: str) -> str:
+    """change: the last digit of the sentence made another digit; nothing else is changed. It is an input of the check, never data."""
+    i = max(m.start() for m in re.finditer(r"\d", text))
+    return text[:i] + str((int(text[i]) + 1) % 10) + text[i + 1:]
+
+
+def test_the_check_of_a_sentence_answers_as_if_no_marked_claim_were_there(world, marked, monkeypatch):
+    """Reviewer run 1026: counting a marked claim let the decision tell its figure (the same sentence with a digit changed got another answer). Each sentence,
+    as written and with a digit changed, is answered exactly as on the same graph with the marked claims taken out; every answer carries the same plain line."""
     store, dirs, root = world
     kept_out = research_home.kept(store)
     claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
-    for cid in sorted(kept_out)[:3]:
-        res = grounding.check_text(store, claims[cid]["text"], dirs)
-        shown = [c["claim"] for c in res["supporting_candidates"]]
-        assert [c for c in shown if c in kept_out] == [] and res["candidates_not_shown"] == 0
-        lines = [o for o in res["what_was_observed"] if "marked claim(s) also match" in o]
-        assert len(lines) == 1 and cid in lines[0]
-        named = re.findall(r"claim:[\w-]+", lines[0])
-        assert set(named) <= set(kept_out) and int(lines[0].split()[0]) == len(named) == len(set(named))
+    own = [claims[c]["text"] for c in sorted(kept_out) if re.search(r"\d", claims[c]["text"])][:6]
+    sentences = own + [_another_digit(t) for t in own]
+    got = [grounding.check_text(store, t, dirs) for t in sentences]
+    nodes = store.nodes
+    monkeypatch.setattr(store, "nodes", lambda t=None: [n for n in nodes(t) if n["id"] not in kept_out])   # change: the marked claims are taken out
+    monkeypatch.setattr(research_home, "kept", lambda s: {})
+    without = [grounding.check_text(store, t, dirs) for t in sentences]
+    assert len(own) == 6 and [i for i, (x, y) in enumerate(zip(got, without)) if x != y] == []
+    assert [i for i, x in enumerate(got) if x["what_was_observed"].count(NOT_SEARCHED) != 1] == []
+    assert [i for i, x in enumerate(got) if set(c["claim"] for c in x["supporting_candidates"]) & set(kept_out)] == []
 
 
 def test_the_list_of_registered_claims_names_a_marked_one_by_id_and_gives_none_of_its_words(live, monkeypatch):
