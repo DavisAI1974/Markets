@@ -164,6 +164,12 @@ class RowFeed:
         self.last_apply_ns = 0
         self.rules_saw_gate_places = []     # the places whose message the platform marked in_session: what its rules read
 
+    @property
+    def book(self):
+        """The platform's own book of this walk (`self.stream.book`, every level and order), None before the first row: the session's
+        `_state_at` reads it as `feed.book`, behind its own guard (`_book_is_not_at`). Read only."""
+        return None if self.stream is None else self.stream.book
+
     def pairs(self):
         """(row, message) for every stored row in place order from the first stored place (the book seated first where that is not 0)."""
         stream = self.stream = self._tape_class(self.trade_day, self.instrument_id)

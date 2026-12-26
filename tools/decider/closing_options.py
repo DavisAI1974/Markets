@@ -5,9 +5,10 @@ its name, the columns it reads, its mechanism in the plan's words, the code it c
 tick (`AtTick`) to its SAYING (close, stay, or no reading), with the reading it rests on. Adding an option is adding an entry
 (`register`). An entry that names a column beginning `after.` (known only afterwards) is refused when it is registered.
 
-Every entry is read at every tick and none switches another off. HOW THE DECIDER PICKS is Greg's and is not decided: the one
-function `picking_as_run_9c738b13` does exactly what the run program did on run 9c738b13 (the give-back plan, 20 percent from the
-highest open profit, a rule's own close sending no order) and says so in words in every entry it returns.
+Every entry is read at every tick and none switches another off. HOW THE DECIDER PICKS is Greg's and is not decided: a picking is
+chosen by name when the driver is set up (`picking`, the names in `PICKINGS`) and says in words in every entry what it does. The
+default, `picking_as_run_9c738b13`, does exactly what the run program did on run 9c738b13 (the give-back plan, 20 percent from the
+highest open profit, a rule's own close sending no order).
 
 KINDS (ticket 50, run 489; Greg 2026-11-30: entry, hold and exit pieces): every entry says which kind or kinds of piece it is (`Option.kind`). The 13 here
 keep what they say (close, stay, no reading) and what `read_all` returns; the research pieces and the 32 rules' openings and closes are entries of the
@@ -72,6 +73,8 @@ def register(option: Option, into: dict | None = None) -> Option:
 
 
 # ----------------------------------------------------------------------------------------------- what stands at the tick
+CARRIED_FIELDS = ("before_tick", "opened_tick", "opened_before_tick", "ticks_held", "signals_now", "line_signs_since_opening", "origin_tick",
+                  "hump_at_origin", "hump_at_origin_ended_at", "hold_state_seen_since_origin", "opening_of_parent")
 @dataclass
 class AtTick:
     question: dict                  # the platform's hold-call question (rule_close and give_back readings, quote, side)
@@ -82,23 +85,48 @@ class AtTick:
     stretch_end_ns: int
     also_before_profit: Callable | None = None   # () -> (profit, peak, armed, closes) of the platform's _give_back_state(..., True)
     # what the run program carries to the tick for the pieces that need it (ticket 50, run 489): None where it does not carry it
-    opened_tick: object = None          # feed_rows.Tick of the tick the trade opened at
+    opened_tick: object = None          # feed_rows.Tick of the tick the trade opened at (a timer signal: the row before the signal)
     opened_before_tick: object = None   # the tick before it
     ticks_held: int | None = None       # the ticks of the walk since the opening tick
-    signals_now: list | None = None     # the journal's signal rows (kind signal) written at this tick
+    signals_now: list | None = None     # the journal's signal rows (kind signal). AT A HOLD CALL: those written SINCE THE HOLD CALL BEFORE for
+    #                                     this trade (or since its opening signal row): the platform makes a tick's hold calls before the engine writes
+    #                                     that tick's signals, so a signal of tick k is read at the next hold call. AT A START: those journaled at its
+    #                                     tick up to and including the start's own row.
     line_signs_since_opening: frozenset | None = None   # the signs (-1, 1) the 20-second line has had at any tick from the opening tick to this one
+    origin_tick: object = None          # the last row of the opening tick's own exchange event (the stored row's ends_exchange_event), once reached
+    hump_at_origin: int | None = None   # the sign (-1, 1) of the 20-second line's hump under way at the origin, or None
+    hump_at_origin_ended_at: dict | None = None   # the first READ of the 20-second line since the origin whose sign is not hump_at_origin
+    hold_state_seen_since_origin: bool | None = None   # the hold state (line with the trade, dipole against) has held at a tick since the origin
+    opening_of_parent: str | None = None   # a manager's trade is carried its parent's opening: the parent's trade id
+    carried_at: dict = field(default_factory=dict)   # carried field -> (received_ns, position) of the latest tick it was made from (the tick
+    #                                                  fields and the line's read carry their own place)
 
     def __post_init__(self):
-        """An opening tick later than this tick is refused: nothing known only afterwards is carried to a tick."""
-        if self.tick is not None:
-            now = (self.tick.received_ns, self.tick.position)
-            for what in ("opened_tick", "opened_before_tick"):
-                t = getattr(self, what)
-                if t is not None and (t.received_ns, t.position) > now:
-                    raise ValueError(f"{what} (position {t.position}) is later than the tick (position {self.tick.position}): it is known only afterwards")
+        """Nothing known only afterwards is carried to a tick: every carried field holds the place on the tape of the latest tick it was made
+        from, one later than the tick is refused, and a carried thing with no tick (or no place) is refused."""
+        now = None if self.tick is None else (self.tick.received_ns, self.tick.position)
+        for name in CARRIED_FIELDS:
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if now is None:
+                raise ValueError(f"{name} is carried with no tick: it is known only at a tick")
+            place = self._place(name, value)
+            if place is None:
+                raise ValueError(f"{name} is carried with no place on the tape: what it was made from is not known")
+            if place > now:
+                raise ValueError(f"{name} (position {place[1]}) is later than the tick (position {self.tick.position}): it is known only afterwards")
         if self.opened_tick is not None and self.opened_before_tick is not None and \
                 (self.opened_before_tick.received_ns, self.opened_before_tick.position) > (self.opened_tick.received_ns, self.opened_tick.position):
             raise ValueError("opened_before_tick is later than opened_tick")
+
+    def _place(self, name, value):
+        if name in ("before_tick", "opened_tick", "opened_before_tick", "origin_tick"):
+            return (value.received_ns, value.position)
+        if name == "hump_at_origin_ended_at":
+            p = value["position_on_tape"]
+            return (value["moment_received_ns"], -1 if p is None else p)
+        return self.carried_at.get(name)
 
     @property
     def long(self):
@@ -425,3 +453,101 @@ def picking_as_run_9c738b13(entries):
                                 + ("" if close else " and the give-back says " + gb["says"]))
         out.append(e)
     return ("close" if close else "stay"), ("give_back" if close else None), out
+
+
+# THE TWO PICKINGS FOR THE FIRST PAPER TEST AND THE ONE OF A NAMED EXIT (his answer 2 and "we test every possibility"): beside the first, each
+# chosen by name. The exit state is the exit form of piece 16 in the options list (closing_pieces.read_forms).
+EXIT_STATE = "line_against_the_trade_once_the_dipole_is_with (exit)"
+DEFAULT_PICKING = "picking_as_run_9c738b13"
+OR_TEXT = "the picking in force: picking_exit_state_or_give_back (the exit state or the give-back closes)"
+ALONE_TEXT = "the picking in force: picking_exit_state_alone (the exit state alone closes; the give-back is journaled beside it)"
+ONE_TEXT = "the picking in force: picking_one_named_exit ({name} alone closes)"
+
+
+NOT_TAKEN = "said at or before the origin, not taken"
+
+
+def mark_before_the_origin(entries, state):
+    """THE EXIT STATE IS COUNTED FROM THE ORIGIN, as N-20 counts it: a close it says at a tick at or before the trade's origin is kept as
+    said and marked, so that a picking that closes on it does not take it. A trade with no opening carried has no origin to count from and
+    is left as said. The driver calls this for the pickings beside the first; piece 16's own saying and text are not changed."""
+    if state.opened_tick is None:
+        return entries
+    origin, tick = state.origin_tick, state.tick
+    if origin is not None and (tick.received_ns, tick.position) > (origin.received_ns, origin.position):
+        return entries
+    return [dict(e, not_taken=NOT_TAKEN) if e["name"] == EXIT_STATE and e["says"] == "close" else e for e in entries]
+
+
+def _closes(entries, name):
+    e = next(x for x in entries if x["name"] == name)
+    return e["says"] == "close" and "not_taken" not in e
+
+
+def _said(e):
+    return f"it says {e['says']}" + (f"; {e['not_taken']}" if "not_taken" in e else "")
+
+
+def _disposed(entries, text, picked, why):
+    """(action, picked, entries): `picked` is the one name picked or None; `why(entry)` says why every other one is not picked."""
+    out = [dict(e, picking=text, disposition="picked" if e["name"] == picked else f"not picked: {why(e)}") for e in entries]
+    return ("close" if picked else "stay"), picked, out
+
+
+def _says_of(entries, name):
+    return next(e for e in entries if e["name"] == name)["says"]
+
+
+def picking_exit_state_or_give_back(entries):
+    """Close when the exit state says close OR the give-back says close. When both say close the exit state is the one picked."""
+    give_back = _says_of(entries, "give_back")
+    picked = EXIT_STATE if _closes(entries, EXIT_STATE) else "give_back" if give_back == "close" else None
+
+    def why(e):
+        if e["name"] == "give_back":
+            return "the exit state says close at this tick too and is the one picked" if give_back == "close" else f"it says {give_back}"
+        if e["name"] == EXIT_STATE:
+            return _said(e)
+        return f"the picking in force closes on the exit state or the give-back alone; this option says {e['says']}"
+    return _disposed(entries, OR_TEXT, picked, why)
+
+
+def _one_named(entries, name, text, closes_on):
+    picked = name if _closes(entries, name) else None
+
+    def why(e):
+        if e["name"] == name:
+            return _said(e)
+        return f"the picking in force closes on {closes_on} alone; this option says {e['says']}"
+    return _disposed(entries, text, picked, why)
+
+
+def picking_exit_state_alone(entries):
+    """Close when the exit state says close; the give-back's saying is kept and journaled beside it, not picked."""
+    return _one_named(entries, EXIT_STATE, ALONE_TEXT, "the exit state")
+
+
+def picking_one_named_exit(entries, name):
+    """Close when the ONE exit option named says close, by the name it has in the options list; every other option not picked, its saying
+    kept. The name is proved to be an option when the driver is set up (`picking`), never at a tick."""
+    return _one_named(entries, name, ONE_TEXT.format(name=name), name)
+
+
+PICKINGS = ("picking_as_run_9c738b13", "picking_exit_state_or_give_back", "picking_exit_state_alone", "picking_one_named_exit")
+
+
+def picking(name, exit_name=None, exit_names=None):
+    """(the words written with each hold call, the function of the entries) of the picking chosen by name. `picking_one_named_exit` takes
+    `exit_name`, one of `exit_names()`; anything else is refused here, when the driver is set up."""
+    if name not in PICKINGS:
+        raise ValueError(f"no picking is named {name!r}: the pickings are {', '.join(PICKINGS)}")
+    if name != "picking_one_named_exit":
+        if exit_name is not None:
+            raise ValueError(f"{name} takes no exit's name; {exit_name!r} was given")
+        fixed = dict(picking_as_run_9c738b13=(PICKING_IN_FORCE, picking_as_run_9c738b13),
+                     picking_exit_state_or_give_back=(OR_TEXT, picking_exit_state_or_give_back),
+                     picking_exit_state_alone=(ALONE_TEXT, picking_exit_state_alone))
+        return fixed[name]
+    if exit_name not in (names := exit_names()):
+        raise ValueError(f"{exit_name!r} is not among the exit options: {', '.join(names)}")
+    return ONE_TEXT.format(name=exit_name), lambda entries: picking_one_named_exit(entries, exit_name)

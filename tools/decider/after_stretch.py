@@ -20,6 +20,7 @@ from pathlib import Path
 
 from root import tape
 from tools.decider import afterwards as aw
+from tools.decider import row_deciders
 
 COLUMNS = ["received_time_ns", "best_bid", "best_ask", "action", "price", "size", "side"]
 
@@ -59,12 +60,12 @@ def with_or_against(line, quotes, times):
     return dict(reading="no change in the series", price_read=key, signal_quote=ref)
 
 
-def write(folder: Path, rows, signals, rows_folder, trade_day, from_ns, to_ns, run_header):
+def write(folder: Path, rows, signals, rows_folder, trade_day, from_ns, to_ns, run_header, by="decider_v2 from the stored rows"):
     """afterwards.jsonl (afterwards.py's header line, then one line for every opening signal) and header.json in `folder`."""
     quotes, prints = series(rows_folder, trade_day, from_ns, to_ns)
     qt, pt = [q["received_ns"] for q in quotes], [p["received_ns"] for p in prints]
     answers = {r["asked_at_sequence"]: r for r in rows if r["kind"] == "answer"}
-    decisions = {s["sequence"]: dict(sequence=s["sequence"], action=s["answer"], why=s["why"], by="decider_v2 from the stored rows")
+    decisions = {s["sequence"]: dict(sequence=s["sequence"], action=s["answer"], why=s["why"], by=by)
                  for s in signals}
     lines = aw.build_lines(rows, decisions, (quotes, qt), (prints, pt))
     for line in lines:
@@ -105,19 +106,20 @@ def run_header(session, driver, program_header):
         signals_with_no_counts_because_no_row_before_a_timer=sum(1 for s in signals if not s["counts"]),
         of_signals=len(signals))
     return dict(
-        took=dict(time_for_each_tick="ticks.jsonl: book_ns, rows_ns, venue_ns, rules_ns, decider_ns, wall_ns, gap_ns, kept_up",
+        took=dict(time_for_each_tick="ticks.jsonl.gz: book_ns, rows_ns, venue_ns, rules_ns, decider_ns, wall_ns, gap_ns, kept_up",
                   time_in_all_s=program_header["wall_s"], tick_wall_ns_total=d["tick_timing_ns"]["total_wall_ns"],
                   longest_single_tick_ns=d["tick_timing_ns"]["max_wall_ns"], ticks_not_kept_up=d["tick_timing_ns"]["not_kept_up"],
                   memory_high_water_kb=program_header["max_rss_kb"],
                   question_bytes_for_each_in_signals_jsonl=[dict(sequence=s["sequence"], bytes=s["question_bytes"]) for s in signals]),
-        row_for_row=dict(differences=d["row_for_row_differences"], places_first_ten=d["row_for_row_difference_places_first_ten"],
+        row_for_row=dict(differences=d["row_for_row_differences"], every_one_in=d["row_for_row_differences_file"],
                          lines_compared=d["lines_compared"], lines_differ=d["lines_differ"]),
         timer_signals=d["timer_signals"], the_three_counts=counts)
 
 
 def finish(session, driver, program_header, rows_folder, trade_day, from_ns, to_ns):
-    rows = [json.loads(l) for l in (session.folder / "events.jsonl").read_text().splitlines()]
-    out = write(session.folder, rows, driver.signals, rows_folder, trade_day, from_ns, to_ns, program_header)
+    # one row at a time: the hold calls, open trade and flow line rows are the journal's bulk and none of them is read here
+    rows = [r for r in row_deciders.iter_events(session.folder) if r["kind"] not in ("hold call", "open trade", "flow line")]
+    out = write(session.folder, rows, driver.signals, rows_folder, trade_day, from_ns, to_ns, program_header, by=driver.by)
     head = run_header(session, driver, program_header)
     (session.folder / "header.json").write_text(json.dumps(head, indent=1, default=str) + "\n")
     return dict(afterwards=out, run_header="header.json")

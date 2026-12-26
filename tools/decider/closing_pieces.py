@@ -23,8 +23,10 @@ disposition of every entry it is handed, these included.
 
 WHAT THE RUN PROGRAM CARRIES TO THE TICK for the pieces that need it (all optional fields of `closing_options.AtTick`, `None` where it carries
 none, and the piece then says "no reading" and says why): `opened_tick` and `opened_before_tick` (the tick the trade opened at and the one before it),
-`ticks_held` (the ticks of the walk since the opening tick), `signals_now` (the journal's signal rows written at this tick) and `line_signs_since_opening` (the signs the 20-second line has had at any tick from the opening tick to this one; piece 21 reads it). An opening tick later than the tick is refused when the `AtTick` is made. Nothing here is run,
-dispatched or switched on; the run program does not yet carry them.
+`ticks_held` (the ticks of the walk since the opening tick), `signals_now` (the journal's signal rows the reading holds: at a hold call those written since the hold
+call before for the trade, or since its opening; at a start those journaled at its tick up to the start's own) and `line_signs_since_opening` (the signs the 20-second
+line has had at any tick from the opening tick to this one; piece 21 reads it). The run program's driver (`row_deciders.Driver`) carries them; anything later than the tick is
+refused when the `AtTick` is made. A manager's trade is carried its parent's opening tick, said so in the reading.
 
 `TABLE`: one line for each piece 12 to 28 of the inventory and each question of the further-research list: the entry or entries it became, or why it is
 not one yet. NONE DROPPED IN SILENCE. `claims` makes each new entry's claim, written before any outcome of the entry is seen, for the graph's own tool.
@@ -41,6 +43,10 @@ PLATFORM = Path("/home/user/paper-trading-platform")
 PIECES: dict = {}
 RULES: dict = {}
 DECISIONS = ("tasks/family-research-20261022/research-union-current/root-redesign-20261116/ROOT_GAMEPLAN_DECISIONS.md")
+RESEARCH_FILE = "tasks/family-research-20261022/research-union-current/ALL_RESEARCH_IN_ONE_PLACE.md"
+NOT_BEGUN = "no reading: the start's own exchange event has not ended"
+NEW_ONLY_FOR_PAPER = "N-20 already counted the ends on the three research trade days, so the claim is new only for the paper test."
+LINE_20S = "crypto-ng-tick-line-20s"
 NOT_CARRIED = "the run program does not carry {what} to this tick: it is not carried"
 NO_TRADE = "no trade is open at this tick: this piece reads an open trade"
 ROWS = "rows"
@@ -62,6 +68,14 @@ MADE = {
     "run.opening_tick": "tools/decider/feed_rows.py:259-281 (the walk's ticks); the opening tick is the run program's, carried as AtTick.opened_tick (not a stored column)",
     "run.line_signs_since_the_opening_tick": "tools/decider/feed_rows.py:259-281 (the walk's ticks) with root/research_columns.py:110 (the line at each tick); the set of signs the line has had from the opening tick to this one is the run program's, carried as AtTick.line_signs_since_opening (not a stored column)",
     "run.tick_before_the_opening_tick": "tools/decider/feed_rows.py:259-281; carried as AtTick.opened_before_tick (not a stored column)",
+    f"{LINE_20S}.flow": "crypto_ng/tick.py:77-122 (the 20-second line's own reads), handed at the tick by tools/decider/feed_rows.py:277 (kind moment)",
+    f"{LINE_20S}.moment_received_ns": "crypto_ng/tick.py:77-122 (the moment of a read), handed at the tick by tools/decider/feed_rows.py:277 (kind moment)",
+    "rows.ends_exchange_event": "root/rows.py:56 (the stored row's flag of the last row of its exchange event)",
+    "run.origin_tick": "tools/decider/row_deciders.py:314 (Driver.advance): the last row of the opening tick's own exchange event, by the stored row's `ends_exchange_event`; carried as AtTick.origin_tick (not a stored column)",
+    "journal.signal.rule": "paper_platform/session.py:418 and :1162 (`self.write(\"signal\", ...)`, the journal's signal row), carried to the tick as AtTick.signals_now",
+    "journal.signal.action": "paper_platform/session.py:418 and :1162 (the journal's signal row), carried to the tick as AtTick.signals_now",
+    "journal.signal.side": "paper_platform/session.py:418 and :1162 (the journal's signal row), carried to the tick as AtTick.signals_now",
+    "run.known_at_entry_of_the_programs_trades": "tools/kgraph/known_at.py:139 (the stored program's own trades are kept out of a packet); nothing of them is read",
 }
 
 
@@ -310,6 +324,78 @@ def _crossed_zero(state):
     return "no reading", "the 20-second line has not been on the other side of zero since the trade's start", reading
 
 
+def _no_origin(state):
+    """None where the origin is carried; else the saying that says why it is not."""
+    if state.origin_tick is not None:
+        return None
+    if state.opened_tick is None:
+        return "no reading", NOT_CARRIED.format(what="the tick the trade opened at"), {}
+    return "no reading", NOT_BEGUN, {}
+
+
+def _hump_has_ended(state):
+    if state.side is None:
+        return _no_trade()
+    if state.tick is None:
+        return _no_tick()
+    why = _no_origin(state)
+    if why:
+        return why
+    reading = dict(origin_position_on_tape=state.origin_tick.position, hump_at_origin=state.hump_at_origin)
+    if state.hump_at_origin is None:
+        return "no reading", "no reading: no hump under way at the origin", reading
+    end = state.hump_at_origin_ended_at
+    if end is None:
+        return "stay", "no read of the 20-second line since the origin is on another side: the hump under way at the origin goes on", reading
+    reading["ended_at_read"] = dict(moment_received_ns=end["moment_received_ns"], position_on_tape=end["position_on_tape"], flow=end["flow"])
+    return "close", "a read of the 20-second line since the origin is not on the origin's side: the hump under way at the origin has ended", reading
+
+
+def _hold_state_has_ended(state):
+    if state.side is None:
+        return _no_trade()
+    if state.tick is None:
+        return _no_tick()
+    why = _no_origin(state)
+    if why:
+        return why
+    if state.hold_state_seen_since_origin is None:
+        return "no reading", NOT_CARRIED.format(what="whether the hold state has held since the origin"), {}
+    ex, dp = _tick_line(state, "exhaustion_20s"), _tick_line(state, "dipole_60s")
+    holds = _sign(ex) == _me(state) and _sign(dp) == -_me(state)
+    reading = dict(origin_position_on_tape=state.origin_tick.position, seen_since_the_origin=state.hold_state_seen_since_origin,
+                   holds_at_this_tick=holds, exhaustion_20s=ex, dipole_60s=dp)
+    if state.hold_state_seen_since_origin and not holds:
+        return "close", "the hold state (the line with the trade, the dipole against) has held since the origin and does not hold at this tick", reading
+    return "stay", "the hold state holds at this tick, or has not held since the origin", reading
+
+
+def _other_side_of(rule):
+    """The other side of a rule's start (his answer 3: the starts that lean against): up where the start is a sell, down where it is a buy."""
+    def says(state):
+        if state.signals_now is None:
+            return "no reading", NOT_CARRIED.format(what="the journal's signal rows"), {}
+        rows = [r for r in _signals(state, rule) if r.get("action") == "open"]
+        sides = {r.get("side") for r in rows} - {None}
+        reading = dict(rule=rule, starts=[dict(side=r.get("side"), trade_id=r.get("trade_id")) for r in rows])
+        if not sides:
+            return "no reading", f"no reading: no start of {rule} is among the signals this reading holds", reading
+        if len(sides) > 1:
+            return "no reading", f"no reading: starts of {rule} on both sides are among the signals this reading holds", reading
+        side = next(iter(sides))
+        word = {"buy": "down", "sell": "up"}[side]
+        return word, f"a start of {rule} on the {side} side is among the signals this reading holds: the other side is {word}", reading
+    says.__name__ = f"_other_side_of_{rule}"
+    return says
+
+
+_other_side_of_cl06, _other_side_of_cl15 = _other_side_of("CL06"), _other_side_of("CL15")
+
+
+def _other_side_of_the_program(state):
+    return "no reading", "no reading: the program's own trades are kept out of a packet by the known-at table", {}
+
+
 # ----------------------------------------------------------------------------------------------- the entries (research pieces 12 to 23)
 _SZ = ("rows.best_bid_size", "rows.best_ask_size")
 _RUNS = (f"{QUOTE_RUNS}.bid_run_direction", f"{QUOTE_RUNS}.ask_run_direction")
@@ -409,6 +495,45 @@ _put("line_has_crossed_zero_since_the_start", "piece 21 (hold)", ("hold",), (_LI
      "no difference in how long trades last after the line has crossed zero, on another trade day")
 
 
+_ORIGIN = ("rows.ends_exchange_event", "run.opening_tick", "run.origin_tick")
+_put("hump_of_the_line_has_ended", "N-20 hump_end", ("exit",), (f"{LINE_20S}.flow", f"{LINE_20S}.moment_received_ns") + _ORIGIN,
+     "the hump of the 20-second line under way at the start's origin (the last row of the start's own exchange event) is the run of one side the start stood in; "
+     "a read of the line on another side, zero and an empty read included, ends it, and a hump begun again on the same side is another hump. Read from the "
+     "line's own reads, because a hump often ends between two ticks, when a trade leaves the 20 seconds. " + NEW_ONLY_FOR_PAPER,
+     "close where the hump under way at the origin has ended, stay where it goes on, no reading before the origin or with no hump under way at the origin",
+     _hump_has_ended, (RESEARCH_FILE, 845, 845, "AT THE END OF THE HUMP, with: a hump begun on a trade", "the main session"),
+     "a trade closed where the hump it began in ends is closed while the move it stood in is over",
+     "the quote goes on the trade's way after the hump under way at the origin has ended as often as against it")
+_put("hold_state_has_ended", "N-20 hold_state_end", ("exit",), _LINES + _ORIGIN,
+     "the hold state of piece 16 (the 20-second line with the trade while the 60-second dipole is against it) is what goes with a trade that goes on; once it has held "
+     "since the start's origin and no longer holds, that reason to hold has gone. " + NEW_ONLY_FOR_PAPER,
+     "close where the hold state has held at a tick since the origin and does not hold at this tick, stay where it holds or has not held, no reading before the origin",
+     _hold_state_has_ended, (RESEARCH_FILE, 843, 843, "AT THE END OF THE HOLD STATE: with, CL10 up", "the main session"),
+     "a trade closed where the hold state ends is closed near the end of the move",
+     "the quote goes on the trade's way after the hold state has ended as often as against it")
+
+
+_SIGNALS = ("journal.signal.rule", "journal.signal.action", "journal.signal.side")
+_AGAINST = ("where a start leans against on all three research trade days, the other side of it is a start of its own, offered to the deciders and tested in paper "
+            "trades. " + NEW_ONLY_FOR_PAPER)
+_put("other_side_of_CL06_start", "the other side of CL06's start", ("entry",), _SIGNALS,
+     "N-20 (g): CL06's starts lean against their own direction: in both directions at the end of the hump; at the end of the hold state only up is on record. " + _AGAINST,
+     "up where a CL06 start among the signals is a sell, down where it is a buy, no reading with no such start or with both sides",
+     _other_side_of_cl06, (RESEARCH_FILE, 844, 844, "AGAINST, CL06 up (1,459/753/2,125; 1,756/965/1,889; 1,451/630/2,328)", "the main session"),
+     "the quote goes the way opposite to CL06's start to the ends N-20 counted", "the quote goes CL06's own way after its start as often as the other")
+_put("other_side_of_CL15_start", "the other side of CL15's start", ("entry",), _SIGNALS,
+     "N-20 (g): CL15's starts lean against their own direction: in both directions at the end of the hump; at the end of the hold state only up is on record. " + _AGAINST,
+     "up where a CL15 start among the signals is a sell, down where it is a buy, no reading with no such start or with both sides",
+     _other_side_of_cl15, (RESEARCH_FILE, 844, 845, "and CL15 up (722/252/1,012; 898/340/1,020; 767/236/1,300)", "the main session"),
+     "the quote goes the way opposite to CL15's start to the ends N-20 counted", "the quote goes CL15's own way after its start as often as the other")
+_put("other_side_of_the_programs_start", "the other side of the stored program's start", ("entry",), ("run.known_at_entry_of_the_programs_trades",),
+     "N-20 (g): the stored program's own starts lean against its direction at the end of the hold state, of the hump, of each move and of its own trade; its "
+     "trades are kept out of a packet by the known-at table, so the entry says no reading until that entry is changed, which is Greg's. " + _AGAINST,
+     "no reading: the program's own trades are kept out of a packet by the known-at table",
+     _other_side_of_the_program, (RESEARCH_FILE, 853, 853, "THE STORED PROGRAM'S OWN STARTS: AGAINST the program's direction", "the main session"),
+     "once its start may be handed at its tick, the quote goes the way opposite to it", "the quote goes the program's own way after its start as often as the other")
+
+
 # ----------------------------------------------------------------------------------------------- the 32 rules, from the rule files
 def _rule_rows(platform):
     from tools.decider import research_rules_pieces as rp
@@ -419,37 +544,52 @@ def _signals(state, rule):
     return [s for s in state.signals_now or [] if s.get("rule") == rule]
 
 
-def _opening_says(rule, kind, file_word):
+def _own_action(platform, rule):
+    """The one action the engine journals when the rule itself FIRES: `open`, or for a manager its rule file's `when_confirmed` word."""
+    import json
+    return json.loads((Path(platform) / "paper_platform" / "rules" / f"{rule}.json").read_text(encoding="utf8")).get("when_confirmed") or "open"
+
+
+def _opening_says(rule, kind, file_word, fires):
     word = {"entry": "opens", "hold": "keeps the trade open", "exit": "ends the trade"}.get(kind[0] if kind else "", "is not said to open or end a trade")
 
     def says(state):
         if state.signals_now is None:
-            return "no reading", NOT_CARRIED.format(what="the journal's signal rows of this tick"), {}
+            return "no reading", NOT_CARRIED.format(what="the journal's signal rows"), {}
         rows = [s for s in _signals(state, rule) if s.get("action") != "close"]
-        sides = {s.get("side") for s in rows} - {None}
+        # a firing is the rule's own action only; every other row stays in the reading under its own name and speaks for nothing
+        sides = {s.get("side") for s in rows if s.get("action") == fires} - {None}
         reading = dict(rule=rule, signals=[dict(action=s.get("action"), side=s.get("side"), trade_id=s.get("trade_id")) for s in rows])
         if not kind:
-            return "no reading", f"the rule file does not say whether {rule}'s opening keeps the trade open or ends it ({file_word}): its firing is in the reading", reading
+            return "no reading", f"the rule file does not say whether {rule}'s opening keeps the trade open or ends it ({file_word}): what it journaled is in the reading", reading
         if kind == ("entry",):
             if len(sides) == 1:
                 d = {"buy": "up", "sell": "down"}[next(iter(sides))]
-                return d, f"{rule} fired at this tick on the {next(iter(sides))} side: its opening speaks for {d}", reading
-            return "no reading", f"{rule} does not speak at this tick" if not sides else f"{rule} fired on both sides at this tick", reading
+                return d, f"{rule} fired in the signal rows this reading holds, on the {next(iter(sides))} side: its opening speaks for {d}", reading
+            return "no reading", f"{rule} does not speak in the signal rows this reading holds" if not sides else f"{rule} fired on both sides in the signal rows this reading holds", reading
         if state.side is None:
             return _no_trade(reading)
         mine = "buy" if state.long else "sell"
         if kind == ("hold",):
             if mine in sides:
-                return "stay", f"{rule} fired at this tick on the trade's side: it keeps the trade open", reading
-            return "no reading", f"{rule} does not speak on the trade's side at this tick", reading
+                return "stay", f"{rule} fired in the signal rows this reading holds on the trade's side: it keeps the trade open", reading
+            return "no reading", f"{rule} does not speak on the trade's side in the signal rows this reading holds", reading
         if mine in sides:
-            return "close", f"{rule} fired at this tick on the trade's side: it ends the trade", reading
-        return "stay", f"{rule} does not speak on the trade's side at this tick", reading
+            return "close", f"{rule} fired in the signal rows this reading holds on the trade's side: it ends the trade", reading
+        return "stay", f"{rule} does not speak on the trade's side in the signal rows this reading holds", reading
     says.__name__ = f"_rule_{rule}_opening"
     return says
 
 
-def _close_says(rule, has_close):
+def _own_ending(platform, rule):
+    """The action the engine journals when the rule's own trade ENDS, from its rule file: a manager whose firing is not itself an exit
+    ends its own trade with `exit` (engine.manage, rulebook.management); every other rule with `close`."""
+    import json
+    spec = json.loads((Path(platform) / "paper_platform" / "rules" / f"{rule}.json").read_text(encoding="utf8"))
+    return "exit" if spec.get("role") == "manager" and spec.get("when_confirmed") != "exit" else "close"
+
+
+def _close_says(rule, has_close, ending):
     def says(state):
         if not has_close:
             return "no reading", f"{rule}'s file states no close condition", dict(rule=rule)
@@ -458,15 +598,16 @@ def _close_says(rule, has_close):
         if state.question.get("rule") != rule:
             return "no reading", f"the open trade is a trade of {state.question.get('rule')}, not of {rule}", dict(rule=rule)
         if state.signals_now is None:
-            return "no reading", NOT_CARRIED.format(what="the journal's signal rows of this tick"), dict(rule=rule)
-        rows = [s for s in _signals(state, rule) if s.get("action") == "close" and s.get("trade_id") == state.question.get("trade_id")]
+            return "no reading", NOT_CARRIED.format(what="the journal's signal rows"), dict(rule=rule)
+        rows = [s for s in _signals(state, rule) if s.get("action") == ending and s.get("trade_id") == state.question.get("trade_id")]
         if rows:
-            return "close", f"{rule}'s own written close is in the journal at this tick for this trade", dict(rule=rule, reason=rows[0].get("reason"))
-        return "stay", f"{rule}'s own written close is not in the journal at this tick", dict(rule=rule)
+            return "close", f"{rule}'s own written close is in the signal rows this reading holds, for this trade", dict(rule=rule, reason=rows[0].get("reason"))
+        return "stay", f"{rule}'s own written close is not in the signal rows this reading holds", dict(rule=rule)
     says.__name__ = f"_rule_{rule}_close_says"
     return says
 
 
+HELD = "(at a hold call: those written since the hold call before for the trade; at a start: those journaled at its tick up to the start's own)"
 RULE_ALL = ("THE 32 RULES FIRE 44,220 TIMES on trade day 2023-10-02, 35,615 of them while a historic trade is open (decisions 11210-11218)",
             (DECISIONS, 11210, 11210, "THE 32 RULES FIRE 44,220 TIMES in the trade day", "the main session"))
 # the research counted these rules on the three research trade days: kept as RECORD beside the entry, not as a gate
@@ -508,20 +649,24 @@ def register_rules(platform=PLATFORM, into=None):
         name = f"rule_{rule}_{what}"
         beside = f" RECORD BESIDE THE ENTRY (not a gate): {RULE_ALL[0]}" + (f"; {RULE_RECORD[rule][0]}" if rule in RULE_RECORD else "")
         if opening:
-            mech = (f"{rule}'s opening, kind {r['kind']} by its rule file's own words ({said[:200]}); built from paper_platform/rules/{rule}.json by "
+            mech = (f"{rule}'s opening, kind {r['kind']} by its rule file's own words ({said}); built from paper_platform/rules/{rule}.json by "
                     "tools/decider/research_rules_pieces.py:66-93; 32 starting rules are things to build from")
-            saying = ({"entry": "up or down where the rule fired at this tick on that side (buy up, sell down)",
-                       "hold": "stay where the rule fired at this tick on the open trade's side",
-                       "exit": "close where the rule fired at this tick on the open trade's side, stay where it did not"}[r["kind"]] if kind
+            saying = ({"entry": "up or down where the rule fired on that side in the signal rows the reading holds " + HELD + " (buy up, sell down)",
+                       "hold": "stay where the rule fired on the open trade's side in the signal rows the reading holds " + HELD,
+                       "exit": "close where the rule fired on the open trade's side in the signal rows the reading holds " + HELD + ", stay where it did not"}[r["kind"]] if kind
                       else "no reading: the rule file does not say whether the opening keeps the trade open or ends it; the firing is carried in the reading")
-            says = _opening_says(rule, kind, said[:80])
+            fires = _own_action(platform, rule)
+            says = _opening_says(rule, kind, said, fires)
+            mech += f" A FIRING is a journal signal row of the rule with its own action `{fires}`; its other rows are carried and speak for nothing."
             reads = sig[:3]
         else:
-            mech = (f"{rule}'s own written close, kind {r['kind']} by its rule file's own words ({said[:200]}); built from paper_platform/rules/{rule}.json by "
+            mech = (f"{rule}'s own written close, kind {r['kind']} by its rule file's own words ({said}); built from paper_platform/rules/{rule}.json by "
                     "tools/decider/research_rules_pieces.py:66-93" + ("" if kind else "; not said in its file: the file states no close condition"))
-            saying = ("close where the journal holds the rule's close for the open trade of this rule at this tick, stay where it does not, no reading for a trade of another rule"
+            saying = ("close where the signal rows the reading holds " + HELD + " hold the rule's close for the open trade of this rule, stay where they do not, no reading for a trade of another rule"
                       if kind else "no reading: the rule file states no close condition")
-            says = _close_says(rule, bool(kind))
+            ending = _own_ending(platform, rule)
+            says = _close_says(rule, bool(kind), ending)
+            mech += f" ITS ENDING is a journal signal row of the rule for the trade with the action `{ending}`."
             reads = (sig[0], sig[1], sig[3])
         mech += beside
         register(Option(name=name, label=f"{rule} {what}", reads=reads, mechanism=mech,
@@ -531,7 +676,9 @@ def register_rules(platform=PLATFORM, into=None):
 
 
 # ----------------------------------------------------------------------------------------------- reading
-def _reading(o, says, reason, reading, kind):
+def _reading(o, says, reason, reading, kind, state=None):
+    if state is not None and state.opening_of_parent is not None and any(c.startswith("run.") for c in o.reads):
+        reading = dict(reading, opening_tick_is_the_parent_trades=state.opening_of_parent)
     return dict(name=o.name, label=o.label, kind=list(o.kind), says=says, reason=reason, read=list(o.reads), reading=reading, said_as=kind)
 
 
@@ -550,7 +697,7 @@ def read_pieces(state, rules=False):
             s, why, reading = o.says(state)
             first = o.kind[0] if o.kind else ""
             assert why and (s in co.SAYS_BY_KIND[first] if first else s == "no reading"), (o.name, s)
-            out.append(_reading(o, s, why, reading, first))
+            out.append(_reading(o, s, why, reading, first, state))
     return out
 
 
@@ -563,7 +710,7 @@ def read_by_kind(state, kind, rules=False, thirteen=True):
     for o in (co.REGISTER.values() if thirteen else ()):
         if kind in o.kind:
             s, why, reading = o.says(state)
-            out.append(_reading(o, s, why, reading, kind))
+            out.append(_reading(o, s, why, reading, kind, state))
     regs = [PIECES] + ([RULES if RULES else register_rules()] if rules else [])
     for reg in regs:
         for o in reg.values():
@@ -571,8 +718,32 @@ def read_by_kind(state, kind, rules=False, thirteen=True):
             if f is not None and kind in o.kind:
                 s, why, reading = f(state)
                 assert why and s in co.SAYS_BY_KIND[kind], (o.name, s)
-                out.append(_reading(o, s, why, reading, kind))
+                out.append(_reading(o, s, why, reading, kind, state))
     return out
+
+
+def read_forms(state):
+    """WHAT A HOLD CALL READS BESIDE THE 13: (the exit and the hold form of every piece and every rule entry, each under a name of its own,
+    `<name> (exit)` and `<name> (hold)`; the entry forms). The platform takes only close, stay or no reading and no name twice, so the entry
+    forms, which say up or down, are recorded apart and are never among the options. A piece of two kinds is read in each of its forms."""
+    options = [dict(e, name=f"{e['name']} ({kind})") for kind in ("exit", "hold") for e in read_by_kind(state, kind, rules=True, thirteen=False)]
+    return options, read_by_kind(state, "entry", rules=True, thirteen=False)
+
+
+def exit_option_names(platform=None):
+    """The names an exit may be picked by: the 13 of the register and every exit form of a piece or a rule entry, as the options list holds them."""
+    rules = load_rules(platform)
+    return list(co.REGISTER) + [f"{n} (exit)" for reg in (PIECES, rules) for n, o in reg.items() if "exit" in o.kind]
+
+
+def load_rules(platform=None):
+    """The 32 rules' entries, made once from the rule files of the platform the run loaded."""
+    if not RULES:
+        if platform is None:
+            import paper_platform
+            platform = Path(paper_platform.__file__).resolve().parents[1]
+        register_rules(platform)
+    return RULES
 
 
 # ----------------------------------------------------------------------------------------------- none dropped in silence
@@ -607,6 +778,9 @@ TABLE = [
     _line("28", "tape speed (seconds per tick; trades in the last 20 seconds)",
           why_not="a measure, not a piece: used as a base in pieces 16, 20 and 22; no per-tick column of the stored layers holds it at its tick (the 20-second flow sits on the step lines only)"),
 ]
+TABLE.append(_line("A4", "N-20's two ends counted from the origin: the end of the hump under way there, and the end of the hold state", ["hump_of_the_line_has_ended", "hold_state_has_ended"]))
+TABLE.append(_line("A6", "the other side of a start that leans against: CL06's, CL15's and the stored program's (no reading until the known-at table hands its starts)",
+                   ["other_side_of_CL06_start", "other_side_of_CL15_start", "other_side_of_the_programs_start"]))
 FRL_13 = ("the stacked-pair question and the pre-birth question (flow, momentum, dipole, exhaustion; 60 seconds before the start; the trade before and its tail); "
           "its dipole part is piece 23, the other parts have no reading on record")
 for _n, _what in (
@@ -664,11 +838,12 @@ def claims(platform=PLATFORM, code_commit="", artifact_sha256="", rule_commit=""
                 rests.append(dict(kind="cited", repo="markets-data", path=ln[0], line_start=ln[1], line_end=ln[2], quote=ln[3], said_by=ln[4]))
             seen = dict(outcome_seen=True, what="the research counted the rules' firings on the three research trade days (cited lines; for CX03, CX04, CX11, CX12, CX13 and CX14 the counts "
                                                 "and their status are in the entry's mechanism, as record and not as a gate); no paper outcome of this entry has been seen, none exists")
-            predicts = f"the entry says what {rule}'s own file says: its opening or its close, read from the journal's signal row at the tick"
-            false_if = f"the journal holds a signal row of {rule} at a tick where the entry says no reading or stay, or the entry says up, down or close with no such row"
+            predicts = f"the entry says what {rule}'s own file says: its opening or its close, read from the journal's signal rows the reading holds " + HELD
+            false_if = (f"the reading holds the rule's own action (opening) or its close for the trade (close) of {rule} at a tick where the entry does not say what that row calls for, "
+                        "or the entry says up, down or close with no such row")
         claim = dict(
             claim_key=f"ticket50:entry:{name}",
-            hypothesis=f"The entry {name} ({o.label}, kind {', '.join(o.kind) or 'not said: ' + o.kind_note[:80]}) gives, at a tick, the saying its columns call for.",
+            hypothesis=f"The entry {name} ({o.label}, kind {', '.join(o.kind) or 'not said: ' + o.kind_note}) gives, at a tick, the saying its columns call for.",
             exact_claim=f"The entry {name} reads {', '.join(o.reads)} at the tick, and says: {o.saying}. {predicts}.",
             scope="the natural gas tape, trade days 2023-10-02, 2023-10-03 and 2023-10-17 as the research read them; gross; PROVISIONAL; the entry is offered to the deciders, "
                   "paper trading is where it is tested, and no count of the record is a gate",
@@ -701,13 +876,15 @@ def _git(repo, *args) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
 
 
-def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say=print) -> dict:
+def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say=print, entries=None) -> dict:
     """Build `claims()` at the code commit of `checkout` (default: the checkout this module is run from) and register each with the graph's own
     registration (`tools.kgraph.defend.register`). Refuses (ValueError, nothing written) a checkout with uncommitted changes to closing_pieces.py or
     closing_options.py, and a `run` that is not an AgentRun of the graph (this command never writes a run node: on the real graph run 489 comes from
     `python3 -m tools.kgraph.ingest_agent_runs`). Also refuses a platform checkout with uncommitted changes under paper_platform/rules (the rule files are quoted from the working tree and stamped
     with the platform's HEAD). Writes into `out` the claims file `claims-ticket50-run<N>.json` (N from `run`), the claim files and one line a claim
-    of the tool's output (`register-output.jsonl`). Returns the counts: registered, revised, unchanged, refused."""
+    of the tool's output (`register-output.jsonl`). Returns the counts: registered, revised, unchanged, refused.
+    `entries`: the names to register (None: every entry). THE PROPOSER IS THIS RUN's own number, so no claim is credited to another run.
+    A name that is not an entry refuses the whole call, nothing written."""
     import hashlib
     import json
     from tools.kgraph import schema
@@ -729,7 +906,12 @@ def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say
         raise ValueError(f"{run} is not an AgentRun of the graph: it is not written here; load it first (python3 -m tools.kgraph.ingest_agent_runs)")
     platform_commit = _git(platform, "rev-parse", "HEAD").strip()
     say(f"stamping code commit {commit}, {CODE_FILES[0]} sha256 {sha}, platform commit {platform_commit}")
-    made = claims(platform, code_commit=commit, artifact_sha256=sha, rule_commit=platform_commit)
+    made = claims(platform, code_commit=commit, artifact_sha256=sha, rule_commit=platform_commit, run=str(run).split(":")[-1].lstrip("0") or "0")
+    if entries is not None:
+        unknown = sorted(set(entries) - {c["entry"] for c in made})
+        if unknown:
+            raise ValueError(f"no entry is named {', '.join(unknown)}")
+        made = [c for c in made if c["entry"] in set(entries)]
     out = Path(out)
     (out / "claim-files").mkdir(parents=True, exist_ok=True)
     (out / claims_file_name(run)).write_text(json.dumps(made, indent=1))
@@ -763,9 +945,10 @@ def main(argv=None) -> int:
     rc.add_argument("--run", required=True, help="an AgentRun of the graph, for example run:0489")
     rc.add_argument("--platform", default=str(PLATFORM), help="a paper-trading-platform checkout")
     rc.add_argument("--out", required=True, help="a folder for the claims file and the tool's output")
+    rc.add_argument("--entries", nargs="+", help="the entries to register, by name (left out: every entry)")
     a = ap.parse_args(argv)
     try:
-        counts = register_claims(a.data, a.platform, a.run, a.out, a.graph_dir)
+        counts = register_claims(a.data, a.platform, a.run, a.out, a.graph_dir, entries=a.entries)
     except ValueError as e:
         print(f"refused, nothing written: {e}", file=sys.stderr)
         return 2
