@@ -705,7 +705,7 @@ class PlaneLayer:
         self.columns = [c for c in names if c in packet]
         self.columns_afterwards, self.columns_out = by["afterwards"], by["out"]
         self.entry = ka.placing_entry(key)
-        self._t = self.pos = self.eligible = None
+        self._t = self.pos = self.eligible = self.stored = None
         self.no_time_rows = self.excluded_rows = 0
         self._rowcache: dict = {}
         if self.entry is not None:
@@ -762,6 +762,28 @@ class PlaneLayer:
         self.eligible = valid & day
         self.no_time_rows = int((~valid).sum())
         self.excluded_rows = int((valid & ~day).sum())
+        self._number_by_known()
+
+    def _number_by_known(self):
+        """A layer's row numbers are the order its rows become known (the time, then the tape position, a row with none after
+        those of its nanosecond, then the stored order), the rows never placed after them: so an id handed at a tick is below the
+        count placed at it, and tells nothing of where the row lies in the stored file. `stored` is row number -> stored row."""
+        import numpy as np
+        ok = self.eligible
+        t = np.where(ok, self.known, 0)
+        place = np.zeros(self.n, np.int64)
+        if self.pos is not None:
+            place = np.where(ok, np.where(self.pos >= 0, self.pos, np.iinfo(np.int64).max), 0)
+        order = np.lexsort((np.arange(self.n), place, t, ~ok))
+        if np.array_equal(order, np.arange(self.n)):
+            return
+        self.stored = order
+        self.eligible = ok[order]
+        if self._t is not None:
+            self._t = self._t[order]
+        if self.pos is not None:
+            self.pos = self.pos[order]
+        self._tvia = None
 
     @property
     def known(self):
@@ -800,6 +822,8 @@ class PlaneLayer:
         import pyarrow.parquet as pq
         cols = self.columns if columns is None else list(columns)
         idx = [int(i) for i in idx]
+        if self.stored is not None:                   # the row numbers asked for -> where the stored files hold them
+            idx = [int(self.stored[i]) for i in idx]
         out: list = [None] * len(idx)
         if self.docs is not None:
             for k, i in enumerate(idx):
@@ -939,6 +963,17 @@ def plane_id(key, n):
     return f"plane:{key}:{n}"
 
 
+def _stored_runs(lay):
+    """Row number -> stored row of a layer, as runs [first row number, its stored row, how many in step]."""
+    import numpy as np
+    if lay.stored is None:
+        return [[0, 0, lay.n]] if lay.n else []
+    s = lay.stored
+    starts = np.flatnonzero(np.concatenate(([True], np.diff(s) != 1)))
+    lengths = np.diff(np.append(starts, len(s)))
+    return [[int(a), int(s[a]), int(n)] for a, n in zip(starts, lengths)]
+
+
 def plane_row_text(lay, key, n):
     row = lay.row(n)
     t = "; ".join(f"{k}={_v(v)}" for k, v in row.items() if v is not None)
@@ -1018,7 +1053,8 @@ def plane_afterwards(src, day, moment, ps, position=None):
 
     def reference(lay, why):
         return {"branch": f"root-rows-{pk_day(ps)}", "commit": ps["commit"], "stored_file": lay.paths, "sha256": lay.sha256,
-                "rows_by_position": "the row numbers in row_ranges and the layer's own row number in afterwards:plane ids", "why": why}
+                "rows_by_position": "stored_rows gives the stored file's row of each row number in row_ranges and in afterwards:plane ids",
+                "why": why}
 
     for key, info in ps["layers"].items():
         lay = plane_layer(src, ps["commit"], key, info["paths"])
@@ -1033,6 +1069,7 @@ def plane_afterwards(src, day, moment, ps, position=None):
                                          - lay.excluded_rows, "no_time_on_the_row": lay.no_time_rows,
                                          "of_the_start_up_or_a_stretch": lay.excluded_rows},
              "columns_in_the_packet": lay.columns, "columns_afterwards_for_every_row": lay.columns_afterwards,
+             "stored_rows": _stored_runs(lay),     # [row number, stored row, rows in step]: every id stays addressable in the file
              "source": {"commit": ps["commit"], "paths": info["paths"], "sha256": info["sha256"]}}
         if lay.columns_afterwards:
             if lay.n <= AFTERWARDS_COPY_ROWS:
@@ -1052,6 +1089,7 @@ def plane_afterwards(src, day, moment, ps, position=None):
         if lay is not None:
             e["columns_afterwards_for_every_row"] = lay.columns_afterwards
             e["source"] = {"commit": ps["commit"], "paths": lay.paths, "sha256": lay.sha256}
+            e["stored_rows"] = _stored_runs(lay)
             if lay.n <= AFTERWARDS_COPY_ROWS:
                 rr = lay.rows_at(range(lay.n), columns=lay.columns_afterwards)
                 e["rows"] = [{"id": f"afterwards:plane:{key}:{i}", "row": r} for i, r in enumerate(rr)]
@@ -1546,6 +1584,9 @@ def plane_leak(pk, src) -> list[str]:
             out.append(f"{key}: the stored file is not the one the packet was built on")
         mask = lay.placed_mask(moment, position)
         real = int(mask.sum())
+        if real and not bool(mask[:real].all()):
+            out.append(f"{key}: its rows are not numbered in the order they became known (a placed row has number "
+                       f"{int(mask.nonzero()[0][-1])}, {real} rows are placed)")
         if real != info["count"] or _ranges(mask) != [list(r) for r in info["ranges"]]:
             out.append(f"{key}: the packet counts {info['count']} placed rows, the stored file has {real} at or before the "
                        f"signal's own tick ({moment}, position {position})")

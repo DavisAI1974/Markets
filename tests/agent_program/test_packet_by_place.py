@@ -17,6 +17,18 @@ DAYS = ("2023-10-02", "2023-10-03", "2023-10-17")           # trade day 2023-10-
 ROWS = Path(os.environ.get("MARKETS_ROWS", "/home/user/out/rows"))
 
 
+@pytest.fixture(autouse=True)
+def _layers_let_go():
+    """The layers read by one check are let go before the next: three trade days of them together pass the machine's share."""
+    yield
+    import gc
+    sp._PLANES.clear()
+    sp._ROWS.clear()
+    gc.collect()
+    import pyarrow as pa
+    pa.default_memory_pool().release_unused()
+
+
 @pytest.fixture(scope="module")
 def planes():
     cands = [os.environ.get("MARKETS_PLANES_GIT"), str(Path(os.environ.get("MARKETS_DATA", "/home/user/markets-data")) / ".git")]
@@ -144,6 +156,7 @@ def test_a_peak_life_is_never_placed_before_its_end_place_on_the_tape(planes, ti
     rows = lay.rows_at(range(lay.n), columns=["known_position", "end_position"])
     place = [max(int(r["known_position"]), int(r["end_position"])) if r["known_position"] is not None
              and r["end_position"] is not None else None for r in rows]
+    in_file = {_stored(lay, i): p for i, p in enumerate(place)}
     assert [None if p < 0 else int(p) for p in lay.pos] == place
     # at any tick before the later place, the row is not placed, a tick of the same nanosecond among them
     day_pos, day_recv = rp.pos[rp.in_day], rp.recv[rp.in_day]
@@ -161,5 +174,93 @@ def test_a_peak_life_is_never_placed_before_its_end_place_on_the_tape(planes, ti
         assert fr.Walk._known(None, entry, key, recv, p) and not fr.Walk._known(None, entry, key, recv, p - 1)
     tpos, trec = ticks(day)
     got = _research(day, "peak-lives", tpos, trec)
+    assert len(got.paths) == 1
     for (path, i), tick in _laid(got, tpos).items():
-        assert int(tpos[tick]) >= place[i], (i, place[i])
+        assert int(tpos[tick]) >= in_file[i], (i, in_file[i])
+
+
+# ---- 6: a plane id is the place of the row in the order the rows became known, never its place in the stored file -----------------
+def _state(planes, day, moment, position):
+    return sp.plane_state(planes, day, moment, position)
+
+
+def _expand(runs):
+    return {a + k: b + k for a, b, n in runs for k in range(n)}
+
+
+@pytest.mark.parametrize("day", DAYS)
+def test_every_id_handed_at_a_tick_is_below_the_count_placed_at_that_tick(planes, day):
+    import numpy as np
+    recv, pos, rp = _last(planes, day)
+    ds = np.flatnonzero(rp.in_day)
+    ticks_ = [(int(rp.recv[i]), int(rp.pos[i])) for i in (ds[0], ds[len(ds) // 3], ds[len(ds) // 2], ds[-1])]
+    commit, groups, _ = sp.plane_catalog(planes, day)
+    wrong = []
+    for key, paths in groups.items():
+        lay = sp.plane_layer(planes, commit, key, paths)
+        if lay is None or lay.entry is None:
+            continue
+        for m, p in ticks_ + [(ticks_[2][0], None)]:
+            mask = lay.placed_mask(m, p)
+            n = int(mask.sum())
+            if n and not bool(mask[:n].all()):
+                wrong.append((key, m, p, n, int(np.flatnonzero(mask)[-1])))
+                break
+    assert not wrong, (len(wrong), wrong[:4])
+
+
+def test_every_id_still_names_its_stored_row_in_the_afterwards_file_and_nowhere_in_the_packets_part(planes):
+    day = DAYS[0]
+    recv, pos, rp = _last(planes, day)
+    ps = _state(planes, day, recv, pos)
+    assert "stored_rows" not in json.dumps(ps)
+    few = ("rows", "peak-lives", "research-cases-starts-rule-opening", "dipole-peaks-facts")     # the copy of every layer's cells is heavy
+    after = sp.plane_afterwards(planes, day, recv, dict(ps, layers={k: ps["layers"][k] for k in few}, not_placed=[], receipt_paths=[]), pos)
+    commit, groups, _ = sp.plane_catalog(planes, day)
+    moved = []
+    for key in few:
+        lay = sp.plane_layer(planes, commit, key, groups[key])
+        got = _expand(after[f"{key}"]["stored_rows"])
+        assert sorted(got) == list(range(lay.n)) == sorted(got.values()), key
+        assert all(got[i] == _stored(lay, i) for i in got), key
+        if any(a != b for a, b in got.items()):
+            moved.append(key)
+    assert {"research-cases-starts-rule-opening", "peak-lives"} <= set(moved), moved
+    # the row an id names is the stored file's row the mapping gives
+    import pyarrow.parquet as pq
+    for key in ("research-cases-starts-rule-opening", "peak-lives"):
+        lay = sp.plane_layer(planes, commit, key, groups[key])
+        got = _expand(after[key]["stored_rows"])
+        assert len(lay.paths) == 1
+        import io
+        table = pq.ParquetFile(io.BytesIO(planes.blob(commit, lay.paths[0]))).read(columns=lay.columns)
+        for i in (0, lay.n // 2, ps["layers"][key]["count"] - 1):
+            want = {c: sp._plain(v) for c, v in table.slice(got[i], 1).to_pylist()[0].items()}
+            assert lay.row(i) == want, (key, i)
+
+
+def test_the_packets_own_leak_check_names_a_layer_not_numbered_in_the_order_known(planes):
+    import numpy as np
+    day = DAYS[0]
+    recv, pos, rp = _last(planes, day)
+    k = int(np.flatnonzero(rp.in_day)[len(np.flatnonzero(rp.in_day)) // 2])
+    m, p = int(rp.recv[k]), int(rp.pos[k])
+    commit, groups, _ = sp.plane_catalog(planes, day)
+    key = "peak-lives"
+    lay = sp.plane_layer(planes, commit, key, groups[key])
+    mask = lay.placed_mask(m, p)
+    n = int(mask.sum())
+    pk = {"moment_ns": m, "moment_position": p, "lines": [{"section": "planes", "source": f"plane:{key}:{n - 1}", "plane": key, "plane_row": None}],
+          "plane_ids": {key: {"count": n, "ranges": sp._ranges(mask)}},
+          "plane_source": {"commit": commit, "layers": {key: {"paths": groups[key], "sha256": lay.sha256}}}}
+    assert sp.plane_leak(pk, planes) == []
+    # the same rows numbered otherwise (the mask turned end for end): the check says so
+    stored_pos, stored_ok = lay.pos, lay.eligible
+    try:
+        lay.pos, lay.eligible, lay._tvia = lay.pos[::-1].copy(), lay.eligible[::-1].copy(), None
+        mask = lay.placed_mask(m, p)
+        pk["plane_ids"][key]["ranges"] = sp._ranges(mask)
+        got = sp.plane_leak(pk, planes)
+        assert any("not numbered in the order" in x for x in got), got
+    finally:
+        lay.pos, lay.eligible, lay._tvia = stored_pos, stored_ok, None
