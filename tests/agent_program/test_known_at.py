@@ -461,7 +461,7 @@ def test_the_table_is_the_one_of_the_markets_data_commit_it_names():
     replacing = [c for c in dated if c not in later]     # the program's columns: each line replaces an entry of a layer that had one
     added = {c["layer"] for c in later}                  # each of these lines names one layer by its whole name
     program = {"crypto-ng-tick-program-trades": 3, "crypto-ng-tick-tape-trades": 2, "crypto-ng-tick-turns": 1}
-    found = {"dipole-peaks-facts": 1, "dipole-peaks": 1}        # reviewer run 1024's placings, each a dated line of its own
+    found = {"dipole-peaks-facts": 1, "dipole-peaks": 1, "peak-lives": 1}        # reviewer run 1024's placings, each a dated line of its own
     assert len(replacing) == 6 + len(found) and {l: sum(c["layer"] == l for c in replacing) for l in {**program, **found}} == {**program, **found}
     head = {"packet:": ka.IN_PACKET, "afterwards layer:": ("afterwards",), "out:": ("out",)}
     for c in [c for c in replacing if c["layer"] in found]:        # each dated line says what the module does with its columns

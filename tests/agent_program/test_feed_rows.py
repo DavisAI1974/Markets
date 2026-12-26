@@ -113,8 +113,26 @@ def test_no_column_the_table_keeps_afterwards_or_out_is_yielded(first_ticks):
 
 
 def _key(entry, row):
-    times = list(entry["time"]) if isinstance(entry["time"], tuple) else [entry["time"]]
-    return max(row[c] for c in times), (row[entry["pos"]] if entry["pos"] else None)
+    """(time, place) the entry's own columns give a row; (None, None) where the row has none. A row placed by places alone has no time."""
+    times, later, places = ka.placing_columns(entry)
+    p = [row[c] for c in places]
+    p = None if not p or any(x is None or x != x for x in p) else int(max(p))
+    if not times:
+        return None, p
+    if any(row[c] is None for c in times):
+        return None, None
+    return max([row[c] for c in times] + [row[c] for c in later if row[c] is not None]), p
+
+
+def _is_known(entry, when, p, t):
+    """The rule of feed_rows._known, said again here, apart from the code."""
+    if not ka.placing_columns(entry)[0]:
+        return p <= t.position
+    if entry["kind"] in ("known", "moment") or (not entry["strict"] and entry["pos"]):
+        return (when, -1 if p is None else p) <= (t.received_ns, t.position)
+    if entry["strict"]:
+        return when < t.received_ns
+    return when <= t.received_ns
 
 
 def test_a_fact_row_is_never_yielded_before_its_known_place_and_each_is_yielded_once(first_ticks, folder):
@@ -124,17 +142,10 @@ def test_a_fact_row_is_never_yielded_before_its_known_place_and_each_is_yielded_
     for t in ticks:
         for layer, row in t.facts:
             entry = ka.placing_entry(layer)
-            keys = ([*entry["time"]] if isinstance(entry["time"], tuple) else [entry["time"]]) + ([entry["pos"]] if entry["pos"] else [])
+            keys = [c for group in ka.placing_columns(entry) for c in group]
             assert all(c in row for c in keys), f"{layer}: the key columns of a placed row are handed with it"
             when, p = _key(entry, row)
-            if entry["kind"] in ("known", "moment"):
-                assert (when, p if p is not None else -1) <= (t.received_ns, t.position), (layer, row)
-            elif entry["strict"]:
-                assert when < t.received_ns, (layer, row)
-            elif entry["pos"]:
-                assert (when, p if p is not None else -1) <= (t.received_ns, t.position), (layer, row)
-            else:
-                assert when <= t.received_ns, (layer, row)
+            assert _is_known(entry, when, p, t), (layer, row)
             handed[layer] = handed.get(layer, 0) + 1
     # each row once: the count handed is the count of stored rows placed by the last tick, counted here by pyarrow
     last = ticks[-1]
@@ -142,21 +153,14 @@ def test_a_fact_row_is_never_yielded_before_its_known_place_and_each_is_yielded_
     for layer, count in handed.items():
         entry = ka.placing_entry(layer)
         paths = w._fact[layer]["paths"]
-        times = list(entry["time"]) if isinstance(entry["time"], tuple) else [entry["time"]]
+        columns = [c for group in ka.placing_columns(entry) for c in group]
         n = 0
         for path in paths:
-            tab = pq.read_table(path, columns=[*times, *([entry["pos"]] if entry["pos"] else [])]).to_pylist()
-            for r in tab:
-                if any(r[c] is None for c in times):
+            for r in pq.read_table(path, columns=columns).to_pylist():
+                when, p = _key(entry, r)
+                if when is None and p is None:
                     continue
-                when, p = max(r[c] for c in times), (r[entry["pos"]] if entry["pos"] else None)
-                if entry["kind"] in ("known", "moment") or (not entry["strict"] and entry["pos"]):
-                    ok = (when, -1 if p is None else p) <= (last.received_ns, last.position)
-                elif entry["strict"]:
-                    ok = when < last.received_ns
-                else:
-                    ok = when <= last.received_ns
-                n += ok
+                n += _is_known(entry, when, p, last)
         assert n == count, (layer, n, count)
 
 
@@ -414,11 +418,11 @@ def test_p3_a_fact_row_with_no_time_is_counted_and_named_not_handed(first_ticks)
     total = 0
     for layer, spec in w._fact.items():
         entry = spec["entry"]
-        times = list(entry["time"]) if isinstance(entry["time"], tuple) else [entry["time"]]
+        columns = [c for group in ka.placing_columns(entry) for c in group]
         n = 0
         for path in spec["paths"]:
-            tab = pq.read_table(path, columns=times).to_pylist()
-            n += sum(any(r[c] is None for c in times) for r in tab)
+            tab = pq.read_table(path, columns=columns).to_pylist()
+            n += sum(_key(entry, r) == (None, None) for r in tab)
         name = f"{layer} (rows)"
         if n:
             assert w.not_handed[name] == f"no time on the row: {n} rows", name

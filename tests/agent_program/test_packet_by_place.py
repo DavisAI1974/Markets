@@ -133,3 +133,33 @@ def test_the_count_of_dipole_facts_known_at_a_tick_is_kept_afterwards(planes):
         lay, _, _ = _lay(planes, day, "dipole-peaks")
         assert "dipole_peak_facts_known" in lay.columns_afterwards and "dipole_peak_facts_known" not in lay.columns
         assert lay.columns == ["position_on_tape"]
+
+
+# ---- 3: peak-lives is placed by its own places on the tape: its stored end times are rounded --------------------------------------
+@pytest.mark.parametrize("day", DAYS)
+def test_a_peak_life_is_never_placed_before_its_end_place_on_the_tape(planes, ticks, day):
+    import numpy as np
+    lay, _, _ = _lay(planes, day, "peak-lives")
+    recv, pos, rp = _last(planes, day)
+    rows = lay.rows_at(range(lay.n), columns=["known_position", "end_position"])
+    place = [max(int(r["known_position"]), int(r["end_position"])) if r["known_position"] is not None
+             and r["end_position"] is not None else None for r in rows]
+    assert [None if p < 0 else int(p) for p in lay.pos] == place
+    # at any tick before the later place, the row is not placed, a tick of the same nanosecond among them
+    day_pos, day_recv = rp.pos[rp.in_day], rp.recv[rp.in_day]
+    early = []
+    for i, p in enumerate(place):
+        k = int(np.searchsorted(day_pos, p)) if p is not None else 0
+        if p is not None and k > 0 and k < len(day_pos) and lay.placed_mask(int(day_recv[k - 1]), int(day_pos[k - 1]))[i]:
+            early.append(i)
+    assert not early, (len(early), early[:3])
+    from tools.decider import feed_rows as fr
+    entry = ka.placing_entry("peak-lives")
+    items, _ = _feeder_rows(day, "peak-lives")
+    for key, row, _ in items:
+        p = max(int(row["known_position"]), int(row["end_position"]))
+        assert fr.Walk._known(None, entry, key, recv, p) and not fr.Walk._known(None, entry, key, recv, p - 1)
+    tpos, trec = ticks(day)
+    got = _research(day, "peak-lives", tpos, trec)
+    for (path, i), tick in _laid(got, tpos).items():
+        assert int(tpos[tick]) >= place[i], (i, place[i])
