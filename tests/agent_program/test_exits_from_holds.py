@@ -57,7 +57,7 @@ def again():
     cat = subprocess.Popen(["cat", *parts], stdout=subprocess.PIPE)
     unzip = subprocess.Popen(["gzip", "-dc"], stdin=cat.stdout, stdout=subprocess.PIPE, bufsize=1 << 20)
     cat.stdout.close()
-    column, rows, rules, texts = {}, {}, {}, {}
+    column, rows, rules, texts, orders = {}, {}, {}, {}, {}
     total = 0
     for line in unzip.stdout:
         r = json.loads(line)
@@ -74,12 +74,16 @@ def again():
             if e["says"] != "stay" and (tid, at, word[at]) not in texts:
                 texts[tid, at, word[at]] = tuple(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)
                                                  for x in (e["reason"], e["reading"]))
+        closing = [e["name"] for e in r["entries"] if e["says"] == "close"]
+        if closing:
+            orders.setdefault((tid, r["position"]), closing)    # the names in the order the row holds them
         rows.setdefault(tid, []).append((r["position"], r["received"], bytes(word)))
     assert unzip.wait() == 0 and cat.wait() == 0
     width = len(column)
     for kept in rows.values():
         kept[:] = [(p, ns, w.ljust(width, b"-")) for p, ns, w in kept]
-    return {"names": list(column), "rows": rows, "rules": rules, "texts": texts, "total": total}
+    return {"names": list(column), "rows": rows, "rules": rules, "texts": texts, "orders": orders,
+            "total": total}
 
 
 def secs(ns, first):
@@ -94,7 +98,8 @@ def test_the_line_of_every_trade(made, again):
         hits = [i for i, row in enumerate(kept) if LETTER["close"] in row[2]]
         if hits:
             position, ns, word = kept[hits[0]]
-            said = [names[i] for i, c in enumerate(word) if c == LETTER["close"]]
+            said = again["orders"][tid, position]
+            assert sorted(said) == sorted(names[i] for i, c in enumerate(word) if c == LETTER["close"])
             line += [position, ns, hits[0], secs(ns, kept[0][1])]
         else:
             said = None
@@ -104,8 +109,8 @@ def test_the_line_of_every_trade(made, again):
     assert len(found) == len(expected)
     for got, (want, said) in zip(found, expected):
         assert got[:-1] == want
-        # every name at that tick: the program holds them in the row's order, this method in its own
-        assert (got[-1] == "") if said is None else (sorted(json.loads(got[-1])) == sorted(said))
+        # every name at that tick, in the order the row holds them
+        assert (got[-1] == "") if said is None else (json.loads(got[-1]) == said)
 
 
 def test_the_line_of_every_trade_and_piece(made, again):
