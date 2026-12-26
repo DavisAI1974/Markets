@@ -52,7 +52,13 @@ def rules_and_followers(platform, plan):
     return managers, followers
 
 
+def _refuse_the_sealed_trade_day(day):
+    if day == SEALED:
+        raise ValueError("trade day 2023-10-18 is not opened")
+
+
 def stretch_places(rows_folder, day, from_ns, to_ns):
+    _refuse_the_sealed_trade_day(day)
     out = []
     for position, (received,) in tape.rows_for_calculations(rows_folder, day, [rf.RECEIVED]):
         if received >= to_ns:
@@ -63,6 +69,7 @@ def stretch_places(rows_folder, day, from_ns, to_ns):
 
 
 def count(laid_path, stored_folder, places, day, exit_name, managers, followers, order_rules=None):
+    _refuse_the_sealed_trade_day(day)
     opener = gzip.open if str(laid_path).endswith(".gz") else open
     starts, ends, laid_kinds = {}, {}, set()
     with opener(laid_path, "rt", encoding="utf8") as f:

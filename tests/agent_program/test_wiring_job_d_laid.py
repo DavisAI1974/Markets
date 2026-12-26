@@ -341,6 +341,12 @@ def test_fe_the_count_for_planning_on_the_half_hour_and_its_refusals(walked, tmp
         plan.main(["--laid", nowhere, "--stored", nowhere, "--rows", nowhere, "--from-ns", "1", "--to-ns", "2", "--picking",
                    "picking_exit_state_alone", "--platform", nowhere, "--trade-day", "2023-10-18"])
     assert refused.value.code == 2 and "trade day 2023-10-18 is not opened" in capsys.readouterr().err
+    # and by count() and stretch_places() called from Python: every path given here does not exist either
+    with pytest.raises(ValueError, match="trade day 2023-10-18 is not opened"):
+        plan.stretch_places(nowhere, plan.SEALED, 1, 2)
+    with pytest.raises(ValueError, match="trade day 2023-10-18 is not opened"):
+        plan.count(nowhere, nowhere, [], plan.SEALED, "line_against_the_trade_once_the_dipole_is_with (exit)", set(), {})
+    assert plan.SEALED.isoformat() == "2023-10-18"
 
 
 # the kept journal of run 9c738b13 (trade day 2023-10-02): real rows of the platform's session
