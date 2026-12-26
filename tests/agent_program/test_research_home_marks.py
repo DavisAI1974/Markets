@@ -873,7 +873,12 @@ GIVES_NO_SESSION_A_STORED_CLAIMS_WORDS = {
         decider/programs/decider_v2.py:_exhaustion_before decider/programs/decider_v2.py:_book_size decider/research_cases.py:day_lines
         decider/research_exhaustion_hold.py:run decider/research_sheet.py:result_columns decider/research_sheet.py:run decider/row_deciders.py:three_counts
         decider/serve.py:make_brief ratchet/file_proposer.py:brief ratchet/file_proposer.py:__call__ ratchet/loop.py:run_loop ratchet/proposer.py:brief
-        ratchet/proposer.py:__call__ token_test/baseline.py:load_output token_test/replay.py:_flat_text token_test/trigger.py:build_task""",
+        ratchet/proposer.py:__call__ token_test/baseline.py:load_output token_test/replay.py:_flat_text token_test/trigger.py:build_task
+        decider/programs/decider_take_where_readable.py:decide""",
+    # Job D's run record (2026-12-26): an option's fixed text is its label, the columns it reads, its kind, its saying and its picking
+    # (`row_deciders.FIXED_KEYS`), made in code by the options register and written once a run; no node of the graph is read there.
+    "not a claim's words: the fixed text of an option in a run's own record (its label, its columns, its kind, its saying, its picking)":
+        "decider/row_deciders.py:read_texts decider/row_deciders.py:join_entry",
 }
 
 
