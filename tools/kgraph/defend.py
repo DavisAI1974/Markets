@@ -99,7 +99,7 @@ from pathlib import Path
 
 import subprocess
 
-from . import schema
+from . import research_home, schema
 from .extract import MIN_QUOTE_WORDS, check_claim as quote_check, repo_dirs
 from .sources import REPOS, code_stamp, git, link, source_id, source_node
 from .store import GraphStore, now, sha
@@ -628,6 +628,9 @@ def _outcome_line(a: dict, reviewer: bool = False) -> str | None:
 def brief(store: GraphStore, claim_id: str, dirs: dict | None = None) -> str:
     c = _registered(store, claim_id)
     a = c["attrs"]
+    kept_out = research_home.kept(store)                  # a marked claim is named by its id and its words are not given
+    if claim_id in kept_out:
+        return f"# Challenge brief for {claim_id} (revision {c['rev']})\n\n{research_home.KEPT_OUT}\n"
     dirs = dirs or repo_dirs(store.data_root, None, None)
     art = _blob(dirs[a["artifact_repo"]], a["code_commit"], a["artifact_path"]).decode("utf-8", errors="replace")
     out = [f"# Challenge brief for {claim_id} (revision {c['rev']})", "",
@@ -659,8 +662,9 @@ def brief(store: GraphStore, claim_id: str, dirs: dict | None = None) -> str:
             src = store.node(ga["source"]) if ga.get("source") else None
             where = (f"{src['attrs']['path']} lines {ga['line_start']}-{ga['line_end']}" if src
                      else "no source line (marked an inference)")
-            out += [f"### {i}. Claim of the graph {g['id']} ({where})", "", ga.get("exact_claim") or ga["text"]]
-            if ga.get("quote"):
+            hidden = g["id"] in kept_out
+            out += [f"### {i}. Claim of the graph {g['id']} ({where})", "", research_home.KEPT_OUT if hidden else ga.get("exact_claim") or ga["text"]]
+            if ga.get("quote") and not hidden:
                 out += ["", f"Quoted from the file: {ga['quote']}"]
         elif g["kind"] == "rule":
             spec = json.loads(_blob(dirs["paper-trading-platform"], g["commit"], g["path"]))["specification"]
@@ -821,6 +825,10 @@ def show(store: GraphStore, claim_id: str, run: str | None = None) -> str:
     a = c["attrs"]
     out = [f"{claim_id}  revision {c['rev']}  (registered by {a['proposer_run']})"
            + f"  (shown to {run})"]
+    if claim_id in research_home.kept(store):             # its words, falsifiers, grounds and challenges are its words: none of them is given
+        out.append(research_home.KEPT_OUT)
+        out += [f"{k}: {a[k]}" for k in ("proposer", "artifact_repo", "artifact_path", "code_commit", "artifact_sha256") if k in a]
+        return "\n".join(out)
     for k in ("proposer", "hypothesis", "exact_claim", "scope", "boundaries", "mechanism", "alternatives", "falsifiers",
               "artifact_repo", "artifact_path", "code_commit", "artifact_sha256", "data_manifest_hashes",
               "outcome_visibility", "inference", "inference_reason", "source_event_ids", "event_time", "knowledge_time",
@@ -882,12 +890,14 @@ def show(store: GraphStore, claim_id: str, run: str | None = None) -> str:
 
 def undefended(store: GraphStore) -> list[str]:
     out = []
+    kept_out = research_home.kept(store)
     for c in sorted(store.nodes("Claim"), key=lambda n: n["id"]):
         if c["attrs"].get("registration") != REGISTRATION:
             continue
         if not any(e["attrs"]["claim_revision"] == c["rev"] for e in challenges_of(store, c["id"])):
             fl = _falsifiers_line(c["attrs"])
-            out.append(f"{c['id']}  revision {c['rev']}  {c['attrs']['exact_claim']}" + (f"  [{fl}]" if fl else ""))
+            words = research_home.KEPT_OUT if c["id"] in kept_out else c['attrs']['exact_claim']
+            out.append(f"{c['id']}  revision {c['rev']}  {words}" + (f"  [{fl}]" if fl else ""))
     return out
 
 

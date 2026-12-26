@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.kgraph import context, defend, extract, grounding, research_home, schema, verify
+from tools.kgraph import context, defend, extract, grounding, platform_scope, read_driver, research_home, resolve, schema, verify
 from tools.kgraph.sources import link, source_node
 from tools.kgraph.store import GraphStore
 
@@ -643,7 +643,9 @@ def test_the_mark_is_read_only_where_a_sessions_text_is_built_and_by_nothing_tha
     assert {n for n, t in code.items() if MARK_NAMES.search(t)} == {
         "tools/kgraph/research_home.py",       # makes the mark
         "tools/kgraph/context.py",             # builds a session's text
-        "tools/kgraph/grounding.py", "tools/kgraph/verify.py", "tools/swarm/reduce.py"}   # print claim words: a marked claim is named by its id
+        "tools/kgraph/grounding.py", "tools/kgraph/verify.py", "tools/swarm/reduce.py",    # print claim words: a marked claim is named by its id
+        "tools/kgraph/platform_scope.py", "tools/kgraph/resolve.py", "tools/kgraph/read_driver.py",    # the same
+        "tools/kgraph/defend.py", "tools/swarm/refute.py"}                                             # the same
     assert {n for n, t in code.items() if re.search(r"\bMEMBER_OF\b", t)} == {
         "tools/kgraph/research_home.py", "tools/kgraph/schema.py",      # makes the mark; names the link type
         "tools/kgraph/ingest_det.py",                                  # writes a manifest's own links, reads none
@@ -729,6 +731,84 @@ def test_the_open_conflicts_name_a_marked_claim_by_id_and_give_none_of_its_words
         assert said not in out and "change: observed words" in out
     else:
         assert said in out and quoted not in out and "change: observed words" not in out and "change: an event" not in out
+
+
+# ---- reviewer run 1026, heading 3: the other places that print a claim's words ----
+def _words_of(a: dict) -> str:
+    return " ".join(str(a["text"]).split())
+
+
+def test_the_evaluators_brief_names_a_marked_claim_by_id_and_gives_none_of_its_words(live, monkeypatch):
+    store, dirs, root = live
+    before = platform_scope.brief(store).split("\n")
+    claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
+    line = [l for l in before if l.startswith("claim:") and len(_words_of(claims[l.split(" | ")[0]]).split()) > 6][0]
+    cid = line.split(" | ")[0]
+    assert _words_of(claims[cid]) in line
+    _mark_for_the_check(monkeypatch, store, cid)
+    after = platform_scope.brief(store).split("\n")
+    mine = [l for l in after if l.startswith(cid + " | ")]
+    assert len(mine) == 1 and KEPT_OUT in mine[0] and _words_of(claims[cid]) not in mine[0]
+    assert [l for l in after if not l.startswith(cid + " | ")] == [l for l in before if not l.startswith(cid + " | ")]
+
+
+def test_the_list_of_platform_ties_names_a_marked_claim_by_id_and_gives_none_of_its_words(live, monkeypatch, capsys):
+    store, dirs, root = live
+    cid = sorted(i for i in platform_scope.ties(store) if store.node(i)["type"] == "Claim")[0]
+    args = ["--data", str(root), "--graph-dir", str(store.dir), "list"]
+    words = store.node(cid)["attrs"]["text"]
+    platform_scope.main(args)
+    assert [l for l in capsys.readouterr().out.split("\n") if l.startswith(cid + " | ") and words.split("\n")[0] in l]
+    _mark_for_the_check(monkeypatch, store, cid)
+    platform_scope.main(args)
+    mine = [l for l in capsys.readouterr().out.split("\n") if l.startswith(cid + " | ")]
+    assert len(mine) == 1 and KEPT_OUT in mine[0] and words.split("\n")[0] not in mine[0]
+
+
+def test_the_name_candidates_name_a_marked_example_claim_by_id_and_give_none_of_its_words(live, monkeypatch):
+    store, dirs, root = live
+    before = resolve.candidates(store)
+    first: dict[str, str] = {}
+    for e in store.edges("MENTIONS"):
+        first.setdefault(e["dst"], e["src"])
+    rows = [l for l in before.split("\n") if l.split(" | ")[0] in first]
+    cid = [first[l.split(" | ")[0]] for l in rows if len(store.node(first[l.split(" | ")[0]])["attrs"]["text"].split()) > 6][0]
+    words = store.node(cid)["attrs"]["text"]
+    assert words in before
+    _mark_for_the_check(monkeypatch, store, cid)
+    after = resolve.candidates(store)
+    assert words not in after and f"{cid}: {KEPT_OUT}" in after
+
+
+def test_a_quote_found_in_several_places_is_not_given_for_a_marked_claim(live, monkeypatch):
+    store, dirs, root = live
+    c = [c for c in sorted(store.nodes("Claim"), key=lambda n: n["id"]) if c["attrs"].get("source") and len((c["attrs"].get("quote") or "").split()) > 6][0]
+    quote = c["attrs"]["quote"]
+    lines = quote.split("\n") * 2          # change: the document is the claim's own quoted words written twice, at another commit
+
+    def printed() -> str:
+        mine = [q for q in read_driver._located_detail(store, c["attrs"]["source"], "change: another commit", lines)[2] if q["claim"] == c["id"]]
+        assert len(mine) == 1
+        rows = read_driver._disposition_rows([{"repo": "change: a repo", "path": "change: a path", "left_out": [], "several_places": mine}], [], [])
+        return read_driver._several_line("change: a document", mine[0]) + "\n" + json.dumps(rows, ensure_ascii=False)
+
+    assert quote.split("\n")[0] in printed()
+    _mark_for_the_check(monkeypatch, store, c["id"])
+    out = printed()
+    assert c["id"] in out and KEPT_OUT in out and quote.split("\n")[0] not in out
+
+
+def test_the_falsifiers_not_checked_of_a_marked_claim_are_not_given(live, monkeypatch):
+    store, dirs, root = live
+    before = verify.unchecked(store)
+    cid = before[0].split("  ")[0]
+    words = store.node(cid)["attrs"]["falsifiers"][0]["observation"]
+    mine = [l for l in before if l.startswith(cid + "  ")]
+    _mark_for_the_check(monkeypatch, store, cid)
+    after = verify.unchecked(store)
+    now_ = [l for l in after if l.startswith(cid + "  ")]
+    assert words in "\n".join(mine) and len(now_) == len(mine) and all(KEPT_OUT in l for l in now_) and words not in "\n".join(now_)
+    assert [l for l in after if l not in now_] == [l for l in before if l not in mine]
 
 
 def test_a_reason_the_foot_does_not_know_is_still_counted_with_its_own_words(world, marked, monkeypatch):

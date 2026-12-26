@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.kgraph import defend, grounding, schema
+from tools.kgraph import defend, grounding, research_home, schema
 from tools.kgraph.extract import repo_dirs
 from tools.kgraph.store import GraphStore
 
@@ -234,6 +234,23 @@ def test_a_revision_that_drops_a_ground_withdraws_its_link(world):
     cited_edges = [e for e in s.edges(withdrawn=True) if e["type"] == "SUPPORTS" and e["dst"] == cid and e["attrs"].get("withdrawn")]
     assert cited_edges and all(e["attrs"]["withdrawn_reason"] for e in cited_edges)
     assert s.history(r["withdrawn"][0])          # the earlier line is kept
+
+
+def test_a_marked_claim_is_named_by_id_in_the_brief_the_show_and_the_undefended_list_and_its_words_are_not_given(world, monkeypatch):
+    s = world["store"]
+    cid = _reg(world, "briefed-marked", inference=False, name="bm.json")["claim"]
+    ground = s.node(CLAIM_ID)["attrs"]["text"]
+    assert ground in defend.brief(s, cid)
+    mark = {"kept_for": "test_day", "kept_why": "change: marked for the check"}
+    monkeypatch.setattr(research_home, "kept", lambda st: {CLAIM_ID: mark})          # change: the claim it rests on is marked; nothing else is changed
+    b = defend.brief(s, cid)
+    assert ground not in b and CLAIM_ID in b and research_home.KEPT_OUT in b and "EXACT-CLAIM-TEXT" in b
+    monkeypatch.setattr(research_home, "kept", lambda st: {cid: mark})               # change: the registered claim itself is marked
+    own = ("EXACT-CLAIM-TEXT", "HYPOTHESIS-TEXT", "SCOPE-TEXT", "BOUNDARIES-TEXT")
+    b, shown, open_ = defend.brief(s, cid), defend.show(s, cid, PROPOSER), [l for l in defend.undefended(s) if l.startswith(cid + "  ")]
+    assert [w for w in own if w in b] == [] and research_home.KEPT_OUT in b and cid in b
+    assert [w for w in own + (MECH, ALT, FALS) if w in shown] == [] and research_home.KEPT_OUT in shown and cid in shown
+    assert len(open_) == 1 and research_home.KEPT_OUT in open_[0] and "EXACT-CLAIM-TEXT" not in open_[0]
 
 
 def test_the_brief_holds_the_claim_and_grounds_and_not_the_proposers_reasoning(world):

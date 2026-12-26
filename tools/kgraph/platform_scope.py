@@ -41,7 +41,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import schema
+from . import research_home, schema
 from .sources import code_stamp, link
 from .store import GraphStore, edge_id
 
@@ -156,13 +156,14 @@ Return JSON only: {"tied": [{"claim": "<id>", "why": "<a few words: which of a, 
 def brief(store: GraphStore) -> str:
     """The evaluator's brief: every claim that is neither Greg's nor a rule nor firmly marked."""
     t = ties(store)
+    kept_out = research_home.kept(store)                  # a marked claim is named by its id and its words are not given
     rows = []
     for c in sorted(store.nodes("Claim"), key=lambda n: (n["attrs"].get("source") or "", n["attrs"].get("line_start") or 0, n["id"])):
         if exempt(c) or (c["id"] in t and t[c["id"]]["rule"] not in PROVISIONAL):
             continue
         a = c["attrs"]
         rows.append(f"{c['id']} | {a['statement_kind']} | {a.get('said_by') or '-'} | "
-                    + _ws.sub(" ", a["text"]).strip() + (" [P]" if c["id"] in t else ""))
+                    + (research_home.KEPT_OUT if c["id"] in kept_out else _ws.sub(" ", a["text"]).strip()) + (" [P]" if c["id"] in t else ""))
     return EVALUATOR_BRIEF + "\n" + "\n".join(rows) + "\n"
 
 
@@ -231,9 +232,11 @@ def main(argv=None) -> int:
     if a.verb == "mark":
         print(json.dumps(mark(store, repo_dirs(store.data_root, a.markets, a.platform)), indent=1))
     elif a.verb == "list":
+        kept_out = research_home.kept(store)
         for nid, t in sorted(ties(store).items()):
             n = store.node(nid)
-            print(f"{nid} | {t['rule']} | {t['why']} | {(n['attrs'].get('text') or n['type'])}")
+            words = research_home.KEPT_OUT if nid in kept_out else (n['attrs'].get('text') or n['type'])
+            print(f"{nid} | {t['rule']} | {t['why']} | {words}")
     elif a.verb == "brief":
         text = brief(store)
         Path(a.out).write_text(text, encoding="utf-8")

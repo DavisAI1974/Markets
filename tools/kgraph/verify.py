@@ -294,13 +294,15 @@ def waiting(store: GraphStore) -> list[dict]:
 
 def unchecked(store: GraphStore) -> list[str]:
     out = []
+    kept_out = research_home.kept(store)                                          # a marked claim is named by its id and its words are not given
     for c in sorted(store.nodes("Claim"), key=lambda n: n["id"]):
         if c["attrs"].get("registration") != defend.REGISTRATION:
             continue
         done = {(e["attrs"]["claim_revision"], e["attrs"]["falsifier"]) for e in checks_of(store, c["id"])}
         for i, f in enumerate(c["attrs"]["falsifiers"]):
             if (c["rev"], f["observation"]) not in done:
-                out.append(f"{c['id']}  revision {c['rev']}  falsifier {i}: {f['observation']}")
+                words = research_home.KEPT_OUT if c["id"] in kept_out else f['observation']
+                out.append(f"{c['id']}  revision {c['rev']}  falsifier {i}: {words}")
     return out
 
 

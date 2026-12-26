@@ -43,7 +43,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import extract, schema
+from . import extract, research_home, schema
 from .store import GraphStore
 
 
@@ -172,7 +172,8 @@ def _located_detail(store: GraphStore, source_id: str, commit: str, text_lines: 
         places = [(bisect.bisect_right(starts, lo), bisect.bisect_right(starts, hi)) for lo, hi in spans]
         if len(places) > 1:
             n["in more than one place"] += 1
-            several.append({"claim": c["id"], "quote": q, "test": how, "places": places})
+            several.append({"claim": c["id"], "quote": research_home.KEPT_OUT if c["id"] in research_home.kept(store) else q,   # printed and logged
+                            "test": how, "places": places})
             continue
         n[how] += 1
         cited.update(range(places[0][0], places[0][1] + 1))

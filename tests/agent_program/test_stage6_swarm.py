@@ -593,6 +593,18 @@ def test_synthesis_names_a_marked_claim_by_id_and_gives_none_of_its_words(real, 
     assert all(claims[c]["text"] in text for c in re.findall(r"^claim (claim:[0-9a-f]+) \|", text, re.M) if c not in marked)
 
 
+def test_the_refuters_brief_and_its_evaluation_name_a_marked_claim_by_id_and_give_none_of_its_words(real, root, worker_read, refute_read, tmp_path, monkeypatch):
+    sc = _loaded(real, root, worker_read, tmp_path)
+    ids = R.review_set(sc, [EVENT], 0.7)
+    words = {i: sc.node(i)["attrs"]["text"] for i in ids}
+    monkeypatch.setattr(research_home, "kept", lambda s: {i: {"kept_for": "test_day"} for i in ids})     # change: the event's sent claims are marked
+    body = F.build_refute_brief_parts(sc, ids)[1]
+    assert [i for i in ids if i not in body or words[i] in body] == [] and research_home.KEPT_OUT in body
+    F.load_refute_result(sc, refute_read, RUN_ID, ids)
+    said = [t for n in sc.nodes("Evaluation") for t in n["attrs"]["what_was_checked"] if t.startswith("an attempt to contradict claim ")]
+    assert said and all(research_home.KEPT_OUT in t for t in said) and not [t for t in said for i in ids if words[i] in t]
+
+
 def test_synthesis_names_only_that_events_claims(real, root, worker_read, refute_read, tmp_path):
     sc = _loaded(real, root, worker_read, tmp_path)
     F.load_refute_result(sc, refute_read, RUN_ID, R.review_set(sc, [EVENT], 0.7))

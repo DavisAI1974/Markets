@@ -16,7 +16,7 @@ rank, add up, grade or label (the same list as a worker's text).
 
 from __future__ import annotations
 
-from tools.kgraph import schema
+from tools.kgraph import research_home, schema
 from tools.kgraph.sources import code_stamp, link
 from tools.kgraph.store import GraphStore, sha
 
@@ -93,7 +93,8 @@ def build_refute_brief_parts(store: GraphStore, claim_ids: list[str]) -> tuple[s
             how = ("an inference resting on claims " + ", ".join(
                 e["dst"] for e in store.edges("DERIVED_FROM") if e["src"] == c["id"])) if a["inference"] \
                 else f"cites cells {a['cells']} of {a['cited_node']}"
-            body.append(f"claim {c['id']} | {a['text']} | {how}")
+            words = research_home.KEPT_OUT if c["id"] in research_home.kept(store) else a["text"]
+            body.append(f"claim {c['id']} | {words} | {how}")
         body.append("")
     return REFUTE_SYSTEM, "\n".join(body + ["Return the JSON now."])
 
@@ -180,7 +181,8 @@ def _one_check(store: GraphStore, run: str, ck, i: int, brief_claims: set, stamp
     eid = "eval:" + sha([claim["id"], claim["rev"], RUBRIC, run, ck["cells"], ck["contradicted"], ck["why"]])
     nodes.append({"id": eid, "type": "Evaluation", "attrs": {
         "rubric": RUBRIC,
-        "what_was_checked": [f"an attempt to contradict claim {claim['id']} ({a['text']}) from the stored cells of {event['id']}"],
+        "what_was_checked": [f"an attempt to contradict claim {claim['id']} "
+                             f"({research_home.KEPT_OUT if claim['id'] in research_home.kept(store) else a['text']}) from the stored cells of {event['id']}"],
         "what_was_observed": observed,
         "what_remains_open": open_,
         "check_type": "model-assisted", "method": "tools.swarm.refute", "method_version": stamp,

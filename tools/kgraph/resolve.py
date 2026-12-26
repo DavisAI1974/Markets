@@ -28,7 +28,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import schema
+from . import research_home, schema
 from .extract import repo_dirs
 from .sources import code_stamp, commit_node, git, link, source_id, source_node
 from .store import GraphStore, sha
@@ -294,11 +294,13 @@ def candidates(store: GraphStore) -> str:
     for e in store.edges("MENTIONS"):
         by_ent.setdefault(e["dst"], []).append(e["src"])
     rows = []
+    kept_out = research_home.kept(store)                  # a marked claim is named by its id and its words are not given
     for ent in sorted(surface_forms(store), key=lambda n: n["attrs"]["name"].lower()):
         if ent["id"] in merged:
             continue
         claims = by_ent.get(ent["id"], [])
-        example = store.node(claims[0])["attrs"]["text"] if claims else ""
+        example = ("" if not claims else f"{claims[0]}: {research_home.KEPT_OUT}" if claims[0] in kept_out
+                   else store.node(claims[0])["attrs"]["text"])
         rows.append(f"{ent['id']} | {ent['attrs']['name']} | {len(claims)} | {example}")
     return BRIEF + "\n" + "\n".join(rows) + "\n"
 
