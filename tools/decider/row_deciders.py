@@ -668,7 +668,6 @@ class Driver:
         self.decider = Decider(self)
         self.rows, self.signals = [], []
         self.tick = self.prev_tick = self.prev_before = None
-        self.gate_last = self.gate_before = None        # the last tick the rows gate handed and the one before it
         self.cur_row = self.prev_row = None
         self.fresh = False
         self.decider_ns = self.walk_ns = 0
@@ -683,6 +682,7 @@ class Driver:
         self.step_rows, self.events_seen = [], 0
         self.open_at_end, self.last_stretch, self.texts = [], (None, None), None
         self.files: dict = {}           # the run's record files, open when the run is attached
+        self.gate_last = self.gate_before = None        # the last tick the rows gate handed and the one before it
         self.trades: dict = {}          # (rule, trade_id) -> the trade's opening and its own cursor into signal_log
         self.signal_log: list = []      # (journal signal row, place of the tick it was journaled at; a timer signal: the row before)
         self.at_place, self.at_rows = None, []   # the signal rows journaled at one tick, in journal order
