@@ -88,22 +88,31 @@ STREAMS = ("ticks", "signals", "holds", "starts", "laid", "option-texts", "open-
 
 class Texts:
     """AN ENTRY'S FIXED TEXT ONCE A RUN. `slim(entry)` is the entry as a hold call carries it: its name and everything that varies at the
-    call (says, disposition, reason, reading), `text` = the sha256 of its fixed text, and `read` an empty list (the platform's refusal needs
-    a list there; the columns are in the fixed text). A text not seen before is written first, so a reader joining by (name, sha256) has
-    every word the call had (`join_entry`)."""
+    call (says, disposition, reason, reading), `text` = a small whole number naming its fixed text (given in order of first use in the
+    run), and `read` an empty list (the platform's refusal needs a list there; the columns are in the fixed text). A text is serialised
+    and hashed once, when first met; later calls find its id by comparing the fixed values. A new text is written first (id, name,
+    sha256, text), so a reader joining by id has every word the call had (`join_entry`)."""
 
     def __init__(self, sink):
-        self.sink, self.seen = sink, {}
+        self.sink, self.seen, self.count = sink, {}, 0      # name -> [(fixed values, id)]
 
     def slim(self, entry):
-        text = json.dumps({k: entry[k] for k in FIXED_KEYS if k in entry}, default=str)
-        sha = self.seen.get((entry["name"], text))
-        if sha is None:
-            sha = self.seen[(entry["name"], text)] = hashlib.sha256(text.encode()).hexdigest()
-            self.sink.write(json.dumps(dict(name=entry["name"], sha256=sha, text=text)) + "\n")
+        fixed = {k: entry[k] for k in FIXED_KEYS if k in entry}
+        held = self.seen.setdefault(entry["name"], [])
+        ident = next((i for f, i in held if f == fixed), None)
+        if ident is None:
+            ident, self.count = self.count, self.count + 1
+            text = dumps(fixed)
+            held.append(({k: list(v) if isinstance(v, list) else v for k, v in fixed.items()}, ident))
+            self.sink.write(dumps(dict(id=ident, name=entry["name"], sha256=hashlib.sha256(text.encode()).hexdigest(), text=text)) + "\n")
         out = {k: v for k, v in entry.items() if k not in FIXED_KEYS}
-        out.update(read=[], text=sha)
+        out.update(read=[], text=ident)
         return out
+
+
+def dumps(value):
+    """A record line's JSON, compact: the run's record files are written with no space after a separator."""
+    return json.dumps(value, default=str, separators=(",", ":"))
 
 
 def open_record(folder, name):
@@ -114,15 +123,15 @@ def open_record(folder, name):
 
 
 def read_texts(folder):
-    """{(name, sha256): the fixed keys} of the run; a line whose text is not its sha256 is refused."""
+    """{id: (name, the fixed keys)} of the run; a line whose text is not its sha256, or an id given twice, is refused."""
     if not (Path(folder) / "option-texts.jsonl.gz").exists():
         return {}
     out = {}
     with open_record(folder, "option-texts.jsonl") as f:
         for line in map(json.loads, f):
-            if hashlib.sha256(line["text"].encode()).hexdigest() != line["sha256"]:
-                raise ValueError(f"the text of {line['name']} is not the text of its sha256")
-            out[(line["name"], line["sha256"])] = json.loads(line["text"])
+            if line["id"] in out or hashlib.sha256(line["text"].encode()).hexdigest() != line["sha256"]:
+                raise ValueError(f"the text of {line['name']} is not the text of its sha256, or its id {line['id']} is given twice")
+            out[line["id"]] = (line["name"], json.loads(line["text"]))
     return out
 
 
@@ -130,8 +139,11 @@ def join_entry(entry, texts):
     """The entry whole again: what the record carries, with its fixed text."""
     if "text" not in entry:
         return entry
+    name, fixed = texts[entry["text"]]
+    if name != entry["name"]:
+        raise ValueError(f"text {entry['text']} is {name}'s, not {entry['name']}'s")
     out = {k: v for k, v in entry.items() if k != "text"}
-    out.update(texts[(entry["name"], entry["text"])])
+    out.update(fixed)
     return out
 
 
@@ -705,7 +717,7 @@ class Driver:
     def differ(self, **difference):
         """A row-for-row difference (the feed's quote, or one of the two lines): counted and written whole as it is made, none dropped."""
         self.differences += 1
-        self.files["differences"].write(json.dumps(difference, default=str) + "\n")
+        self.files["differences"].write(dumps(difference) + "\n")
 
     # --- the feed side
     def on_message(self, message):
@@ -795,7 +807,7 @@ class Driver:
                     tape_received_ns=row.get("received"), timer_signal=timer, position=None if tick is None else tick.position,
                     entry_readings=self._start[1], size_so_far=size)
         if "starts" in self.files:
-            self.files["starts"].write(json.dumps(line, default=str) + "\n")
+            self.files["starts"].write(dumps(line) + "\n")
 
     def size_so_far(self, kind, direction, tick):
         """THE SIZE TRADED AT A START, PLACED AMONG THE STARTS OF ITS OWN KIND AND DIRECTION SO FAR IN THIS RUN (D3): known at the start's tick.
@@ -942,7 +954,7 @@ class Driver:
         self.files = {n: gzip.open(session.folder / f"{n}.jsonl.gz", "xt", compresslevel=6, encoding="utf8", newline="\n") for n in STREAMS}
         self.texts = Texts(self.files["option-texts"])
         sink = self.files["laid"]
-        self.laid.sink = lambda line: sink.write(json.dumps(line, default=str) + "\n")
+        self.laid.sink = lambda line: sink.write(dumps(line) + "\n")
         self.pending = None
         for name in ("market",):
             setattr(session.execution, name, self._timed(getattr(session.execution, name), "venue_ns"))
@@ -960,7 +972,7 @@ class Driver:
     def keep_signal(self, record):
         """A question's record: written as made; in memory only what the run's header and after_stretch read at the end."""
         if "signals" in self.files:
-            self.files["signals"].write(json.dumps(record, default=str) + "\n")
+            self.files["signals"].write(dumps(record) + "\n")
         self.signals.append({k: record[k] for k in ("sequence", "answer", "why", "counts", "question_bytes", "timer_signal")})
 
     def on_event(self, event):
@@ -1029,7 +1041,7 @@ class Driver:
         options = [self._slim(e) for e in options]       # what the platform journals: each entry's fixed text once a run (`Texts`)
         if "holds" in self.files:
             record.update(entries=options, entry_readings=[self._slim(e) for e in entry_readings])
-            self.files["holds"].write(json.dumps(record, default=str) + "\n")
+            self.files["holds"].write(dumps(record) + "\n")
         return dict(action=action, picked=picked, options=options, picking=self.picking_text)
 
     def position_now(self):
@@ -1137,7 +1149,7 @@ class Driver:
         self.pending = record
 
     def _write(self, record):
-        self.files["ticks"].write(json.dumps(record, default=str) + "\n")
+        self.files["ticks"].write(dumps(record) + "\n")
         w = record["wall_ns"]
         self.timings["total_wall_ns"] += w
         self.timings["max_wall_ns"] = max(self.timings["max_wall_ns"], w)
@@ -1149,7 +1161,7 @@ class Driver:
             self._write(self.pending)
         self.laid.finish()
         for key, held, working in self.open_at_end:        # D-d: each order's trade still open when the stretch ended, no result figure
-            self.files["open-at-end"].write(json.dumps(dict(rule=key[0], trade_id=key[1], held=held, order_working=working,
+            self.files["open-at-end"].write(dumps(dict(rule=key[0], trade_id=key[1], held=held, order_working=working,
                                                             status=OPEN_AT_END, last_position_on_tape=self.last_stretch[0],
                                                             last_received_ns=self.last_stretch[1])) + "\n")
         for f in self.files.values():

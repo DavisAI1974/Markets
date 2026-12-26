@@ -7,6 +7,7 @@ platform-session check here puts AT MOST 50 STORED ROWS of the stretch through t
 
 import gzip
 import json
+import time
 import subprocess
 import sys
 import types
@@ -107,17 +108,37 @@ def _packets(work, folder, *more):
     """A platform run of at most 50 rows with every packet the program was asked kept (real packets of real stored rows)."""
     from tools.decider import row_deciders as rd
     packets, was = [], rd.build_packet
+    slimmed, slim_was = [], rd.Texts.slim
+    held_ns, hold_was = [], None
+
+    def slim(self, entry):
+        whole = json.dumps(entry, default=str)          # the entry as made, before the call's record is written
+        out = slim_was(self, entry)
+        slimmed.append((whole, json.dumps(out, default=str)))
+        return out
+
+    from tools.decider import feed_rows as fr
+    fr.load_engine(base.PLATFORM)
+    from paper_platform.paper_execution import PaperExecution
+    hold_was = PaperExecution.ask_hold_calls
+
+    def ask_hold_calls(self, *a):                       # THE WHOLE HOLD CALL: readings, pick, record, the platform's journal row
+        t = time.perf_counter_ns()
+        calls = sum(1 for v in self.venues.values() for k in v.holding if v.inventory[k])
+        out = hold_was(self, *a)
+        held_ns.append((time.perf_counter_ns() - t, calls))
+        return out
 
     def build(sig, prior, run, tick, before, marked=None):
         out = was(sig, prior, run, tick, before, marked)
         packets.append((sig["sequence"], out))
         return out
 
-    rd.build_packet = build
+    rd.build_packet, rd.Texts.slim, PaperExecution.ask_hold_calls = build, slim, ask_hold_calls
     try:
-        return dict(_in_process(folder, work, *more), packets=packets)
+        return dict(_in_process(folder, work, *more), packets=packets, slimmed=slimmed, held_ns=held_ns)
     finally:
-        rd.build_packet = was
+        rd.build_packet, rd.Texts.slim, PaperExecution.ask_hold_calls = was, slim_was, hold_was
 
 
 @pytest.fixture(scope="module")
@@ -257,11 +278,12 @@ def test_d1_the_run_writes_the_laid_lines_and_says_what_it_did_not_lay(noskip_ru
             b = p.read_bytes()
             raw = gzip.decompress(b) if p.suffix == ".gz" else b
             sizes[p.name] = (len(raw), len(b) if p.suffix == ".gz" else len(gzip.compress(b, 6)))
-    per = lambda rs: (sum(len(json.dumps(r, separators=(",", ":"))) for r in rs) // len(rs),
-                      len(gzip.compress("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rs).encode(), 6)) // len(rs))
     print("MEASURED files (raw, gzip) bytes:", sizes)
-    print("MEASURED a hold call (raw, gzip): journal", per(calls), "holds", per(held), "of", len(calls), "calls; a tick line of",
-          len(ticks), "(warm rows included):", per(ticks))
+    print("MEASURED a hold call, file bytes over", len(calls), "calls (raw, gzip): journal", tuple(v // len(calls) for v in sizes["events.jsonl.gz" if "events.jsonl.gz" in sizes else "events.jsonl"]),
+          "holds", tuple(v // len(calls) for v in sizes["holds.jsonl.gz"]))
+    spent, asked_of = sum(n for n, _ in noskip_run["held_ns"]), sum(c for _, c in noskip_run["held_ns"])
+    print("MEASURED the whole hold call: mean ms", round(spent / max(asked_of, 1) / 1e6, 3), "over", asked_of, "trade-ticks; mean ms a tick of the stretch",
+          round(sum(t["wall_ns"] for t in stretch) / len(stretch) / 1e6, 3), "; peak RSS MB", header["max_rss_kb"] // 1024)
     print("MEASURED", len(stretch), "ticks of the stretch: laid ns a tick mean", sum(t["laid_ns"] for t in stretch) // len(stretch), "most",
           max(t["laid_ns"] for t in stretch), "; whole tick ns mean", sum(t["wall_ns"] for t in stretch) // len(stretch), "; decider ns a hold call",
           sum(t["decider_ns"] for t in stretch) // max(len(calls), 1), "; max rss kb", header["max_rss_kb"])
@@ -275,12 +297,13 @@ def test_dc_each_options_fixed_text_once_a_run_and_a_reader_has_every_word(noski
         assert (folder_run / f"{name}.jsonl.gz").exists() and not (folder_run / f"{name}.jsonl").exists(), name
     lines = list(map(json.loads, rd.open_record(folder_run, "option-texts.jsonl")))
     assert lines and len({(x["name"], x["sha256"]) for x in lines}) == len(lines), "each text once a run"
+    assert [x["id"] for x in lines] == list(range(len(lines))), "a small whole number in order of first use"
     texts = rd.read_texts(folder_run)
     calls = [r for r in rd.iter_events(folder_run) if r["kind"] == "hold call"]
     assert calls
     for c in calls:
         for e in c["options"] + c["question"]["offered"]:
-            assert e["read"] == [] and (e["name"], e["text"]) in texts and not {"label", "kind", "picking", "said_as"} & set(e)
+            assert e["read"] == [] and type(e["text"]) is int and texts[e["text"]][0] == e["name"] and not {"label", "kind", "picking", "said_as"} & set(e)
             assert {"name", "says", "reason", "reading"} <= set(e)
     whole = [r for r in rd.read_events(folder_run) if r["kind"] == "hold call"]
     held = rd.read_record(folder_run, "holds.jsonl")
@@ -288,6 +311,18 @@ def test_dc_each_options_fixed_text_once_a_run_and_a_reader_has_every_word(noski
     for h in held:
         for e in h["entries"] + h["entry_readings"]:
             assert e["label"] and e["read"] and "text" not in e
+
+
+def test_dc_the_entry_read_back_equals_the_entry_as_it_was_made_on_every_real_hold_call(noskip_run):
+    from tools.decider import row_deciders as rd
+    texts, made = rd.read_texts(noskip_run["folder"]), noskip_run["slimmed"]
+    assert made
+    for whole, slim in made:
+        assert rd.join_entry(json.loads(slim), texts) == json.loads(whole), json.loads(whole)["name"]
+    # the record lines are compact
+    with rd.open_record(noskip_run["folder"], "holds.jsonl") as f:
+        line = f.readline().rstrip("\n")
+    assert line == json.dumps(json.loads(line), separators=(",", ":"))
 
 
 def test_dd_each_orders_trade_still_open_at_the_end_has_a_line_of_its_own(noskip_run):
