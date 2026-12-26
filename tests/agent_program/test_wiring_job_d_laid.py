@@ -281,10 +281,15 @@ def test_fe_the_count_for_planning_on_the_half_hour_and_its_refusals(walked, tmp
     laid = tmp_path / "laid.jsonl"
     laid.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf8")
     args = ["--laid", str(laid), "--stored", str(STORED), "--rows", str(DAY_FOLDER), "--from-ns", str(base.FROM_NS),
-            "--to-ns", str(base.TO_NS), "--picking", "picking_exit_state_alone"]
+            "--to-ns", str(base.TO_NS), "--platform", str(base.PLATFORM), "--picking", "picking_exit_state_alone"]
     assert plan.main(args + ["--trade-day", base.DAY.isoformat()]) == 0
     got = json.loads(capsys.readouterr().out)
     assert (got["starts_that_send_an_order"], got["trade_ticks"], got["not_counted"]) == (217, 117710, [])
+    # G-2: the three managers' trades beside every start
+    assert (got["trades"], got["trade_ticks_with_the_managers"], got["most_open_at_once"]) == (868, 470840, 404)
+    assert plan.main(args + ["--trade-day", base.DAY.isoformat(), "--order-rules", "CL06"]) == 0
+    one = json.loads(capsys.readouterr().out)
+    assert 0 < one["trades"] == one["starts_that_send_an_order"] < 217 and one["trade_ticks"] == one["trade_ticks_with_the_managers"]
     walk, stored = got["from_the_laid_lines"], got["from_the_stored_lines"]
     assert (walk["starts_that_send_an_order"], walk["trade_ticks"], walk["open_at_the_end"]) == (200, 107159, 83)
     assert (stored["starts_that_send_an_order"], stored["trade_ticks"]) == (17, 10551)
@@ -293,5 +298,5 @@ def test_fe_the_count_for_planning_on_the_half_hour_and_its_refusals(walked, tmp
     nowhere = str(tmp_path / "nowhere")
     with pytest.raises(SystemExit) as refused:
         plan.main(["--laid", nowhere, "--stored", nowhere, "--rows", nowhere, "--from-ns", "1", "--to-ns", "2", "--picking",
-                   "picking_exit_state_alone", "--trade-day", "2023-10-18"])
+                   "picking_exit_state_alone", "--platform", nowhere, "--trade-day", "2023-10-18"])
     assert refused.value.code == 2 and "trade day 2023-10-18 is not opened" in capsys.readouterr().err
