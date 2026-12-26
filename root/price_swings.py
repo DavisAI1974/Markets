@@ -13,12 +13,19 @@ beyond by the trade day's last print is kept and marked (`broken` false): nothin
 The trade day's first stay is taken as an origin where the next stay moves away from it, and marked (what stood before
 it is another trade day's).
 
-Several lows may rise to one and the same top. `farthest_to_its_peak` marks, for each top, the one swing that came
-furthest to it (the lowest low; where two lows of one price reach it, the earlier): the whole way from the valley to
-that peak. `whole_both_ways` marks the swings that are a valley and its peak read from either end: the peak is the
-highest print before price traded below the valley, AND the valley is the lowest print since price last stood above the
-peak. Where it is false the origin is a turn inside a larger move (price had already come from further). Every swing
-stays in the list; the marks only say what each one is.
+A LINE IS NOT A TURN. When price leaves a low and comes back to that same price without trading below it, each
+return is a low of its own and has its own line ("for every low"). `touch` numbers them (1 the first time price stood
+at that low, 2 the next time it came back to it unbroken, and so on), `touches` says how many there were in all and
+`first_touch_swing` names the first: a count of TURNS takes the lines whose `touch` is 1.
+
+Several lows may rise to one and the same top. `farthest_to_its_peak` marks, among the swings that END AT THAT SAME
+PRINT, the one that came furthest to it (the lowest low; where two lows of one price reach it, the earlier). It does
+not say no lower low stood further back: a second top at the same price is another print and has its own mark.
+`far_end_read_back` says the low is the lowest print since price last stood above the top (read back from the top, the
+low is its far end). `whole_both_ways` is both marks together: a valley and its peak, each the other's, taken once.
+Where `whole_both_ways` is false, either the origin is a turn inside a larger move (`far_end_read_back` false: price
+had already come from further), or it is a later touch of the same low (`far_end_read_back` true, `touch` above 1).
+Every swing stays in the list; the marks only say what each one is.
 
 HOW FAR PRICE CAME INTO THE ORIGIN stands beside how far it went from it (`steps_into_the_origin`): read back from a
 low, the highest print since price last stood below that low. A valley price fell far into and rose far out of is a
@@ -32,7 +39,10 @@ furthest print as it took to get from one to the other, widened to the whole of 
 close-up is the 60-second line's own hump at the turn with the hump before it and the hump after it.
 
 EVERYTHING HERE IS KNOWN ONLY AFTERWARDS (how far a swing went is known when it is over): the files belong in
-`afterwards/price-swings/` of the trade day's daily files and are never handed to a decider. PROVISIONAL AND GROSS: no
+`afterwards/price-swings/` of the trade day's daily files and are never handed to a decider. WHEN EACH COLUMN IS KNOWN
+is said column by column (`KNOWN`, and in the receipt). NO LINE EXISTS AT ITS ORIGIN'S OWN TICK: that a price was a low
+is known only at the first print that leaves it (`left_received_ns`); a join on the origin's own moment looks ahead.
+PROVISIONAL AND GROSS: no
 order, fill, fee or slippage; nothing is averaged; each swing its own line; each trade day its own.
 
     python3 -m root.price_swings <trade day> --rows <the daily files> --out <a folder outside them> [--pictures 6]
@@ -71,6 +81,9 @@ COLUMNS = [
     ("origin_last_position_on_tape", "the last trade of the stay at the origin price (price leaves the origin after it)"),
     ("origin_last_received_ns", "and the moment it was received"),
     ("origin_trades", "tape trades in the stay at the origin price"),
+    ("left_position_on_tape", "the first print after the stay at the origin, away from it: its place on the tape. ONLY AT "
+                              "THIS PRINT is the origin known to be a low (a high): the line does not exist before it"),
+    ("left_received_ns", "and the moment it was received"),
     ("furthest_price", "the furthest price traded before price traded beyond the origin (or by the last print), dollars"),
     ("furthest_position_on_tape", "the first trade at the furthest price: its place on the tape"),
     ("furthest_received_ns", "and the moment it was received"),
@@ -78,7 +91,7 @@ COLUMNS = [
     ("seconds_to_the_furthest", "from the last trade at the origin to the first trade at the furthest price, seconds"),
     ("tape_trades_to_the_furthest", "tape trades after the last trade at the origin, to the first at the furthest price"),
     ("ticks_to_the_furthest", "places on the tape between those two trades"),
-    ("broken", "true: price traded beyond the origin before the trade day's last print; false: it had not by then"),
+    ("broken", "true: price traded beyond the origin by the trade day's last print (that print included); false: it had not"),
     ("break_price", "the first print beyond the origin, dollars (empty where not broken)"),
     ("break_position_on_tape", "its place on the tape (empty where not broken)"),
     ("break_received_ns", "the moment it was received (empty where not broken)"),
@@ -86,8 +99,14 @@ COLUMNS = [
     ("tape_trades_to_the_break", "tape trades after the last trade at the origin, to that print (empty where not broken)"),
     ("begins_at_the_first_print", "true: the origin is the trade day's first stay (what stood before it is not this trade day's)"),
     ("farthest_to_its_peak", "true: of the swings that end at this same furthest print, the one that came furthest"),
-    ("whole_both_ways", "true: also read BACK from the furthest print the origin is the far end: no print since price last "
-                        "stood beyond the furthest price is beyond the origin (a valley and its peak, each the other's)"),
+    ("far_end_read_back", "true: read BACK from the furthest print the origin is the far end: no print since price last "
+                          "stood beyond the furthest price is beyond the origin"),
+    ("whole_both_ways", "true: farthest_to_its_peak AND far_end_read_back (a valley and its peak, each the other's, taken "
+                        "once: a later touch of the same low is false here though its far_end_read_back is true)"),
+    ("touch", "which time price stood at this origin price without having traded beyond it in between: 1 the first, 2 the "
+              "next time it came back to it, and so on (lines with the same direction, origin price and break are one low)"),
+    ("touches", "how many such times there were in all for this low (known only when the low is broken or the trade day ends)"),
+    ("first_touch_swing", "the swing number of touch 1 of this low (its own number where touch is 1)"),
     ("steps_into_the_origin", "how far price CAME to the origin: price steps from the furthest price on the other side since "
                               "price last stood beyond the origin, to the origin (empty for the trade day's first stay)"),
     ("came_from_price", "that furthest price on the other side, dollars"),
@@ -98,6 +117,14 @@ COLUMNS = [
                                                "it came is read from the trade day's first print on (what stood before is not this trade day's)"),
 ]
 NAMES = [name for name, _ in COLUMNS]
+AT_THE_LEAVING = ("at the print that leaves the origin (left_received_ns), never earlier: only then is the origin a low "
+                  "or a high and only then does the line exist; it uses nothing received after that print")
+AT_THE_END = "only when the swing is over: at its break, or at the trade day's last print where it was not broken"
+_OVER = {"furthest_price", "furthest_position_on_tape", "furthest_received_ns", "steps", "seconds_to_the_furthest",
+         "tape_trades_to_the_furthest", "ticks_to_the_furthest", "broken", "break_price", "break_position_on_tape",
+         "break_received_ns", "seconds_to_the_break", "tape_trades_to_the_break", "farthest_to_its_peak",
+         "far_end_read_back", "whole_both_ways", "touches"}
+KNOWN = {name: "the trade day" if name == "trade_day" else AT_THE_END if name in _OVER else AT_THE_LEAVING for name in NAMES}
 INCHES, DPI = (22, 11), 110                            # drawing only
 FRAMES = ("whole", "origin", "furthest")
 GRAPHS = ("price", "exhaustion", "dipole")
@@ -161,10 +188,13 @@ def swings(day: str, position: np.ndarray, at: np.ndarray, price: np.ndarray) ->
     for direction, turn in WAYS.items():
         found = one_way(turn * steps[first])
         best = {}                                      # for each furthest stay: the swing that came furthest to it
-        for number, (r, j, *_) in enumerate(found):
+        lows = {}                                      # one low: the same origin price and the same break (or none)
+        for number, (r, j, k, *_) in enumerate(found):
             far = abs(int(steps[first[j]] - steps[first[r]]))
             if j not in best or far > best[j][0]:
                 best[j] = (far, number)
+            lows.setdefault((int(steps[first[r]]), k), []).append(number)
+        touch = {number: (place, len(some), some[0]) for some in lows.values() for place, number in enumerate(some, 1)}
         for number, (r, j, k, back, came, never) in enumerate(found):
             o, f = int(last[r]), int(first[j])
             b = None if k is None else int(first[k])
@@ -174,6 +204,7 @@ def swings(day: str, position: np.ndarray, at: np.ndarray, price: np.ndarray) ->
                 origin_price=float(price[o]), origin_first_position_on_tape=int(position[first[r]]),
                 origin_first_received_ns=int(at[first[r]]), origin_last_position_on_tape=int(position[o]),
                 origin_last_received_ns=int(at[o]), origin_trades=o - int(first[r]) + 1,
+                left_position_on_tape=int(position[o + 1]), left_received_ns=int(at[o + 1]),
                 furthest_price=float(price[f]), furthest_position_on_tape=int(position[f]), furthest_received_ns=int(at[f]),
                 steps=abs(int(steps[f] - steps[o])), seconds_to_the_furthest=seconds(o, f),
                 tape_trades_to_the_furthest=f - o, ticks_to_the_furthest=int(position[f] - position[o]),
@@ -183,7 +214,8 @@ def swings(day: str, position: np.ndarray, at: np.ndarray, price: np.ndarray) ->
                 seconds_to_the_break=None if b is None else seconds(o, b),
                 tape_trades_to_the_break=None if b is None else b - o,
                 begins_at_the_first_print=r == 0, farthest_to_its_peak=best[j][1] == number,
-                whole_both_ways=back and best[j][1] == number,
+                far_end_read_back=back, whole_both_ways=back and best[j][1] == number,
+                touch=touch[number][0], touches=touch[number][1], first_touch_swing=touch[number][2],
                 steps_into_the_origin=None if c is None else abs(int(steps[c] - steps[o])),
                 came_from_price=None if c is None else float(price[c]),
                 came_from_position_on_tape=None if c is None else int(position[c]),
@@ -362,6 +394,9 @@ def run(day, rows_folder, out, pictures: int = 6) -> dict:
     checks.need(opens <= int(s["time"][0]) and int(s["time"][-1]) < closes, "a stored trade is outside the trade day")
     rows = swings(day, s["position"], s["time"], s["price"])
     out.mkdir(parents=True, exist_ok=True)
+    earlier = sorted(out.glob(f"price-swing-{day}-*.png"))  # this program's own earlier pictures of this trade day: a
+    for path in earlier:                                    # picture never stays beside a receipt that does not name it
+        path.unlink()
     table = out / f"research-price-swings-{day}.parquet"
     pq.write_table(pa.table({name: [r[name] for r in rows] for name in NAMES}), table)
     counts = {}
@@ -373,6 +408,9 @@ def run(day, rows_folder, out, pictures: int = 6) -> dict:
         farthest = [r for r in mine if r["farthest_to_its_peak"]]
         counts[direction] = dict(
             swings=len(mine), not_broken_by_the_last_print=sum(not r["broken"] for r in mine),
+            first_touches=sum(r["touch"] == 1 for r in mine), later_touches_of_the_same_low=sum(r["touch"] > 1 for r in mine),
+            lows_by_touches=_count(r["touches"] for r in mine if r["touch"] == 1),
+            far_end_read_back=sum(r["far_end_read_back"] for r in mine),
             farthest_to_its_peak=len(farthest), farthest_to_its_peak_of_more_than_one_step=sum(r["steps"] > 1 for r in farthest),
             both_sides_more_than_one_step=sum(side(r) > 1 for r in mine),
             both_sides_more_than_one_step_by_the_smaller_side=_count(side(r) for r in mine if side(r) > 1),
@@ -395,7 +433,10 @@ def run(day, rows_folder, out, pictures: int = 6) -> dict:
         what="price's own swings of the trade day, with no fixed size, each its own line; and one picture a swing for a first look",
         trade_day=day, source=SOURCE, place=PLACE, why_there=WHY_PLACE, provisional_and_gross=True,
         trades_read=int(len(s["price"])), table=dict(file=table.name, lines=len(rows), sha256=_sha256(table)),
-        columns=[dict(name=name, what=what) for name, what in COLUMNS], counts=counts, pictures=drawn,
+        columns=[dict(name=name, what=what, known=KNOWN[name]) for name, what in COLUMNS], counts=counts, pictures=drawn,
+        a_line_is_not_a_turn="a low price came back to without breaking it has a line for each time (touch 1, 2, ...): "
+                             "a count of turns takes the lines whose touch is 1",
+        earlier_pictures_of_this_trade_day_replaced=len(earlier),
         seconds=round(time.time() - began, 1))
     (out / f"PRICE-SWINGS-{day}.json").write_text(json.dumps(receipt, indent=1) + "\n")
     return receipt
