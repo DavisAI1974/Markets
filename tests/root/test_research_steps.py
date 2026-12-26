@@ -165,7 +165,26 @@ def test_what_is_kept_afterwards_is_in_its_own_group_and_what_is_out_is_not_writ
     cols = _stored(folder, "calc-research_columns-20231002-part000.parquet")
     assert t.column("after.calc-research_columns.leg__steps_in_all").to_pylist() == \
         [cols[s["known_position"]]["leg__steps_in_all"] for s in steps]
-    assert not [n for n in names if n.endswith("program_trade") or "program-trades" in n or "trade-renders-index" in n]
+    # THE STORED PROGRAM'S TRADES ARE PLACED BY WHEN EACH COLUMN IS KNOWN (Greg, 2026-12-25: "You can change the known at"; the
+    # known-at table as placed at markets-data 849d5eba). A column the table keeps `out` (made with the program's fees or its
+    # fill rule) is written in no group; a column it places at a tick is written beside its row and never under `after.`; a
+    # column it keeps for afterwards is written under `after.` only. Before that word no column of the program's trades was
+    # written at all, and this line asserted that.
+    from tools.kgraph import known_at as ka
+    program_layers = ("crypto-ng-tick-program-trades", "crypto-ng-tick-tape-trades", "crypto-ng-tick-turns")
+    assert any(e["kind"] == "out" for layer in program_layers for e in ka.entries_of(layer)), "no column is kept out any more"
+    beside = {layer: 0 for layer in program_layers}
+    for n in names:
+        late = n.startswith("after.")
+        rest = n[len("after."):] if late else n
+        for layer in program_layers:
+            if rest.startswith(layer + "."):
+                kind = ka.resolve(layer, [rest[len(layer) + 1:]])[rest[len(layer) + 1:]]["kind"]
+                assert kind != "out", f"{n}: the known-at table keeps it out, and it is written"
+                assert (kind == "afterwards") if late else (kind in ka.IN_PACKET), f"{n}: placed {kind}, written in the wrong group"
+                beside[layer] += not late
+    assert beside["crypto-ng-tick-program-trades"], "no column of the program's trades is written beside a row"
+    assert not [n for n in names if "trade-renders-index" in n]
     assert not [n for n in names if n.startswith("crypto-ng-tick-turns.") and n.endswith("what_became_of_it")]
     assert "after.crypto-ng-tick-turns.what_became_of_it" in names
 
