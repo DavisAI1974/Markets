@@ -404,3 +404,31 @@ def test_fd_the_header_says_how_many_opening_records_are_kept_and_their_bytes(no
     asked = {(c["rule"], c["trade_id"]) for c in noskip_run["rows"] if c["kind"] == "hold call" and "/" in c["trade_id"]}
     assert opened and held["kept"] - managers == len(opened) and managers == len(asked) > 0
     assert 0 < held["ticks_they_keep"] <= 2 * len(opened) and held["bytes"] > 0
+
+
+def test_g4_the_bytes_of_a_hold_call_on_the_platforms_gzip_journal_as_the_run_writes_it(noskip_run):
+    import zlib
+    path = noskip_run["folder"] / "events.jsonl.gz"
+    if not path.exists():
+        pytest.skip("this platform writes the journal plain: the gzip journal is the platform's opt-in (name it in PLATFORM_DIR)")
+    packed = path.read_bytes()
+    # the platform flushes after every row: each row's compressed bytes are the file's own bytes between two flush marks
+    stream, rows, held, at, pieces = zlib.decompressobj(31), [], b"", 0, packed.split(b"\x00\x00\xff\xff")
+    size = 0
+    for i, piece in enumerate(pieces):
+        chunk = piece + (b"\x00\x00\xff\xff" if i < len(pieces) - 1 else b"")
+        held += stream.decompress(chunk)
+        size += len(chunk)
+        if held.endswith(b"\n"):
+            rows.append((held, size))
+            held, size = b"", 0
+    assert not held and stream.eof and len(noskip_run["rows"]) == len(rows), "one flushed piece a row"
+    assert all(line.count(b"\n") == 1 for line, _ in rows) and sum(n for _, n in rows) + size == len(packed)
+    calls = [(len(line), n) for line, n in rows if json.loads(line)["kind"] == "hold call"]
+    holds = noskip_run["folder"] / "holds.jsonl.gz"
+    raw_holds = len(gzip.decompress(holds.read_bytes()))
+    print("MEASURED G-4 on the gzip journal as written, bytes a hold call over", len(calls), "calls (raw, gzip):",
+          "hold call rows alone", (sum(a for a, _ in calls) // len(calls), sum(b for _, b in calls) // len(calls)),
+          "| the whole journal", (sum(len(line) for line, _ in rows) // len(calls), len(packed) // len(calls)),
+          "| holds.jsonl.gz", (raw_holds // len(calls), holds.stat().st_size // len(calls)))
+    assert calls
