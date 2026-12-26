@@ -46,8 +46,10 @@ DEFAULT_ARCHIVE = "data/nymex_mbo/ng_v0_oct2023"
 
 def commands(a, mailbox: str):
     door = [sys.executable, "-m", "tools.decider.serve", "--mailbox", mailbox, "--data", str(a.data),
-            "--platform", str(a.platform), "--budget", str(a.budget), "--by", "trial-with-decider",
+            "--platform", str(a.platform), "--by", "trial-with-decider",
             "--program", str(a.program), "--poll-s", "0.2"]
+    if a.budget is not None:                       # without one the door cuts nothing
+        door += ["--budget", str(a.budget)]
     trial = [sys.executable, "-m", "paper_platform.trial", "--data", str(a.data), "--trade-day", a.trade_day,
              "--plan", str(a.plan), "--from-minute", f"{a.from_minute:g}", "--minutes", f"{a.minutes:g}",
              "--decider-mailbox", mailbox, "--decider-timeout-s", str(a.decider_timeout_s)]
@@ -155,7 +157,7 @@ def main(argv=None) -> int:
     ap.add_argument("--plan", required=True)
     ap.add_argument("--from-minute", type=float, required=True)
     ap.add_argument("--minutes", type=float, required=True)
-    ap.add_argument("--budget", type=int, required=True, help="packet tokens")
+    ap.add_argument("--budget", type=int, default=None, help="packet tokens")
     ap.add_argument("--keep")
     ap.add_argument("--decider-timeout-s", type=float, default=600)
     ap.add_argument("--go", help="the go file from Greg (written by the main session); needed without --dry, passed to the platform")

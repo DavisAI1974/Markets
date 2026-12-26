@@ -94,6 +94,11 @@ def _ints(chunked):
     import pyarrow as pa
     import pyarrow.compute as pc
     arr = chunked.combine_chunks() if isinstance(chunked, pa.ChunkedArray) else chunked
+    if pa.types.is_floating(arr.type):          # a place stored as a decimal: not a number is the empty cell; whole numbers only
+        empty = pc.is_null(arr, nan_is_null=True).to_numpy(zero_copy_only=False)
+        v = np.where(empty, -1.0, arr.to_numpy(zero_copy_only=False))
+        checks.need(bool(np.all(v == np.floor(v))), 'a column of places holds a number that is not whole')
+        return v.astype(np.int64), empty
     empty = pc.is_null(arr).to_numpy(zero_copy_only=False)
     return pc.fill_null(arr, -1).to_numpy(zero_copy_only=False).astype(np.int64), empty
 
@@ -207,7 +212,7 @@ class Layer:
         e = self.entry
         wanted = np.zeros(len(tpos) + 1, bool)
         wanted[wanted_ticks] = True
-        tcols = list(e['time']) if isinstance(e['time'], tuple) else ([e['time']] if e['time'] else [])
+        tcols, later_cols, pcols = ka.placing_columns(e)
         for path in self.paths:
             if e['kind'] == 'tick':
                 kp, kp_empty = _ints(_column(path, e['pos']))
@@ -220,14 +225,24 @@ class Layer:
                     self.empty_time += int(kt_empty.sum())
                     tick = np.where(kt_empty, len(tpos), tick)
             else:
-                cols = [_ints(_column(path, c)) for c in tcols]
-                empty = np.any([c[1] for c in cols], axis=0)
+                places = [_ints(_column(path, c)) for c in pcols]
+                if places:                  # two places: the later of the two; one of them empty: no place
+                    kp_empty = np.any([c[1] for c in places], axis=0)
+                    kp = np.where(kp_empty, -1, np.max([c[0] for c in places], axis=0))
+                if tcols:
+                    cols = [_ints(_column(path, c)) for c in tcols]
+                    empty = np.any([c[1] for c in cols], axis=0)
+                    kt = np.max([c[0] for c in cols], axis=0)
+                    for c in later_cols:    # the later where it is filled; an empty cell leaves the first time standing
+                        v, ve = _ints(_column(path, c))
+                        kt = np.where(~ve & (v > kt), v, kt)
+                else:                       # placed by its places alone: the received time of the tick at its later place
+                    at = np.minimum(np.searchsorted(tpos, kp), len(tpos) - 1)
+                    empty = kp_empty | (tpos[at] != kp)
+                    kt = trec[at]
                 self.empty_time += int(empty.sum())
-                kt = np.max([c[0] for c in cols], axis=0)
-                if e['pos']:
-                    kp, kp_empty = _ints(_column(path, e['pos']))
-                else:
-                    kp, kp_empty = np.full(len(kt), -1, np.int64), np.zeros(len(kt), bool)
+                if not places:
+                    kp = np.full(len(kt), -1, np.int64)
                 tick = placing_tick(e, kt, kp, tpos, trec)
                 tick = np.where(empty, len(tpos), tick)
                 # a read with no place on the tape (trades leaving the span at a moment with no tick) is placed by its time

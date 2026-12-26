@@ -468,7 +468,7 @@ def test_nodes_of_either_type_of_ANOTHER_run_change_no_byte_of_the_packets_or_th
     for seq in (world["rows"][0]["sequence"], 1671):
         a = sp.build(rows, seq, 20000, store=plain, platform_dir=plat)
         b = sp.build(rows, seq, 20000, store=store, platform_dir=plat)
-        assert "every other run of the same tape: 5 runs hold" in json.dumps(a)       # the line the counts go to
+        assert "every other run of the same tape: their orders and fills" in json.dumps(a) and "5 runs hold" not in json.dumps(a)
         assert _bytes(a) == _bytes(b) and a["sha256"] == b["sha256"]
     ev = sorted(n["id"] for n in plain.nodes("DipoleEvent"))
     for e in (ev[0], ev[len(ev) // 2]):

@@ -1,6 +1,6 @@
 """Watch a platform mailbox, hand each question to an agent as a brief, turn the agent's decision into the answer.
 
-  python3 -m tools.decider.serve --mailbox <folder> --data <markets-data> --platform <checkout> --budget <tokens>
+  python3 -m tools.decider.serve --mailbox <folder> --data <markets-data> --platform <checkout> [--budget <tokens>]
         --by <agent run> [--graph-dir D] [--poll-s N] [--max-wall-clock-s N] [--once]
 
 A question folder `q-<sequence>/` moves through these files, each written whole (temp name, then rename):
@@ -64,7 +64,7 @@ def run_program(path, packet, timeout_s, raw=None):
         raw.update(stdout=r.stdout, stderr=r.stderr, returncode=r.returncode)
     if r.returncode != 0:
         last = (r.stderr.strip().splitlines() or ["no message"])[-1]
-        return None, f"the program raised: {last[:300]}"
+        return None, f"the program raised: {last}"
     try:
         return json.loads(r.stdout), None
     except ValueError:
@@ -343,8 +343,8 @@ class Server:
         if breach:
             return self.refuse(box, q, pk, breach)
         if self.program:
-            return self.by_program(box, q, pk)
-        breach = self.write_layers(box, pk)
+            return self.by_program(box, q, pk, rows)
+        breach = self.write_layers(box, pk, rows)
         if breach:
             return self.refuse(box, q, pk, breach)
         write_json(box / "packet.json", {"sha256": pk["sha256"], "tokens_estimated": pk["tokens_estimated"],
@@ -396,7 +396,7 @@ class Server:
         os.replace(tmp, path)
         return breach
 
-    def write_layers(self, box, pk):
+    def write_layers(self, box, pk, rows=None):
         """The whole of every layer beside the brief: state.json (the question's state, whole), layers.json (every
         other layer, whole, each row with its id; a stored plane by its count) and planes_since.json (the plane rows made
         known since the previous question, its earlier files named). Nothing is dropped; the text is the head of each.
@@ -416,7 +416,7 @@ class Server:
             # the after-the-fact layers, for learning only: never in the brief, never in `pk`, never an id of a decision
             after_doc = sp.afterwards_layers(self.store, pk["trade_day"], pk["moment_ns"],
                                              sp.planes_named(self.store, pk["trade_day"], self.platform),
-                                             plane_after=plane_after)
+                                             plane_after=plane_after, journal_rows=rows, sequence=pk["sequence"])
             after_doc["decision_id"] = f"decision-{int(box.name.removeprefix('q-'))}"   # the decision it belongs to
             after_dir = self.afterwards_root / f"afterwards-{box.name}"      # outside the mailbox, never in it
             after_dir.mkdir(parents=True, exist_ok=True)
@@ -427,10 +427,10 @@ class Server:
                                              if "rows" in l or l.get("where") == "planes_since.json"})
         return breach
 
-    def by_program(self, box, q, pk):
+    def by_program(self, box, q, pk, rows=None):
         meta = {"sha256": pk["sha256"], "tokens_estimated": pk["tokens_estimated"], "lines_in": len(pk["lines"]),
                 "lines_cut": sum(pk["cut"].values()), "layers_in_packet": layer_counts(pk)}
-        breach = self.write_layers(box, pk)
+        breach = self.write_layers(box, pk, rows)
         if breach:
             return self.refuse(box, q, pk, breach)
         ids = packet_ids(pk)
@@ -485,7 +485,7 @@ def main(argv=None):
     ap.add_argument("--mailbox", required=True)
     ap.add_argument("--data", required=True)
     ap.add_argument("--platform", required=True)
-    ap.add_argument("--budget", type=int, required=True, help="packet tokens")
+    ap.add_argument("--budget", type=int, default=None, help="packet tokens")
     ap.add_argument("--by", required=True)
     ap.add_argument("--graph-dir")
     ap.add_argument("--poll-s", type=float, default=1.0)

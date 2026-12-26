@@ -139,9 +139,8 @@ def test_r30_every_loop_that_stops_early_is_named_with_why_it_cuts_no_data():
 
 
 def test_h13_the_non_literal_cuts_that_remain_are_the_decider_packets_own_and_named():
-    """`t[:ROW_CHARS]` and `t[:PLANE_ROW_CHARS]` of signal_packet.py (a row's text, said to stand whole in state.json / planes_since.json beside it) and
-    the budgeted packet of packet.py are the decider packet's own, the Frankie packet half of ticket 20 (paused by Greg): named in the hand-back, not
-    lifted here. Nothing else of the tools cuts by a name or a variable."""
+    """The budgeted packet of packet.py is the decider packet's own, the Frankie packet half of ticket 20 (paused by Greg): named
+    in the hand-back, not lifted here. Nothing else of the tools cuts by a name or a variable."""
     hits = []
     for f in sorted(KGRAPH.glob("*.py")):
         src = f.read_text(encoding="utf-8")
@@ -150,6 +149,6 @@ def test_h13_the_non_literal_cuts_that_remain_are_the_decider_packets_own_and_na
                 hits.append(f"{f.name}:{ast.get_source_segment(src, n)}")
     # cands[:top]: a count a caller may ask for (none by default: every candidate is given); hexdigest()[:n]: a hash's length; parts[:i]: a path
     # walked up one folder at a time; text.splitlines()[:HEAD_LINES]: the head of a document, where the line `> RESEARCH RESULTS ARE KEPT IN ONE FILE` must stand
-    # (a window of the rule, not a cut of data); the two ROW_CHARS cuts: the decider packet's own (named above)
-    assert sorted(hits) == sorted(["grounding.py:cands[:top]", "research_home.py:text.splitlines()[:HEAD_LINES]", "signal_packet.py:t[:ROW_CHARS]", "signal_packet.py:t[:PLANE_ROW_CHARS]",
+    # (a window of the rule, not a cut of data)
+    assert sorted(hits) == sorted(["grounding.py:cands[:top]", "research_home.py:text.splitlines()[:HEAD_LINES]",
                                    "store.py:hashlib.sha256(canonical(obj).encode()).hexdigest()[:n]", "verify.py:parts[:i]"]), hits
