@@ -1118,9 +1118,12 @@ def test_a_tick_of_the_signals_own_nanosecond_is_placed_only_at_or_before_the_si
         pk = _build_p(world, planes, q)
         sig = next(r for r in world["rows"] if r["sequence"] == s)
         assert pk["moment_position"] == sig["position"] and pk["moment_ns"] == sig["received"]
-        assert int(lay.known[sig["position"]]) == sig["received"] and int(lay.pos[sig["position"]]) == sig["position"]
+        at = np.flatnonzero(lay.pos == sig["position"])      # the row of the signal's own tick, found by its place on the tape
+        assert len(at) == 1
+        at = int(at[0])
+        assert int(lay.known[at]) == sig["received"]
         m = lay.placed_mask(sig["received"], sig["position"])
-        assert bool(m[sig["position"]]) and not bool(m[sig["position"] + 1:].any())
+        assert bool(m[at]) and not bool(m[at + 1:].any())
         assert pk["plane_ids"]["rows"]["count"] == int(m.sum())
 
 
@@ -1155,6 +1158,9 @@ def test_a_questions_folder_holds_every_column_of_every_row_made_known_since_the
     cols = [c for c in cols if c in footer]
     got = pq.ParquetFile(io.BytesIO(planes.blob(commit, groups["rows"][0]))).read(columns=cols)
     i = int(first["rows"]["id"].rsplit(":", 1)[1])
+    lay = sp.plane_layer(planes, commit, "rows", groups["rows"])
+    i = i if lay.stored is None else int(lay.stored[i])        # the row the id names, where the stored file holds it
+    assert i < got.num_rows
     for c in cols:
         v = got.column(c)[i].as_py()
         assert first["rows"]["row"][c] == (None if v != v else v), c
@@ -1232,11 +1238,11 @@ def test_a_real_row_known_just_after_a_real_signals_tick_is_not_in_that_packet_a
     time and position, the earliest row after the first signal's tick. It is not placed in the first question's packet, and it is
     in the packet of the last. The instants and positions used (printed with the check): the first signal is received at
     1696199400005347961, position 7438; the last at 1696201106451754059, position 9679; the row each layer gives is
-      rows row 7439 and calc-book_totals row 7439: known at 1696199400005347961, position 7439 (the first signal's own
+      rows row 6970 and calc-book_totals row 6970 (a row's number is its place in the order known): known at 1696199400005347961, position 7439 (the first signal's own
         nanosecond, a LATER position: the tie the position breaks);
       calc-resting-facts row 1296: known at 1696199400005519527, position 7440;
       crypto-ng-tick-lean-60s row 492: known at 1696199400648391639, position 7469;
-      research-moves row 400: end known at 1696199400005758321, position 7443;
+      research-moves row 399: end known at 1696199400005758321, position 7443;
       research-humps row 60: ended at 1696199415831929010 (no position on the row; placed only strictly before a nanosecond)."""
     import numpy as np
     first, last = world["picks"][0], world["picks"][2]
