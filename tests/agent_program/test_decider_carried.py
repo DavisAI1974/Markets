@@ -36,7 +36,7 @@ def kept():
     r = subprocess.run(["git", "-C", str(os.environ.get("MARKETS_DATA", "/home/user/markets-data")), "show",
                         f"{KEPT_COMMIT}:{KEPT_JOURNAL}"], capture_output=True)
     if r.returncode:
-        pytest.skip(f"markets-data has no commit {KEPT_COMMIT} that keeps run 9c738b13")
+        pytest.fail(f"markets-data has no commit {KEPT_COMMIT} that keeps run 9c738b13: {r.stderr.decode()}")
     return [x for x in map(json.loads, gzip.decompress(r.stdout).decode().splitlines()) if x["kind"] == "signal"]
 
 
@@ -85,6 +85,7 @@ def _side(row):
 
 
 def _asks(row):
+    # change: the platform's hold-call question for a real row's trade, written here (its rule, trade id and side are the row's)
     return dict(rule=row["rule"], trade_id=row["trade_id"], side=_side(row))
 
 
@@ -92,6 +93,7 @@ def _rows_at(kept, ticks, i):
     return [r for r in kept if r["position"] == ticks[i].position]
 
 
+# change: the platform's hold-call question written here, not one the platform made
 def _ask(rule="CL11", trade_id="t1", side="long"):
     return dict(rule=rule, trade_id=trade_id, side=side)
 
@@ -159,11 +161,13 @@ def test_a1_a_managers_trade_is_carried_its_parents_opening_and_none_where_the_p
     d.on_event(row)
     d.advance(ticks[k + 5])
     tid = row["trade_id"]
+    # change: the platform's hold-call question for a manager's trade, written here
     st = d.hold_state(dict(rule="CX05", trade_id=f"{tid}/CX05", side=_side(row)))
     assert st.opened_tick is ticks[k] and st.opening_of_parent == tid
     from tools.decider import closing_pieces as cp
     e = next(x for x in cp.read_pieces(st) if x["name"] == "line_on_the_other_side_at_the_start")
     assert e["reading"]["opening_tick_is_the_parent_trades"] == tid
+    # change: the platform's hold-call question for a manager's trade, written here
     lost = d.hold_state(dict(rule="CX05", trade_id="nobody/CX05", side=_side(row)))
     assert lost.opened_tick is None and lost.signals_now is None and lost.ticks_held is None
 
