@@ -152,7 +152,7 @@ SPLIT.update({
     'research-cases-starts-move-second-step': (12, 85, 0),
     'research-cases-starts-rule-opening': (12, 81, 0),
     'research-cases.csv': (11, 41, 0),
-    'research-steps': (1306, 350, 0),
+    'research-steps': (1284, 372, 0),
 })
 _AFTERWARDS_COLUMNS = {
     'READ-FIRST.txt': 0, 'RESEARCH-STEPS.json.gz': 25, 'RESEARCH_READ_DISPOSITIONS_20231002_WHOLE_TRADE_DAY.csv': 6, 'RESEARCH_READ_LAID_20231002_WHOLE_TRADE_DAY.csv.gz': 9,
@@ -310,8 +310,8 @@ _AFTERWARDS_COLUMNS.update({
     'ends-cells-would-take-rule-CX15': 23, 'n20_digest.csv': 24, 'n20_digest_1_load.py': 0, 'n20_digest_2_lean_and_guard.py': 0, 'outputs-points-4-and-5.sha256': 0,
 })
 SPLIT.update({k: (0, n, 0) for k, n in _AFTERWARDS_COLUMNS.items()})
-TOTALS = (2682, 35717, 17)   # the sums over the 622 layers of trade day 2023-10-02 (one for each layer a name is in)
-DAY_TOTALS = {'2023-10-02': TOTALS, '2023-10-03': (2662, 35644, 17), '2023-10-17': (2682, 39427, 17)}   # each trade day its own
+TOTALS = (2660, 35739, 17)   # the sums over the 622 layers of trade day 2023-10-02 (one for each layer a name is in)
+DAY_TOTALS = {'2023-10-02': TOTALS, '2023-10-03': (2640, 35666, 17), '2023-10-17': (2660, 39449, 17)}   # each trade day its own
 
 
 DAYS = ("2023-10-02", "2023-10-03", "2023-10-17")     # the three research trade days; trade day 2023-10-18 is not opened
@@ -406,7 +406,7 @@ def test_the_columns_in_the_packet_that_are_stored_under_afterwards_are_exactly_
         "research-cases.csv": ["trade_day", "trade", "side", "direction", "onset_position_on_tape", "n03_ticks_cell", "n03_trades_cell",
                                "n03_seconds_cell", "st03_ticks_cell", "st03_trades_cell", "st03_seconds_cell"]}
     long = {"calc-rules_say": (114, "9e38a0209f6f3c7de1ea9f6b3c25344f63ad783d904ac5ba44467cc4b6293814"),
-            "research-steps": (1306, "88a3c3aa80c0785febd9f4c0f8b624c41b30ccca5521736ae0d0d494b8671be0")}
+            "research-steps": (1284, "47cdec8c6f4e570002c800a9cd933575a1110326d86618452de8bca9d818457a")}
     assert set(got) == set(named) | set(long)
     assert {k: got[k] for k in named} == named
     assert {k: (len(got[k]), _names_sha(got[k])) for k in long} == long
@@ -461,7 +461,7 @@ def test_the_table_is_the_one_of_the_markets_data_commit_it_names():
     replacing = [c for c in dated if c not in later]     # the program's columns: each line replaces an entry of a layer that had one
     added = {c["layer"] for c in later}                  # each of these lines names one layer by its whole name
     program = {"crypto-ng-tick-program-trades": 3, "crypto-ng-tick-tape-trades": 2, "crypto-ng-tick-turns": 1}
-    found = {"dipole-peaks-facts": 1, "dipole-peaks": 1, "peak-lives": 1}        # reviewer run 1024's placings, each a dated line of its own
+    found = {"dipole-peaks-facts": 1, "dipole-peaks": 1, "peak-lives": 1, "research-steps": 1}        # reviewer run 1024's placings, each a dated line of its own
     assert len(replacing) == 6 + len(found) and {l: sum(c["layer"] == l for c in replacing) for l in {**program, **found}} == {**program, **found}
     head = {"packet:": ka.IN_PACKET, "afterwards layer:": ("afterwards",), "out:": ("out",)}
     for c in [c for c in replacing if c["layer"] in found]:        # each dated line says what the module does with its columns
@@ -493,14 +493,18 @@ def test_the_table_is_the_one_of_the_markets_data_commit_it_names():
         lines = [c for c in later if c["layer"] == layer]
         es = list(ka.entries_of(layer))
         assert len(es) == len(lines), layer
+        gone = [n for c in replacing if c["layer"] == layer and c["layer"] in found and c["placed"].startswith("afterwards layer:")
+                for n in c["columns"].split(" columns ", 1)[1].split(", ")]     # moved afterwards by a later dated line of this layer
+        assert not gone or layer == "research-steps"
         for c, e in zip(lines, es):
             assert c["placed"].startswith("packet:" if e["kind"] in ka.IN_PACKET else "afterwards layer:"), layer
             if e["columns"] == "ALL":
                 assert c["columns"] == "all", layer
             elif "names" in e["columns"]:
-                assert c["columns"] == f"the {len(e['columns']['names'])} columns " + ", ".join(e["columns"]["names"]), layer
+                stood = [n for n in c["columns"].split(" columns ", 1)[1].split(", ") if n not in gone]
+                assert c["columns"].startswith(f"the {len(stood) + len(gone)} columns ") and stood == list(e["columns"]["names"]), layer
             else:
-                assert c["columns"] == f"every column except the {len(e['columns']['except_names'])} of the line above for this layer", layer
+                assert c["columns"] == f"every column except the {len(e['columns']['except_names']) + len(gone)} of the line above for this layer", layer
             if e["kind"] in ka.IN_PACKET:
                 assert (f"placed by {e['time']}, {e['pos']}" if e["time"] else f"the tick at {e['pos']}") in c["placed"], layer
     # a layer's kinds of placement are the file's: a layer the file places "by ... STRICTLY" has a strict entry here
