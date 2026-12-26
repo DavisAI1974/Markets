@@ -215,7 +215,9 @@ def test_a_packet_from_a_local_journal_file_equals_the_one_from_the_branch(pk_en
 WORK = "tasks/family-research-20261022/research-union-current/root-redesign-20261116"
 PINNED = f"{WORK}/ROOT_dipoles_pinned.xlsx"
 STRETCH = f"{WORK}/ROOT_short_stretch_20231002_0900.xlsx"
-DAYS = ("2023-10-02", "2023-10-03", "2023-10-17", "2023-10-18")
+# THE THREE RESEARCH TRADE DAYS ONLY (Greg, 2026-12-26: "Yes, only the three research trade days"): the sheets of trade day
+# 2023-10-18, the test, are not opened by a check until he says the test day may be seen; then the fourth goes back into this list.
+DAYS = ("2023-10-02", "2023-10-03", "2023-10-17")
 
 
 def _headers(path, sheet):
@@ -234,7 +236,7 @@ def _workbook(root, rel):
     return p
 
 
-def test_the_four_days_carry_the_same_columns_in_the_same_order_on_every_kind_of_sheet():
+def test_the_three_research_trade_days_carry_the_same_columns_in_the_same_order_on_every_kind_of_sheet():
     root = _root()
     p = _workbook(root, PINNED)
     for kind in ("dipoles", "peaks", "crypto and ng"):
