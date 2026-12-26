@@ -5,6 +5,7 @@ Real records only: the stored rows of trade day 2023-10-02 read from the record 
 platform-session check here puts AT MOST 50 STORED ROWS of the stretch through the session, through a check's own go file
 (rows_at_most). Nothing of the whole stretch is run and nothing is kept as a result. The platform is read, never written."""
 
+import gzip
 import json
 import subprocess
 import sys
@@ -49,7 +50,7 @@ def _in_process(folder, work, *more):
     finally:
         rd.Decider.ask = was
     (run,) = list((data / "paper-trading").iterdir())
-    rows = [json.loads(l) for l in (run / "events.jsonl").read_text().splitlines()]
+    rows = rd.read_events(run)
     return dict(folder=run, rows=rows, asked=asked, header=json.loads((run / "program-header.json").read_text()))
 
 
@@ -179,6 +180,7 @@ def listed_run(folder, tmp_path_factory, default_run):
 
 
 def test_d2_a_list_given_sends_orders_for_its_rules_alone_managers_named_off_and_every_signal_is_still_journaled(listed_run, default_run):
+    from tools.decider import row_deciders as rd
     opened, got = listed_run
     one = sorted(set(opened))[0]
     header, rows = got["header"], got["rows"]
@@ -189,7 +191,7 @@ def test_d2_a_list_given_sends_orders_for_its_rules_alone_managers_named_off_and
     signals = [(r["rule"], r["action"], r.get("position")) for r in rows if r["kind"] == "signal" and r["action"] == "open"]
     assert signals == [(r["rule"], r["action"], r.get("position")) for r in default_run["rows"] if r["kind"] == "signal" and r["action"] == "open"]
     assert {r["rule"] for r in rows if r["kind"] == "question"} == {one}
-    starts = [json.loads(l) for l in (got["folder"] / "starts.jsonl").read_text().splitlines()]
+    starts = rd.read_record(got["folder"], "starts.jsonl")
     assert [s["rule"] for s in starts] == [s[0] for s in signals] and all(s["entry_readings"] for s in starts)
 
 
@@ -211,7 +213,7 @@ def test_d3_the_words_are_the_thirds_of_research_combine_and_fewer_than_three_sa
 def test_d3_every_start_is_placed_among_its_kinds_starts_so_far_from_the_stored_size_at_its_tick(default_run, folder):
     import pyarrow.parquet as pq
     from tools.decider import row_deciders as rd
-    starts = [json.loads(l) for l in (default_run["folder"] / "starts.jsonl").read_text().splitlines()]
+    starts = rd.read_record(default_run["folder"], "starts.jsonl")
     stored = {}
     for p in sorted(folder.glob("calc-flow_peak-2023*-part*.parquet")):
         t = pq.read_table(p, columns=["position_on_tape", "flow_bought_20s", "flow_sold_20s"]).to_pylist()
@@ -237,7 +239,7 @@ def test_d3_every_start_is_placed_among_its_kinds_starts_so_far_from_the_stored_
 def test_d1_the_run_writes_the_laid_lines_and_says_what_it_did_not_lay(noskip_run):
     from tools.decider import row_deciders as rd
     folder_run, header, rows = noskip_run["folder"], noskip_run["header"], noskip_run["rows"]
-    lines = [json.loads(l) for l in (folder_run / "laid.jsonl").read_text().splitlines()]
+    lines = rd.read_record(folder_run, "laid.jsonl")
     starts = [x for x in lines if x["line"] == "laid start"]
     results = [x for x in lines if x["line"] == "paper result"]
     opens = [r for r in rows if r["kind"] == "signal" and r["action"] == "open"]
@@ -245,10 +247,104 @@ def test_d1_the_run_writes_the_laid_lines_and_says_what_it_did_not_lay(noskip_ru
     assert header["program_starts_not_laid"] == rd.PROGRAM_NOT_LAID and header["deciders"]["laid"]["not_laid"] == rd.PROGRAM_NOT_LAID
     assert header["deciders"]["laid"]["result_lines"] == len(results) > len(starts)
     assert all(r["status"] for r in results)
-    ticks = [json.loads(l) for l in (folder_run / "ticks.jsonl").read_text().splitlines()]
+    ticks = rd.read_record(folder_run, "ticks.jsonl")
     stretch = [t for t in ticks if t["in_stretch"]]
-    sizes = {p.name: p.stat().st_size for p in folder_run.glob("*.jsonl")}
-    print("MEASURED on", len(stretch), "ticks of the stretch: journal bytes", sizes, "; a tick of the stretch:",
-          {n: s // len(stretch) for n, s in sizes.items()}, "; laid ns a tick mean", sum(t["laid_ns"] for t in stretch) // len(stretch),
-          "most", max(t["laid_ns"] for t in stretch), "; whole tick ns mean", sum(t["wall_ns"] for t in stretch) // len(stretch),
-          "; max rss kb", header["max_rss_kb"])
+    calls = [r for r in rd.iter_events(folder_run) if r["kind"] == "hold call"]      # as journaled, not joined
+    held = list(map(json.loads, rd.open_record(folder_run, "holds.jsonl")))
+    sizes = {}
+    for p in sorted(folder_run.iterdir()):
+        if p.name.startswith(("events", "ticks", "signals", "holds", "starts", "laid", "option-texts", "open-at-end")):
+            b = p.read_bytes()
+            raw = gzip.decompress(b) if p.suffix == ".gz" else b
+            sizes[p.name] = (len(raw), len(b) if p.suffix == ".gz" else len(gzip.compress(b, 6)))
+    per = lambda rs: (sum(len(json.dumps(r, separators=(",", ":"))) for r in rs) // len(rs),
+                      len(gzip.compress("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rs).encode(), 6)) // len(rs))
+    print("MEASURED files (raw, gzip) bytes:", sizes)
+    print("MEASURED a hold call (raw, gzip): journal", per(calls), "holds", per(held), "of", len(calls), "calls; a tick line of",
+          len(ticks), "(warm rows included):", per(ticks))
+    print("MEASURED", len(stretch), "ticks of the stretch: laid ns a tick mean", sum(t["laid_ns"] for t in stretch) // len(stretch), "most",
+          max(t["laid_ns"] for t in stretch), "; whole tick ns mean", sum(t["wall_ns"] for t in stretch) // len(stretch), "; decider ns a hold call",
+          sum(t["decider_ns"] for t in stretch) // max(len(calls), 1), "; max rss kb", header["max_rss_kb"])
+
+
+# ============================================================================== D-c the records' size; D-d open at the end; item 4
+def test_dc_each_options_fixed_text_once_a_run_and_a_reader_has_every_word(noskip_run):
+    from tools.decider import row_deciders as rd
+    folder_run = noskip_run["folder"]
+    for name in ("ticks", "signals", "holds", "starts", "laid"):
+        assert (folder_run / f"{name}.jsonl.gz").exists() and not (folder_run / f"{name}.jsonl").exists(), name
+    lines = list(map(json.loads, rd.open_record(folder_run, "option-texts.jsonl")))
+    assert lines and len({(x["name"], x["sha256"]) for x in lines}) == len(lines), "each text once a run"
+    texts = rd.read_texts(folder_run)
+    calls = [r for r in rd.iter_events(folder_run) if r["kind"] == "hold call"]
+    assert calls
+    for c in calls:
+        for e in c["options"] + c["question"]["offered"]:
+            assert e["read"] == [] and (e["name"], e["text"]) in texts and not {"label", "kind", "picking", "said_as"} & set(e)
+            assert {"name", "says", "reason", "reading"} <= set(e)
+    whole = [r for r in rd.read_events(folder_run) if r["kind"] == "hold call"]
+    held = rd.read_record(folder_run, "holds.jsonl")
+    assert [c["options"] for c in whole] == [h["entries"] for h in held]
+    for h in held:
+        for e in h["entries"] + h["entry_readings"]:
+            assert e["label"] and e["read"] and "text" not in e
+
+
+def test_dd_each_orders_trade_still_open_at_the_end_has_a_line_of_its_own(noskip_run):
+    from tools.decider import row_deciders as rd
+    folder_run, header, rows = noskip_run["folder"], noskip_run["header"], noskip_run["rows"]
+    lines = rd.read_record(folder_run, "open-at-end.jsonl")
+    last = max(r["position"] for r in rows if r["kind"] == "flow line")
+    open_then = {(r["rule"], r["trade_id"]) for r in rows if r["kind"] == "open trade" and r["position"] == last}
+    assert open_then and open_then == {(x["rule"], x["trade_id"]) for x in lines if x["held"]}
+    assert all(x["status"] == rd.OPEN_AT_END and x["last_position_on_tape"] == last and not {"bid_change", "ask_change", "result"} & set(x)
+               for x in lines)
+    assert header["deciders"]["open_at_the_end"] == len(lines)
+    assert "rows_at_most counts the rows of the stretch" in header["notes"]["go_rows_at_most"] and "one_named_exit" not in header["notes"]
+
+
+def test_item4_what_came_after_names_the_program_that_ran(noskip_run):
+    from tools.decider import row_deciders as rd
+    lines = rd.read_record(noskip_run["folder"], "afterwards.jsonl")
+    by = {x["decision"]["by"] for x in lines if x.get("decision") and x["decision"]["source"] == "decisions.jsonl"}
+    assert by == {f"{PROGRAM} from the stored rows"}
+
+
+# ============================================================================== E-a every difference written; E-b a row with no tick
+def test_ea_every_row_for_row_difference_is_written_whole_none_dropped(folder, tmp_path_factory, monkeypatch):
+    from tools.decider import feed_rows as fr
+    from tools.decider import row_deciders as rd
+    fr.load_engine(base.PLATFORM)
+    # change: the comparison of the two lines is made to say "differs" at every value of real rows (nothing differs on them)
+    monkeypatch.setattr(fr, "differs", lambda stored, made: True)
+    got = _in_process(folder, tmp_path_factory.mktemp("differs"))
+    lines = rd.read_record(got["folder"], "differences.jsonl")
+    d = got["header"]["deciders"]
+    assert len(lines) > 10 and len(lines) == d["row_for_row_differences"] == d["lines_differ"]
+    assert all(set(x) == {"position", "column", "stored", "platform"} for x in lines)
+    head = json.loads((got["folder"] / "header.json").read_text())
+    assert head["row_for_row"] == dict(differences=len(lines), every_one_in="differences.jsonl.gz", lines_compared=d["lines_compared"],
+                                       lines_differ=len(lines))
+
+
+def test_eb_a_signal_row_with_no_tick_of_its_own_takes_the_last_tick_the_gate_handed(folder):
+    import types
+    from tools.decider import feed_rows as fr
+    from tools.decider import row_deciders as rd
+    fr.load_engine(base.PLATFORM)
+    d = rd.Driver(folder, base.DAY, base.FROM_NS, base.TO_NS, None, types.SimpleNamespace(pace=None, on_message=None))
+    handed = []
+    for tick in d.walk:
+        d.advance(tick)
+        handed.append(tick)
+        if len(handed) == 50:
+            break
+    # change: two messages the rows gate does not pass come after the real rows (no tick), then a signal row written here, with the
+    # received time of no tick: the walk has no row of the gate's at or just before it
+    d.advance(None)
+    d.advance(None)
+    row = dict(kind="signal", sequence=1, run="check", rule="CL11", side="buy", trade_id="t-eb", action="open",
+               received=handed[-1].received_ns + 1, reason="check")
+    d.on_event(row)
+    assert d.signal_log[-1] == (row, (handed[-1].received_ns, handed[-1].position))
+    assert d.trades[("CL11", "t-eb")]["opening"]["tick"] is handed[-1] and d.trades[("CL11", "t-eb")]["opening"]["before"] is handed[-2]

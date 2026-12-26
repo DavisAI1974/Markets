@@ -33,6 +33,7 @@ HIS "A": three counts are written beside every signal's answer, from what the pr
 from __future__ import annotations
 
 import bisect
+import gzip
 import hashlib
 import json
 import time
@@ -77,6 +78,92 @@ SIDE_EXITS = ("o4_step_against", "o5_step_against_with_the_dipole", "step_with_t
               "line_against_the_trade_once_the_dipole_is_with (exit)")
 LINE_READS = "crypto-ng-tick-line-20s"      # the 20-second line's own reads (kind moment), handed at the tick by the walk
 ROWS_USED = ("best_bid", "best_ask", "best_bid_size", "best_bid_orders", "best_ask_size", "best_ask_orders", "price", "side", "action")
+
+
+# ------------------------------------------------------------------------------------- the run's record files, gzip as they are made
+# What of an entry does not change from call to call: written ONCE a run in option-texts.jsonl.gz, and named in each record by sha256.
+FIXED_KEYS = ("label", "read", "kind", "said_as", "picking")
+STREAMS = ("ticks", "signals", "holds", "starts", "laid", "option-texts", "open-at-end", "differences")
+
+
+class Texts:
+    """AN ENTRY'S FIXED TEXT ONCE A RUN. `slim(entry)` is the entry as a hold call carries it: its name and everything that varies at the
+    call (says, disposition, reason, reading), `text` = the sha256 of its fixed text, and `read` an empty list (the platform's refusal needs
+    a list there; the columns are in the fixed text). A text not seen before is written first, so a reader joining by (name, sha256) has
+    every word the call had (`join_entry`)."""
+
+    def __init__(self, sink):
+        self.sink, self.seen = sink, {}
+
+    def slim(self, entry):
+        text = json.dumps({k: entry[k] for k in FIXED_KEYS if k in entry}, default=str)
+        sha = self.seen.get((entry["name"], text))
+        if sha is None:
+            sha = self.seen[(entry["name"], text)] = hashlib.sha256(text.encode()).hexdigest()
+            self.sink.write(json.dumps(dict(name=entry["name"], sha256=sha, text=text)) + "\n")
+        out = {k: v for k, v in entry.items() if k not in FIXED_KEYS}
+        out.update(read=[], text=sha)
+        return out
+
+
+def open_record(folder, name):
+    """A record file of a run, in either form (`<name>.gz`, or `<name>` as it was written before), opened for reading."""
+    path = Path(folder) / name
+    packed = path.with_name(path.name + ".gz")
+    return gzip.open(packed, "rt", encoding="utf8") if packed.exists() else path.open(encoding="utf8")
+
+
+def read_texts(folder):
+    """{(name, sha256): the fixed keys} of the run; a line whose text is not its sha256 is refused."""
+    if not (Path(folder) / "option-texts.jsonl.gz").exists():
+        return {}
+    out = {}
+    with open_record(folder, "option-texts.jsonl") as f:
+        for line in map(json.loads, f):
+            if hashlib.sha256(line["text"].encode()).hexdigest() != line["sha256"]:
+                raise ValueError(f"the text of {line['name']} is not the text of its sha256")
+            out[(line["name"], line["sha256"])] = json.loads(line["text"])
+    return out
+
+
+def join_entry(entry, texts):
+    """The entry whole again: what the record carries, with its fixed text."""
+    if "text" not in entry:
+        return entry
+    out = {k: v for k, v in entry.items() if k != "text"}
+    out.update(texts[(entry["name"], entry["text"])])
+    return out
+
+
+def read_record(folder, name):
+    """A driver's record file whole; the entries of a hold record joined with their fixed texts."""
+    with open_record(folder, name) as f:
+        lines = [json.loads(line) for line in f]
+    if name == "holds.jsonl":
+        texts = read_texts(folder)
+        for line in lines:
+            for key in ("entries", "entry_readings"):
+                if line.get(key):
+                    line[key] = [join_entry(e, texts) for e in line[key]]
+    return lines
+
+
+def iter_events(folder):
+    """The platform's journal of a run, one row at a time, in either form."""
+    with open_record(folder, "events.jsonl") as f:
+        for line in f:
+            yield json.loads(line)
+
+
+def read_events(folder):
+    """The journal whole, each hold call's options and offered entries joined with their fixed texts."""
+    texts, rows = read_texts(folder), list(iter_events(folder))
+    for row in rows:
+        if row["kind"] == "hold call":
+            row["options"] = [join_entry(e, texts) for e in row["options"]]
+            if (row.get("question") or {}).get("offered"):
+                row["question"]["offered"] = [join_entry(e, texts) for e in row["question"]["offered"]]
+    return rows
 
 
 class AlignmentError(RuntimeError):
@@ -549,7 +636,7 @@ class Decider:
                         timer_signal=timer, marked=marked, row_named=None if tick is None else tick.position,
                         row_fingerprint=None if tick is None else fingerprint(tick.row), guard_problems=problems, by=d.by,
                         **({} if conditions is None else dict(conditions=conditions)))
-        d.signals.append(dict(
+        d.keep_signal(dict(
             sequence=sequence, rule=question["rule"], side=question["side"], trade_id=question["trade_id"],
             tape_received_ns=question["tape_received_ns"], timer_signal=timer, row_named=None if tick is None else tick.position,
             row_fingerprint=None if tick is None else fingerprint(tick.row), guard_problems=problems,
@@ -575,12 +662,13 @@ class Driver:
         self.picking_text, self.pick = co.picking(picking, picked_exit, cp.exit_option_names)
         self.walk = fr.Walk(rows_folder, trade_day, from_ns, to_ns, warm_ns=None, scratch=scratch)
         self.to_ns = to_ns
-        self.holds, self._catalogue = [], None
+        self._catalogue = None
         self.ticks_iter = iter(self.walk)
         self.feed, self.source, self.from_ns = feed, source, from_ns
         self.decider = Decider(self)
-        self.rows, self.signals, self.differences = [], [], []
+        self.rows, self.signals = [], []
         self.tick = self.prev_tick = self.prev_before = None
+        self.gate_last = self.gate_before = None        # the last tick the rows gate handed and the one before it
         self.cur_row = self.prev_row = None
         self.fresh = False
         self.decider_ns = self.walk_ns = 0
@@ -592,6 +680,9 @@ class Driver:
 
     def _start_state(self):
         # WHAT IS CARRIED TO A TICK (wiring items 1 to 3), made from ticks at or before it only
+        self.step_rows, self.events_seen = [], 0
+        self.open_at_end, self.last_stretch, self.texts = [], (None, None), None
+        self.files: dict = {}           # the run's record files, open when the run is attached
         self.trades: dict = {}          # (rule, trade_id) -> the trade's opening and its own cursor into signal_log
         self.signal_log: list = []      # (journal signal row, place of the tick it was journaled at; a timer signal: the row before)
         self.at_place, self.at_rows = None, []   # the signal rows journaled at one tick, in journal order
@@ -608,8 +699,13 @@ class Driver:
         self.size_readings: dict = {}   # a rule start's signal sequence -> its size reading
         self.files: dict = {}
         self.start_ns = 0
-        self.line_compared = self.line_differences = 0
+        self.line_compared = self.line_differences = self.differences = 0
         self.timings = dict(max_wall_ns=0, total_wall_ns=0, not_kept_up=0)
+
+    def differ(self, **difference):
+        """A row-for-row difference (the feed's quote, or one of the two lines): counted and written whole as it is made, none dropped."""
+        self.differences += 1
+        self.files["differences"].write(json.dumps(difference, default=str) + "\n")
 
     # --- the feed side
     def on_message(self, message):
@@ -618,7 +714,7 @@ class Driver:
         self.prev_row, self.cur_row = self.cur_row, row
         for column, made in (("best_bid", message["best_bid"]), ("best_ask", message["best_ask"])):
             if row[column] != made:
-                self.differences.append(dict(position=row[rf.POSITION], column=column, stored=row[column], platform=made))
+                self.differ(position=row[rf.POSITION], column=column, stored=row[column], platform=made)
         tick = None
         if message["in_session"]:
             tick = next(self.ticks_iter, None)
@@ -635,6 +731,7 @@ class Driver:
         self.prev_before, self.prev_tick, self.tick = self.prev_tick, self.tick, tick
         if tick is None:
             return
+        self.gate_before, self.gate_last = self.gate_last, tick
         self.tick_no += 1
         for layer, read in tick.facts:
             if layer == LINE_READS:
@@ -675,6 +772,8 @@ class Driver:
         opening, the trade's own opening is kept from that tick."""
         timer = self.tick is None or (row.get("received") is not None and row["received"] != self.tick.received_ns)
         tick, before = (self.prev_tick, self.prev_before) if timer else (self.tick, self.prev_tick)
+        if tick is None:        # E-b: the row before is not the gate's: known after the last tick the gate handed and before the next hold call
+            tick, before = self.gate_last, self.gate_before
         place = None if tick is None else _place(tick)
         self.signal_log.append((row, place))
         if place != self.at_place:
@@ -840,8 +939,8 @@ class Driver:
     # --- the session side
     def attach(self, session):
         self.session = session
-        self.files = {n: (session.folder / f"{n}.jsonl").open("x", encoding="utf8", newline="\n")
-                      for n in ("ticks", "signals", "holds", "starts", "laid")}
+        self.files = {n: gzip.open(session.folder / f"{n}.jsonl.gz", "xt", compresslevel=6, encoding="utf8", newline="\n") for n in STREAMS}
+        self.texts = Texts(self.files["option-texts"])
         sink = self.files["laid"]
         self.laid.sink = lambda line: sink.write(json.dumps(line, default=str) + "\n")
         self.pending = None
@@ -858,8 +957,17 @@ class Driver:
                 setattr(self, key, getattr(self, key, 0) + time.perf_counter_ns() - t)
         return timed
 
+    def keep_signal(self, record):
+        """A question's record: written as made; in memory only what the run's header and after_stretch read at the end."""
+        if "signals" in self.files:
+            self.files["signals"].write(json.dumps(record, default=str) + "\n")
+        self.signals.append({k: record[k] for k in ("sequence", "answer", "why", "counts", "question_bytes", "timer_signal")})
+
     def on_event(self, event):
-        self.rows.append(event)
+        self.events_seen += 1
+        self.step_rows.append(event)
+        if event.get("kind") in sp.ROW_FIELDS:      # the only kinds anything reads again (build_packet, and the searches for a signal)
+            self.rows.append(event)
         if event.get("kind") == "signal":
             self._signal(event)
 
@@ -892,7 +1000,10 @@ class Driver:
         """P6: the readings of every option the platform does not read itself (all but rule_close and give_back), handed to the platform
         with the question: it records them in the question of its own hold-call row. A reading, before any picking."""
         _, _, entries, _ = self._read(question)
-        return [e for e in entries if e["name"] not in ("rule_close", "give_back")]
+        return [self._slim(e) for e in entries if e["name"] not in ("rule_close", "give_back")]
+
+    def _slim(self, entry):
+        return entry if self.texts is None else self.texts.slim(entry)
 
     def hold(self, question):
         """THE HAND-OVER (ticket 50, P3): the platform's hold call, asked at every tick of an open trade under the decider-call plan
@@ -901,7 +1012,7 @@ class Driver:
         the picking chosen when the driver is set up (`closing_options.picking`; the default is `picking_as_run_9c738b13`, unchanged
         from the run 9c738b13). A stay is journaled by the platform like a close.
         The record of the call, with the entries' sayings against the second decider's own answer on the whole packet at this tick,
-        goes to holds.jsonl."""
+        goes to holds.jsonl.gz as it is made; each entry's fixed text once a run in option-texts.jsonl.gz (`Texts`)."""
         tick = self.tick
         rule, key = question["rule"], question["trade_id"]
         state, lines, entries, entry_readings = self._read(question)
@@ -915,7 +1026,10 @@ class Driver:
             record.update(co.compare_with_whole(state, entries))
         else:      # a manager's trade (id "<parent's>/<manager>") has no opening signal line of its own: its entries say so
             record["not_compared"] = "no opening signal line of the trade's own to ask the second decider with"
-        self.holds.append(record)
+        options = [self._slim(e) for e in options]       # what the platform journals: each entry's fixed text once a run (`Texts`)
+        if "holds" in self.files:
+            record.update(entries=options, entry_readings=[self._slim(e) for e in entry_readings])
+            self.files["holds"].write(json.dumps(record, default=str) + "\n")
         return dict(action=action, picked=picked, options=options, picking=self.picking_text)
 
     def position_now(self):
@@ -947,7 +1061,7 @@ class Driver:
         waited = pace.waited_ns if pace else 0
         self.venue_ns = self.rules_ns = self.decider_ns = self.walk_ns = 0
         self.fresh = False
-        mark = len(self.rows)
+        self.step_rows = []
         started = time.perf_counter_ns()
         result = self.session.step(cursor)
         if not self.fresh:
@@ -959,7 +1073,7 @@ class Driver:
         laid_began = time.perf_counter_ns()
         self.laid.step()
         laid_ns = time.perf_counter_ns() - laid_began
-        new = self.rows[mark:]
+        new = self.step_rows
         answer = self.answer_of(new, tick)
         t = self.session.engine.last
         stored = (tick.per_tick.get(RESEARCH) or [{}])[0]
@@ -968,7 +1082,7 @@ class Driver:
                 self.line_compared += 1
                 if fr.differs(stored[column], t[name]):
                     self.line_differences += 1
-                    self.differences.append(dict(position=tick.position, column=column, stored=stored[column], platform=t[name]))
+                    self.differ(position=tick.position, column=column, stored=stored[column], platform=t[name])
         self.gate_ticks += 1
         record = dict(
             n=self.gate_ticks, position=tick.position, received=tick.received_ns, exchange=tick.exchange_ns,
@@ -1006,7 +1120,13 @@ class Driver:
                                        held=held, quote_side="bid" if held > 0 else "ask", quote=quote, open_profit=profit,
                                        highest_open_profit=max(venue.peak.get(key, profit), profit),
                                        source="the venue's own position and the tick's stored best bid and best offer, gross")
-        self.covered = len(self.rows)
+        if tick.in_stretch:        # D-d: what is open at this tick; the last one stands (the platform's stop flattens after it)
+            self.last_stretch = (tick.position, tick.received_ns)
+            self.open_at_end = [((rule, key), venue.inventory[key], bool(venue.active_orders.get(key)))
+                                for rule, venue in self.session.execution.venues.items()
+                                for key in sorted(set(venue.holding) | {k for k, v in venue.active_orders.items() if v})
+                                if venue.inventory[key] or venue.active_orders.get(key)]
+        self.covered = self.events_seen
         return result
 
     def _flush(self, record):
@@ -1028,10 +1148,10 @@ class Driver:
             self.pending["kept_up"] = "no next tick"
             self._write(self.pending)
         self.laid.finish()
-        for s in self.signals:
-            self.files["signals"].write(json.dumps(s, default=str) + "\n")
-        for h in self.holds:
-            self.files["holds"].write(json.dumps(h, default=str) + "\n")
+        for key, held, working in self.open_at_end:        # D-d: each order's trade still open when the stretch ended, no result figure
+            self.files["open-at-end"].write(json.dumps(dict(rule=key[0], trade_id=key[1], held=held, order_working=working,
+                                                            status=OPEN_AT_END, last_position_on_tape=self.last_stretch[0],
+                                                            last_received_ns=self.last_stretch[1])) + "\n")
         for f in self.files.values():
             f.close()
         if next(self.ticks_iter, None) is not None:
@@ -1039,10 +1159,10 @@ class Driver:
         self.walk.close()
         return dict(
             ticks=self.gate_ticks, seat_rows_not_handed_to_rules_or_deciders=self.seat_rows,
-            journal_rows_written_at_the_stop_after_the_last_tick=len(self.rows) - self.covered, questions=len(self.signals),
+            journal_rows_written_at_the_stop_after_the_last_tick=self.events_seen - self.covered, open_at_the_end=len(self.open_at_end), questions=len(self.signals),
             timer_signals=sum(1 for s in self.signals if s["timer_signal"]),
             answers={a: sum(1 for s in self.signals if s["answer"] == a) for a in ("take", "skip", "none")},
-            row_for_row_differences=len(self.differences), row_for_row_difference_places_first_ten=[d["position"] for d in self.differences[:10]],
+            row_for_row_differences=self.differences, row_for_row_differences_file="differences.jsonl.gz",
             lines_compared=self.line_compared, lines_differ=self.line_differences,
             tick_timing_ns=self.timings, question_bytes_each_in_signals_jsonl=True,
             largest_question_bytes=max((s["question_bytes"] for s in self.signals), default=0),

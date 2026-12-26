@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tools.decider import row_deciders as rd
+
 DAY = dt.date(2023, 10, 2)
 BRANCH, COMMIT = "root-rows-20231002", "360fdaa2ba692e22d4c68c5a583ca89496533289"
 FROM_NS, TO_NS = 1696199400000000000, 1696201200000000000     # 18:30 up to but not including 19:00 Eastern
@@ -222,7 +224,7 @@ def first_50(folder, platform, tmp_path_factory):
     assert r.returncode == 0, r.stderr[-1500:]
     runs = list((data / "paper-trading").iterdir())
     assert len(runs) == 1
-    rows = [json.loads(l) for l in (runs[0] / "events.jsonl").read_text().splitlines()]
+    rows = rd.read_events(runs[0])
     return runs[0], rows, r.stdout
 
 
@@ -253,8 +255,8 @@ def test_the_rules_saw_only_the_places_the_rows_gate_passes_and_the_stretch_stop
 @pytest.fixture(scope="module")
 def decided(first_50):
     run, rows, out = first_50
-    ticks = [json.loads(l) for l in (run / "ticks.jsonl").read_text().splitlines()]
-    signals = [json.loads(l) for l in (run / "signals.jsonl").read_text().splitlines()]
+    ticks = rd.read_record(run, "ticks.jsonl")
+    signals = rd.read_record(run, "signals.jsonl")
     return run, rows, ticks, signals, json.loads(next(l for l in out.splitlines() if l.startswith("{")))
 
 
@@ -378,7 +380,7 @@ def test_a_timer_signal_is_handed_the_last_row_before_it_marked_and_the_program_
 def test_afterwards_lays_every_take_and_skip_against_what_came_after_and_names_steps_left_empty(decided, folder):
     import pyarrow.parquet as pq
     run, rows, ticks, signals, header = decided
-    lines = [json.loads(l) for l in (run / "afterwards.jsonl").read_text().splitlines()]
+    lines = rd.read_record(run, "afterwards.jsonl")
     head, lines = lines[0], lines[1:]
     assert head["known_only_afterwards"] is True and head["opening_signals"] == len(lines) == sum(
         1 for r in rows if r["kind"] == "signal" and r.get("action") == "open")
@@ -485,7 +487,7 @@ def test_with_a_publish_url_the_traded_prices_and_the_journal_reach_the_page_in_
     assert _main_with(dict(http=stand, url="http://stand-in", git=False), folder, platform, data,
                       "--publish-url", "git@github.com:DavisAI1974/markets-data") == 0
     run = next((data / "paper-trading").iterdir())
-    rows = [json.loads(l) for l in (run / "events.jsonl").read_text().splitlines()]
+    rows = rd.read_events(run)
     assert set(stand.calls) <= {"/ingest", "/ingest/batch", "/prints"} and "/prints" in stand.calls
     auth = ("greg", stand.view)
     chart = stand.client.get("/api/chart", params=dict(run=rows[0]["run"]), auth=auth).json()

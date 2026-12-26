@@ -89,10 +89,11 @@ def run(folder):
     go = base._check_go(data.parent, given_by="a check of test_closing_options.py")
     r = base._run(base._command(folder, data, platform, "--first", str(base.FIRST), "--plan", CALL_PLAN, "--go", str(go)))
     assert r.returncode == 0, r.stderr[-2000:]
+    from tools.decider import row_deciders as rd
     (folder_run,) = list((data / "paper-trading").iterdir())
-    rows = [json.loads(l) for l in (folder_run / "events.jsonl").read_text().splitlines()]
-    holds = [json.loads(l) for l in (folder_run / "holds.jsonl").read_text().splitlines()]
-    ticks = [json.loads(l) for l in (folder_run / "ticks.jsonl").read_text().splitlines()]
+    rows = rd.read_events(folder_run)
+    holds = rd.read_record(folder_run, "holds.jsonl")
+    ticks = rd.read_record(folder_run, "ticks.jsonl")
     return folder_run, rows, holds, ticks
 
 
@@ -173,15 +174,16 @@ def test_a3_the_platforms_own_refusal_function_takes_a_hold_call_with_every_regi
 
 
 def test_a2_on_the_real_run_every_start_has_its_entry_readings_and_a_start_that_is_asked_carries_them_into_its_row(run):
+    from tools.decider import row_deciders as rd
     folder_run, rows, _, _ = run
-    starts = [json.loads(l) for l in (folder_run / "starts.jsonl").read_text().splitlines()]
+    starts = rd.read_record(folder_run, "starts.jsonl")
     opens = [r for r in rows if r["kind"] == "signal" and r["action"] == "open"]
     assert opens and [s["sequence"] for s in starts] == [r["sequence"] for r in opens]
     by = {s["sequence"]: s for s in starts}
     assert all(s["entry_readings"] and {e["said_as"] for e in s["entry_readings"]} == {"entry"} for s in starts)
     asked = [r for r in rows if r["kind"] == "decider reading"]
     assert asked and all(r["start_readings"] == by[r["signal_sequence"]]["entry_readings"] for r in asked)
-    signals = [json.loads(l) for l in (folder_run / "signals.jsonl").read_text().splitlines()]
+    signals = rd.read_record(folder_run, "signals.jsonl")
     assert [s["entry_readings"] for s in signals] == [by[s["sequence"]]["entry_readings"] for s in signals]
 
 

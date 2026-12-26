@@ -18,6 +18,7 @@ platform's own `read_go` (paper_platform/answers.py), for this program, this tra
 `rows_at_most` (a whole number): the run stops at that many rows of the stretch (and `--first N` never passes it). A go whose
 `given_by` begins "a check" is honoured only with `rows_at_most` of 50 or fewer (`feed_rows.go_limits`); a go without
 `rows_at_most` is a go for the whole stretch.
+`rows_at_most` counts THE ROWS OF THE STRETCH; the rows before it seat the book and warm the lines (no question, order or journaled trade).
 The count of the stretch's rows is proved against `--expect-rows` before the first tick of the stretch (before the session exists).
 Nothing is published unless `--publish-url` is given; the tape's own pace only with `--pace tape`.
 """
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import inspect
 import json
 import os
 import resource
@@ -114,14 +116,17 @@ class Source:
             yield message
 
 
-def build_session(args, day, plan, plan_source, source, go, decider=None, on_event=None, hold_call=None, hold_readings=None):
+def build_session(args, day, plan, plan_source, source, go, decider=None, on_event=None, hold_call=None, hold_readings=None,
+                  gzip_journal=False):
     if go is None:
         raise SystemExit(f"refused: {fr.NEEDS_GO}")
     fr.load_engine(args.platform)
     from paper_platform.session import Session
+    # the journal gzip as it is made where the platform can write it so (an older one writes it plain; every reader takes both forms)
+    more = dict(gzip_journal=True) if gzip_journal and "gzip_journal" in inspect.signature(Session).parameters else {}
     return Session(args.data, day, message_budget=LIFTED, output_budget=LIFTED, execution_plan=plan, plan_source=plan_source,
                    paced_from_ns=args.from_ns, source=source, no_clock_stop=True, decider=decider, on_event=on_event,
-                   go=go, hold_call=hold_call, hold_readings=hold_readings)
+                   go=go, hold_call=hold_call, hold_readings=hold_readings, **more)
 
 
 def run_session(session, to_ns, step=None):
@@ -205,6 +210,27 @@ class PagePosts:
         self.send_prints()
 
 
+NOTES = dict(
+    go_rows_at_most="the go file's rows_at_most counts the rows of the stretch; the rows before the stretch seat the book and warm the lines, "
+                    "with no question, no order and no journaled trade",
+    at_the_end_of_the_stretch="stop_end_of_the_stretch can never say close here (it needs a tick at or after the end and the feed stops before "
+                              "it). A trade still open at the end has its own line: open-at-end.jsonl.gz for an order's trade (no result figure; "
+                              "the platform's stop flattens it as an administrative close, trade_data false, which is not a result); "
+                              "laid.jsonl.gz for a laid trade whose exit never said close",
+    starts_and_laid_readings="starts.jsonl.gz holds a start's readings up to its own journal row; the laid lines read all of the tick's "
+                             "signals, so the two differ where two rules start on one tick",
+    no_carried_opening="a trade with no carried opening (a manager whose parent is unknown) has no origin to count from: its exit-state "
+                       "close is taken as it is said",
+    record_files="each entry of a hold call names its option and the sha256 of its fixed text (label, columns read, kind, picking words), "
+                 "which is once a run in option-texts.jsonl.gz; `read` in the entry is empty for that reason")
+NAMED_EXIT_NOTE = ("with one named exit: `rule_X_close (exit)` closes only rule X's own trades; `hump_of_the_line_has_ended (exit)` never "
+                   "closes a trade with no hump at its origin")
+
+
+def header_notes(args):
+    return dict(NOTES) if args.picking != "picking_one_named_exit" else dict(NOTES, one_named_exit=NAMED_EXIT_NOTE)
+
+
 def main(argv=None, _page=None) -> int:
     import argparse
     a = argparse.ArgumentParser(prog=f"python3 -m {PROGRAM}", description=__doc__.split("\n\n")[0])
@@ -284,7 +310,8 @@ def run(args, parser, finish=None, _page=None) -> int:
                        program=args.program)
     session = build_session(args, day, plan, plan_source, source, go, decider=driver.decider, on_event=driver.on_event,
                            hold_call=driver.hold if (plan.get("exit") or {}).get("decider_call") else None,
-                           hold_readings=driver.hold_readings if (plan.get("exit") or {}).get("decider_call") else None)
+                           hold_readings=driver.hold_readings if (plan.get("exit") or {}).get("decider_call") else None,
+                            gzip_journal=not args.publish_url)       # publication of a gzip journal is not built
     driver.attach(session)
     driver.laid.price_step = int(Decimal(plan["instrument"]["price_increment"]) * session.market["price_scale"])
     if order is not None:
@@ -327,12 +354,11 @@ def run(args, parser, finish=None, _page=None) -> int:
             page.close()
         if writer is not None:
             writer.finish()
-    rows = [json.loads(l) for l in (session.folder / "events.jsonl").read_text().splitlines()]
     kinds = {}
-    for r in rows:
+    for r in rd.iter_events(session.folder):
         kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
     header = dict(
-        program=PROGRAM, run=session.run,
+        program=PROGRAM, run=session.run, notes=header_notes(args),
         order_rules="every rule (no list given: answers_off is not touched, the managers as they are)" if order is None else order,
         program_starts_not_laid=rd.PROGRAM_NOT_LAID, answers_off=None if order is None else sorted(session.answers_off), decider_program=args.program,
         picking=args.picking, picked_exit=args.picked_exit,
