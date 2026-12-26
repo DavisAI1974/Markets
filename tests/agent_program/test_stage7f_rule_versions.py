@@ -44,7 +44,7 @@ def made(tmp_path_factory):
 def test_each_edit_of_the_own_platforms_rule_files_is_a_trial_on_the_one_before(made):
     store, dag, plat, report = made
     own = _git(plat, "log", "--reverse", "--format=%H", "--", rule_versions.OWN_RULES_DIR).split()
-    assert [c[:7] for c in own] == ["1757145", "95400eb", "23eb515"] and report["own_rule_versions"] == own
+    assert [c[:7] for c in own] == ["1757145", "95400eb", "23eb515", "ff20103"] and report["own_rule_versions"] == own
     mine = [t for t in dag.log() if (t.get("key") or "").startswith("rule-version:")]
     assert [t["change"]["commit"] for t in mine] == own
     assert [t["key"] for t in mine] == [f"rule-version:{c}" for c in own]
@@ -56,7 +56,7 @@ def test_each_edit_of_the_own_platforms_rule_files_is_a_trial_on_the_one_before(
                  if f.startswith(rule_versions.OWN_RULES_DIR + "/")]
         assert t["environment"]["platform"] == "own paper platform"
         assert t["environment"]["rule_files_changed"] == files
-    assert [len(t["environment"]["rule_files_changed"]) for t in mine] == [30, 2, 17]
+    assert [len(t["environment"]["rule_files_changed"]) for t in mine] == [30, 2, 17, 1]
 
 
 def test_each_graph_rule_version_of_the_own_platform_is_tied_to_its_record_node_or_named_in_a_task(made):

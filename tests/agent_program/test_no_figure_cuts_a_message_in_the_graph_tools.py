@@ -110,6 +110,7 @@ BREAKS = {          # a loop that stops early, by file and function: why it cuts
     ("extract.py", "load_result"): "the ladder of ids for one claim: the first free id is taken, or the same return twice is counted once",
     ("research_home.py", "dec_pointers"): "the first line of the one file that names the commit its DEC line numbers are of: found once, nothing after it is dropped",
     ("ingest_artifacts.py", "authorship"): "the first field of a run's line that names the commit; the run is listed once",
+    ("ingest_agent_runs.py", "_not_standing"): "the search for an id's first line that does not yet stand: that line and every later one are given to the store",
     ("packet.py", "build_packet"): "THE DECIDER PACKET'S OWN fill to a budget (named in the hand-back, not lifted)",
     ("signal_packet.py", "fill"): "THE DECIDER PACKET'S OWN fill to a budget: signal_packet.py `fill` shares and the foot's 'the oldest first' (named, not lifted)",
     ("signal_packet.py", "fill_state_layers"): "THE DECIDER PACKET'S OWN fill of the state layers to a share (named, not lifted)",

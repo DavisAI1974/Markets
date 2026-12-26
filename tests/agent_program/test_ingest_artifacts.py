@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,7 @@ from tools.kgraph import context, extract, ingest_agent_runs, ingest_artifacts
 from tools.kgraph.ingest_agent_runs import RUNS_FILE
 from tools.kgraph.store import GraphStore
 
-from .realrecords import data_root, graph_at_commit
+from .realrecords import data_root, graph_at_commit, scratch_markets_data
 
 MARKETS = Path(__file__).resolve().parents[2]
 PLATFORM = Path("/home/user/paper-trading-platform")
@@ -194,6 +195,101 @@ def test_codex_branch_artifact_from_the_remote_ref(world):
     assert n["attrs"]["head"] == tip and n["attrs"]["branch"] == CODEX
 
 
+# The text rule of step (b) was narrowed (reviewer 1021's read, run 1009's red check): a commit is claimed only where a
+# repository word stands directly before it or before the list it is in. The credits that rule drops and that are the
+# run's own are kept by name in ingest_artifacts.NAMED_CREDITS. BEFORE_THE_NARROWING is the program as it stood (Markets),
+# read with git; RECORD_OF_THE_NARROWING the record both are read on (markets-data). Every token the old rule credited
+# and no field of its run holds, that neither the new rule nor the table credits, is named here, run by run: nothing
+# falls away unseen. It holds the tokens that are no commit (dates, branch ids, a paper run's id), the commits a line
+# only mentions, and six merges not shown to be the run's own: runs 128, 130, 137 and 147 (their lines carry no start
+# or end), 470 (its line names the commit as its tip and says no merge), 919 (made after the run's end).
+BEFORE_THE_NARROWING = "b157f32"
+RECORD_OF_THE_NARROWING = "fa6d6962"
+FALLS_AWAY = {
+    30: "d2f8f826",
+    37: "1696206142",
+    78: "0ac78691",
+    84: "0ac78691",
+    89: "0ac78691",
+    106: "0ac78691",
+    128: "cd9c7fd",
+    130: "74006f2",
+    137: "931b2b3",
+    147: "b12d8ef",
+    185: "20261124",
+    192: "20261124 557a3b0 a3b0687",
+    194: "20261124",
+    195: "20261124",
+    212: "20261124",
+    213: "20261124 4f0757c",
+    242: "036ed57524584afdaeb0bc60be6aaa71 20261124 90468471",
+    248: "20261124",
+    252: "20261124",
+    287: "20261124",
+    289: "20261124",
+    294: "20261124",
+    298: "20261124",
+    321: "20261124",
+    327: "20261124",
+    470: "ce6deb7",
+    919: "d7fe0a7",
+    995: "20261124 2a84c8f",
+    1009: "43bd591 ff20103",
+    1013: "43bd591",
+}
+
+
+def test_what_the_narrowed_text_rule_no_longer_credits_is_named_run_by_run():
+    old_src = subprocess.run(["git", "-C", str(MARKETS), "show", f"{BEFORE_THE_NARROWING}:tools/kgraph/ingest_artifacts.py"],
+                             capture_output=True, text=True, check=True).stdout
+    old = types.ModuleType("tools.kgraph._ingest_artifacts_before")
+    old.__package__ = "tools.kgraph"
+    exec(compile(old_src, "before", "exec"), old.__dict__)
+    gone, added = {}, {}
+    for n, (_, d) in ingest_artifacts.run_lines(data_root(), RECORD_OF_THE_NARROWING).items():
+        if not ingest_artifacts._is_builder(d):
+            continue
+        text = str(d.get("outcome") or "")
+        was, is_ = old._claimed_tokens(text), ingest_artifacts._claimed_tokens(text)
+        held = [s for _, s in ingest_artifacts._field_tokens(d)]          # step (a) credits these whatever the text says
+        is_ = is_ | {c for run, c, *_ in ingest_artifacts.NAMED_CREDITS if run == n}
+        lost = {t for t in was - is_ if not any(t.startswith(h) or h.startswith(t) for h in held)}
+        if lost:
+            gone[n] = " ".join(sorted(lost))
+        if is_ - was:
+            added[n] = is_ - was
+    assert added == {} and gone == FALLS_AWAY
+
+
+def test_a_commit_a_run_only_mentions_is_not_claimed_and_a_list_behind_the_repository_word_is():
+    runs = ingest_artifacts.run_lines(data_root(), RECORD_OF_THE_NARROWING)
+    claimed = lambda n: ingest_artifacts._claimed_tokens(str(runs[n][1].get("outcome") or ""))
+    assert "ff20103" in str(runs[1009][1]["outcome"]) and not claimed(1009) & {"ff20103", "43bd591"}
+    assert {"923a016", "2fc12c7", "3a98333"} <= claimed(121)          # a list, each with its note in brackets
+    assert {"dfb5879", "313c7da", "d7962d0", "643ca97"} <= claimed(128) and "cd9c7fd" not in claimed(128)
+
+
+def test_a_credit_named_in_the_table_is_given_to_its_run_and_refused_where_its_line_no_longer_holds_it(tmp_path):
+    table = ingest_artifacts.NAMED_CREDITS
+    assert len(table) == 32 and len({c for _, c, *_ in table}) == 32
+    runs = ingest_artifacts.run_lines(data_root(), RECORD_OF_THE_NARROWING)
+    for run, commit, *_ in table:
+        assert ingest_artifacts.authorship("Markets", commit, runs, {}, {})["authoring_run"] == f"run:{run:04d}", commit
+    record = subprocess.run(["git", "-C", str(data_root()), "show", f"{RECORD_OF_THE_NARROWING}:{ingest_agent_runs.RUNS_FILE}"],
+                            capture_output=True, text=True, check=True).stdout.splitlines()
+    copy = tmp_path / ingest_agent_runs.RUNS_FILE
+    copy.parent.mkdir(parents=True)
+    copy.write_text("\n".join(record) + "\n", encoding="utf-8")
+    ingest_artifacts.read_snapshot(tmp_path, {})                      # the real record loads
+    run, commit, line, words, _ = next(c for c in table if c[0] == 916)
+    changed = list(record)
+    assert commit in changed[line - 1]
+    changed[line - 1] = changed[line - 1].replace(commit, "0" * len(commit))
+    copy.write_text("\n".join(changed) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=rf"run {run}.*line {line}.*{commit}"):
+        ingest_artifacts.read_snapshot(tmp_path, {})
+
+
 def test_authoring_run_from_a_field_in_the_real_record(world):
     s = world["snap"]
     # record: run 119's newest line lists data_commits 11fe552 and 9079b22 (markets-data)
@@ -343,6 +439,30 @@ def test_a_commit_the_listed_log_does_not_hold_keeps_its_own_session_line(world)
 
 
 EARLIER_RECORD = "b0c1f81"      # a markets-data commit: the record as it stood there, read with git
+
+
+def test_a_run_plan_committed_between_the_two_reads_of_the_log_does_not_stop_the_snapshot(tmp_path, monkeypatch):
+    """`read_snapshot` reads markets-data's log twice (every commit, then the commits that added a run plan): both at one
+    commit, resolved once, so a plan committed in between is in neither."""
+    d = scratch_markets_data(tmp_path, CORRECTED_RECORD, (RUNS_FILE, f"{ingest_artifacts.PAPER_REL}/run-plans",
+                                                          f"{ingest_artifacts.PAPER_REL}/tickets-44-20261124"))
+    plans, real, added = d / ingest_artifacts.PAPER_REL / "run-plans", ingest_artifacts.git, []
+
+    def git_then_a_commit(repo, *args):
+        out = real(repo, *args)
+        if args[0] == "log" and "--diff-filter=A" not in args and not added and str(repo) == str(d):
+            # change: the real plan of run 993 under a number no run has, committed in the scratch clone with a real session line
+            (plans / "run-9999.json").write_bytes((plans / "run-0993.json").read_bytes())
+            git(d, "read-tree", "HEAD")
+            git(d, "add", "--", f"{ingest_artifacts.PAPER_REL}/run-plans/run-9999.json")
+            git(d, "-c", "user.name=scratch", "-c", "user.email=scratch@example.invalid", "commit", "-q", "-m",
+                "a plan\n\nClaude-Session: https://claude.ai/code/session_017eY1WPWdR2YNJdoTKdkycA")
+            added.append(git(d, "rev-parse", "HEAD"))
+        return out
+
+    monkeypatch.setattr(ingest_artifacts, "git", git_then_a_commit)
+    snap = ingest_artifacts.read_snapshot(d, {"markets-data": str(d)})
+    assert added and added[0] != git(d, "rev-parse", "HEAD~1") and snap["sessions"]      # the commit landed
 
 
 def test_the_same_rule_holds_on_the_record_read_at_an_earlier_commit(world):

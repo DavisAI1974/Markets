@@ -87,16 +87,32 @@ def agent_runs(store: GraphStore) -> dict:
 
 def _not_standing(store: GraphStore, items: list) -> list:
     """A run's lines make one id with a revision for each line, so a second load meets the revisions it already
-    wrote. The store compares a line only with the newest revision and would add every earlier one again: the
-    k-th line of an id that is the k-th revision on record, the same in every field, is left out (it stands)."""
+    wrote. The store compares a line only with the newest revision and would add every earlier one again. A line
+    that already stands as a revision, in order, is left out: an id's lines are looked for in its revisions one after
+    another, whatever other revisions stand between them (a run's early history can stand twice). From the first line
+    that is not found, that line and every later one of the id are given, so the newest revision stays the newest line.
+    Where all of them stand and the newest revision is an earlier line of this record, the newest line is given."""
+    content = lambda x: tuple(json.dumps(x.get(f), sort_keys=True) for f in ("type", "src", "dst", "attrs"))
+    lines: dict = {}
+    for it in items:
+        lines.setdefault(it["id"], []).append(content(it))
+    first_given = {}
+    for i, mine in lines.items():
+        hist = [content(h) for h in store.history(i)]
+        at, start = 0, len(mine)
+        for k, line in enumerate(mine):
+            if line not in hist[at:]:
+                start = k
+                break
+            at = hist.index(line, at) + 1
+        if start == len(mine) and hist[-1] != mine[-1] and hist[-1] in mine:
+            start = len(mine) - 1
+        first_given[i] = start
     seen, out = {}, []
     for it in items:
         k = seen[it["id"]] = seen.get(it["id"], -1) + 1
-        hist = store.history(it["id"])
-        if k < len(hist) and all(json.dumps(hist[k].get(f), sort_keys=True) == json.dumps(it.get(f), sort_keys=True)
-                                 for f in ("type", "src", "dst", "attrs")):
-            continue
-        out.append(it)
+        if k >= first_given[it["id"]]:
+            out.append(it)
     return out
 
 
