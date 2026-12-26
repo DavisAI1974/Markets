@@ -508,7 +508,47 @@ def state_lines(tick, before_tick, marked=None):
     return out
 
 
-def build_packet(sig_row, prior_rows, run, tick, before_tick, marked=None):
+class EarlierLines:
+    """THE PART OF A PACKET THE CALLS SHARE, MADE ONCE AND EXTENDED AS ROWS ARRIVE (G-3). The line of each journal row is made once for
+    each section it can stand in; a rule's list of earlier lines grows by the rows that came since it was last asked for; the state
+    lines of a tick are made once for the tick. What a call is handed is byte for byte what `build_packet` makes without this. The
+    lines are shared between the calls: nothing a program is handed is written to."""
+
+    def __init__(self):
+        self.rows = None            # the journal rows' own list, followed as it grows
+        self.made: dict = {}        # (run, place in the list) -> the row's line, as a line of another rule
+        self.rules: dict = {}       # (run, rule) -> [rows read so far, their sequences, their lines]
+        self.state = None           # (tick, before_tick, marked, lines) of the tick asked last
+
+    def before(self, rows, run, rule, sequence):
+        if rows is not self.rows:
+            self.rows, self.made, self.rules = rows, {}, {}
+        held = self.rules.setdefault((run, rule), [0, [], []])
+        read, sequences, lines = held
+        for i in range(read, len(rows)):
+            r = rows[i]
+            if r["kind"] not in sp.ROW_FIELDS:
+                continue
+            line = self.made.get((run, i))
+            if line is None:
+                line = self.made[(run, i)] = dict(sp.row_line(r, run), section="other_rules")
+            if r.get("rule") == rule:
+                line = dict(line, section="same_rule")
+            if sequences and r["sequence"] <= sequences[-1]:
+                raise AlignmentError(f"the journal's sequence {r['sequence']} does not follow {sequences[-1]}")
+            sequences.append(r["sequence"])
+            lines.append(line)
+        held[0] = len(rows)
+        return lines[:bisect.bisect_left(sequences, sequence)]
+
+    def state_of(self, tick, before_tick, marked):
+        s = self.state
+        if s is None or s[0] is not tick or s[1] is not before_tick or s[2] != marked:
+            s = self.state = (tick, before_tick, marked, state_lines(tick, before_tick, marked))
+        return s[3]
+
+
+def build_packet(sig_row, prior_rows, run, tick, before_tick, marked=None, shared=None):
     """The packet decider_v2.decide reads: the signal's own journal line, every earlier journal line of the run (signal, paper
     order, fill; the same rule's in `same_rule`), and the state lines of the stored row. Nothing is cut."""
     sl = sp.row_line(sig_row, run)
@@ -516,12 +556,16 @@ def build_packet(sig_row, prior_rows, run, tick, before_tick, marked=None):
     lines = [sl]
     if marked:
         sl["marked"] = marked
-    for r in prior_rows:
-        if r["kind"] in sp.ROW_FIELDS and r["sequence"] < sig_row["sequence"]:
-            line = sp.row_line(r, run)
-            line["section"] = "same_rule" if r.get("rule") == sig_row.get("rule") else "other_rules"
-            lines.append(line)
-    lines += state_lines(tick, before_tick, marked)
+    if shared is None:
+        for r in prior_rows:
+            if r["kind"] in sp.ROW_FIELDS and r["sequence"] < sig_row["sequence"]:
+                line = sp.row_line(r, run)
+                line["section"] = "same_rule" if r.get("rule") == sig_row.get("rule") else "other_rules"
+                lines.append(line)
+        lines += state_lines(tick, before_tick, marked)
+    else:
+        lines += shared.before(prior_rows, run, sig_row.get("rule"), sig_row["sequence"])
+        lines += shared.state_of(tick, before_tick, marked)
     packet = {"lines": lines, "rule": sig_row.get("rule")}
     if marked:
         packet["marked"] = marked
@@ -639,7 +683,7 @@ class Decider:
         else:
             columns_in_packet_kind("rows", ROWS_USED)
             columns_in_packet_kind(RESEARCH, ("exhaustion_20s", "dipole_60s"))
-            packet = build_packet(sig, d.rows, sig["run"], tick, before, marked)
+            packet = build_packet(sig, d.rows, sig["run"], tick, before, marked, d.shared_lines)
             problems = guard + check_packet(packet, sig, tick.received_ns, timer)
             counts = three_counts(packet, tick.received_ns)
             size = len(json.dumps(packet, default=str, separators=(",", ":")).encode())
@@ -708,6 +752,7 @@ class Driver:
     def _start_state(self):
         # WHAT IS CARRIED TO A TICK (wiring items 1 to 3), made from ticks at or before it only
         self.step_rows, self.events_seen = [], 0
+        self.shared_lines = EarlierLines()
         self.open_at_end, self.last_stretch, self.texts = [], (None, None), None
         self.files: dict = {}           # the run's record files, open when the run is attached
         self.gate_last = self.gate_before = None        # the last tick the rows gate handed and the one before it
@@ -1036,7 +1081,7 @@ class Driver:
                     and r.get("trade_id") == tid and r.get("rule") == rule), None)
         lines = None
         if tick is not None and sig is not None:
-            lines = build_packet(sig, self.rows, sig["run"], tick, self.prev_tick, None)["lines"]
+            lines = build_packet(sig, self.rows, sig["run"], tick, self.prev_tick, None, self.shared_lines)["lines"]
         venue = ex.venues[rule]
         held = venue.inventory[tid]
         quote = question["best_bid"] if held > 0 else question["best_offer"]

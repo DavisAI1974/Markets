@@ -129,8 +129,8 @@ def _packets(work, folder, *more):
         held_ns.append((time.perf_counter_ns() - t, calls))
         return out
 
-    def build(sig, prior, run, tick, before, marked=None):
-        out = was(sig, prior, run, tick, before, marked)
+    def build(sig, prior, run, tick, before, marked=None, shared=None):
+        out = was(sig, prior, run, tick, before, marked, shared)
         packets.append((sig["sequence"], out))
         return out
 

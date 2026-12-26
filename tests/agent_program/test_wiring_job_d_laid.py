@@ -341,3 +341,66 @@ def test_fe_the_count_for_planning_on_the_half_hour_and_its_refusals(walked, tmp
         plan.main(["--laid", nowhere, "--stored", nowhere, "--rows", nowhere, "--from-ns", "1", "--to-ns", "2", "--picking",
                    "picking_exit_state_alone", "--platform", nowhere, "--trade-day", "2023-10-18"])
     assert refused.value.code == 2 and "trade day 2023-10-18 is not opened" in capsys.readouterr().err
+
+
+# the kept journal of run 9c738b13 (trade day 2023-10-02): real rows of the platform's session
+KEPT = ("05085359:tasks/family-research-20261022/research-union-current/paper-trading-20261123/trials-20261129/"
+        "30-minute-test-from-the-sheet-9c738b138d67400ab24718466c34041f/events.jsonl.gz")
+
+
+def test_g3_the_earlier_lines_made_once_are_byte_for_byte_those_made_at_every_call(walked):
+    import gzip, os, subprocess, time
+    from tools.decider import closing_options as co, row_deciders as rd
+    from tools.decider.programs import decider_take_where_readable as take, decider_v2
+    from tools.kgraph import signal_packet as sp
+    data = os.environ.get("MARKETS_DATA", "/home/user/markets-data")
+    raw = subprocess.run(["git", "-C", data, "show", KEPT], capture_output=True, check=True).stdout
+    kept = [r for r in map(json.loads, gzip.decompress(raw).decode().splitlines()) if r["kind"] in sp.ROW_FIELDS]
+    assert len(kept) == 2607
+    _, _, ticks, _ = walked
+    tick, before = ticks[-1], ticks[-2]
+    openings = {r["rule"]: r for r in kept if r["kind"] == "signal" and r["action"] == "open"}
+    assert "CL06" in openings and len(openings) > 2
+    first = {}
+    for r in kept:
+        if r["kind"] == "signal" and r["action"] == "open":
+            first.setdefault(r["rule"], r)
+    dump = lambda x: json.dumps(x, default=str).encode()
+
+    def answers(packet, sig):
+        state = co.AtTick(question=dict(rule=sig["rule"], trade_id="z", side="long" if sig["side"] == "buy" else "short",
+                                        best_bid=tick.row["best_bid"], best_offer=tick.row["best_ask"]),
+                          tick=tick, before_tick=before, lines=packet["lines"], rule_spec=None, stretch_end_ns=base.TO_NS)
+        asks = [f(state) for f in (co._g1, co._g2, co._o3a, co._o3b, co._o3c, co._o3d)]
+        return dump([decider_v2.decide(packet), take.decide(packet), asks, co.compare_with_whole(state, [])])
+
+    def timed(f, times):
+        began = time.perf_counter()
+        for _ in range(times):
+            f()
+        return round((time.perf_counter() - began) / times * 1e3, 3)
+
+    held, shared, table = [], rd.EarlierLines(), []
+    for n in (50, 400, len(kept)):
+        held += kept[len(held):n]                 # one list that grows as rows arrive, as the driver's does
+        # a call standing after all n rows (its trade's opening at the end), and each rule's first opening (a call with fewer before it)
+        calls = [dict(openings[rule], sequence=held[-1]["sequence"] + 1) for rule in openings]
+        calls += [s for s in first.values() if s["sequence"] <= held[-1]["sequence"]]
+        for sig in calls:
+            old = rd.build_packet(sig, held, sig["run"], tick, before)
+            new = rd.build_packet(sig, held, sig["run"], tick, before, shared=shared)
+            assert dump(new) == dump(old), (n, sig["rule"], sig["sequence"])
+        sig = dict(openings["CL06"], sequence=held[-1]["sequence"] + 1)
+        old = rd.build_packet(sig, held, sig["run"], tick, before)
+        new = rd.build_packet(sig, held, sig["run"], tick, before, shared=shared)
+        assert answers(new, sig) == answers(old, sig)
+        assert dump(new) == dump(old), "a program wrote to what it was handed"
+        assert len(new["lines"]) > n
+        table.append(dict(earlier_rows=n, build_ms_before=timed(lambda: rd.build_packet(sig, held, sig["run"], tick, before), 20),
+                          build_ms_after=timed(lambda: rd.build_packet(sig, held, sig["run"], tick, before, shared=shared), 20),
+                          three_asks_ms=timed(lambda: [co._g1(s), co._g2(s), co.compare_with_whole(s, [])] if (s := co.AtTick(
+                              question=dict(rule="CL06", trade_id="z", side="long" if sig["side"] == "buy" else "short",
+                                            best_bid=tick.row["best_bid"], best_offer=tick.row["best_ask"]), tick=tick,
+                              before_tick=before, lines=new["lines"], rule_spec=None, stretch_end_ns=base.TO_NS)) else None, 10)))
+    for row in table:
+        print("MEASURED G-3:", row)
