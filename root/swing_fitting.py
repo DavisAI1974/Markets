@@ -64,7 +64,7 @@ from .trade_renders import trade_day_bounds
 PLACE = "afterwards/swing-fitting/"
 WHY_PLACE = "where a way out closed, what followed a hold and when the next call came are known only later than the start"
 PAGE = ("markets-data tasks/family-research-20261022/research-union-current/the-fitting-s46/"
-        "THE_OPTIONS_OF_THE_FITTING_SAID_EXACTLY_20261226.md (second writing)")
+        "THE_OPTIONS_OF_THE_FITTING_SAID_EXACTLY_20261226.md (second writing, with its dated notes of 2026-12-26; read at markets-data ea4afde5)")
 SOURCE = ("root.swing_fitting over the stored tape trades, the stored rows' exchange events and best quotes, the decider's two line "
           "columns (calc-research_columns: exhaustion_20s, dipole_60s), the two stored lines' reads, the placed tables of step 2 "
           "(afterwards/swing-turns/), step 3 (afterwards/swing-candidates/), step 6 (afterwards/swing-lows/, both files; "
@@ -106,6 +106,8 @@ AT_ITS_TICK = "at its own tick where it came; that it did NOT come is known only
 AT_ITS_EVENT_END = "at the end of its tick's own exchange event where it came; that it did NOT come is known only at the trade day's end"
 AFTERWARDS = "only afterwards"
 A_KEY = "a key, never a reading"
+AT_THE_LATER_OF_THE_TWO = ("at the later of the call's tick and that start's origin where the start came; that none came is known only at the trade "
+                           "day's end")
 
 
 # ---------------------------------------------------------------- the columns, each with what it is and when it is known
@@ -161,7 +163,10 @@ def _look_ahead_columns() -> list:
     return out
 
 
-def _so_far_columns() -> list:
+def _so_far_columns(at_the_start_print: str) -> list:
+    """`at_the_start_print`: when a reading of the prints BEFORE the start print is known. On a start, at the start print's own tick;
+    on a call, at the call's tick (a call made by trades leaving has its start print BEFORE the call: at that print's tick there is no call)."""
+    AT_THE_START = at_the_start_print
     return [("seconds_since_the_trade_day_opened", "THE CLOCK: seconds from 18:00 Eastern, the trade day's opening, to the origin's received time", AT_THE_ORIGIN_KNOWN),
             ("later_extreme_so_far", "over the prints BEFORE the start print: 'the low' where the last print at the trade day's lowest price so far "
                                      "came after the last print at its highest so far, 'the high' the other way (the trade's way up: for a sell "
@@ -183,13 +188,14 @@ def _count_form_said(form: str) -> str:
     return f"the sum of {which} (empty counted 0) over the flips so far" if tail == "weighted" else f"the flips so far with {which} at or above 0.{tail[-1]}"
 
 
-def _turned_columns(prefix: str, said: str) -> list:
+def _turned_columns(prefix: str, said: str, at_the_origin: str) -> list:
+    """`at_the_origin`: where the line holds the count at the origin, which tells the two empties apart."""
     out = []
     for form in FORMS:
         name = f"{prefix}count_{form}_turned"
         out += [(f"{name}_position_on_tape", f"THE COUNT TURNING, {said}, form `{form}`: where the count in that form is with the trade at the origin "
                                              "(above zero), the tick of the first call of that line after the origin after which it is no longer above "
-                                             "zero (empty: it was not with the trade at the origin, or it never turned)", AT_ITS_TICK),
+                                             f"zero (empty: it was not with the trade at the origin, or it never turned; the two are told apart by the count at the origin, {at_the_origin})", AT_ITS_TICK),
                 (f"{name}_seconds_from_the_origin", "HOW LONG, SIDE BY SIDE: seconds from the origin to that tick", AT_ITS_TICK),
                 (f"{name}_ticks_from_the_origin", "ticks (stored rows) from the origin to that tick", AT_ITS_TICK),
                 (f"{name}_exchange_events_from_the_origin", "exchange events from the origin's to that tick's", AT_ITS_TICK),
@@ -254,6 +260,10 @@ CALL_OWN = (
        ("no_way_out_read", "empty where the ways out are read; else why not: " + "; ".join(repr(x) for x in (NO_LOW, NO_TICK, NOT_SEEN, NO_START)), AT_THE_ORIGIN_KNOWN),
        ("origin_position_on_tape", "THE CALL'S ORIGIN: the last row of the call's tick's own exchange event", AT_THE_ORIGIN_KNOWN),
        ("origin_received_ns", "its received time", AT_THE_ORIGIN_KNOWN),
+       ("origin_last_call_line", "A KEY: the `call_line` of the LAST CALL OF THE SAME LINE whose tick is at or before this call's origin (several calls of "
+                                 "a line can share one tick, so it is this call or a later one). THE COUNT AT THE ORIGIN is that line's "
+                                 "`flips_buying_less_selling_<form>`: it, not this line's own count, says whether the count was with the trade at "
+                                 "the origin (THE COUNT TURNING). Empty where no way out is read", AT_THE_ORIGIN_KNOWN),
        ("origin_best_bid", "the best bid at the origin, dollars (empty: none)", AT_THE_ORIGIN_KNOWN),
        ("origin_best_ask", "the best ask at the origin, dollars (empty: none)", AT_THE_ORIGIN_KNOWN),
        ("origin_own_quote_steps_from_the_bail_level", "the own-side quote at the origin less the bail level, in price steps", AT_THE_ORIGIN_KNOWN),
@@ -267,24 +277,26 @@ CALL_OWN = (
        ("start_earlier_lows_unbroken_distinct_prices", "at how many distinct prices they stand", AT_THE_CALLS_TICK),
        ("start_steps_above_the_trade_days_low_so_far", "the start print less the lowest print of the trade day before it, in price steps", AT_THE_CALLS_TICK),
        ("start_place_in_the_trade_days_range_so_far", "the same over the highest less the lowest print before it", AT_THE_CALLS_TICK)]
-    + _so_far_columns() + _look_ahead_columns()
+    + _so_far_columns(AT_THE_CALLS_TICK) + _look_ahead_columns()
     + [c for prefix in STR.ORDER for c in (
         (f"{prefix}_start_trade_line", f"THE STARTS THE CALL'S LOW GAVE, kind '{STR.KINDS[prefix]}': the line of the join table of the call's way "
-                                       "whose `low_lines` hold the call's `low_line` (empty: none)", AFTERWARDS),
-        (f"{prefix}_start_seconds_from_the_call", "seconds from the call's tick to that start's origin (below zero: the start came first)", AT_ITS_TICK),
-        (f"{prefix}_start_ticks_from_the_call", "the same in ticks", AT_ITS_TICK))]
+                                       "whose `low_lines` hold the call's `low_line` (empty: none). EVERY line of the join table is taken, so the "
+                                       "line named may itself be NO START (its `no_start` in the join table says). Where the start came first it "
+                                       "is known at the call's tick", AFTERWARDS),
+        (f"{prefix}_start_seconds_from_the_call", "seconds from the call's tick to that start's origin (below zero: the start came first)", AT_THE_LATER_OF_THE_TWO),
+        (f"{prefix}_start_ticks_from_the_call", "the same in ticks", AT_THE_LATER_OF_THE_TWO))]
     + [("starts_standing_at_the_call", "how many lines of the join table of the call's way that are starts have their origin at or before the call's "
                                        "tick and their print bail not yet closed at it: 0 is a flip with no start standing", AT_THE_CALLS_TICK),
        ("dipole_first_with_position_on_tape", "the first tick at or after the origin at which the 60-second dipole is with the trade (empty: none by the trade day's end)", AT_ITS_TICK)])
 CALL_OUT = ([(f"{name}{tail}", what.format(what=said) if tail == "" else f"{name}: {what}", known)
              for name, said in STR.WAYS_OUT for tail, what, known in STR.PER_OUT]
             + [(f"{name}{tail}", what, known) for name in STR.BAILS for tail, what, known in STR.PER_BAIL]
-            + [c for c in STR.EXTRA if not c[0].startswith("b2_by_the_clock")])
+            + list(STR.EXTRA))
 WAY_OUT_NAMES = [name for name, _, _ in CALL_OUT]      # the columns of a way out that the join table holds too
 CALL_AFTER = ([("b2_next_call_same_way_line", "THE NEXT CALL AFTER BAIL 2: the `call_line` of the next call of the same line to the same side, seen at its "
                                               "tick, whose tick is after bail 2's closing tick (empty: bail 2 never closed, or none came)", AT_ITS_TICK)]
               + [(f"b2_next_call_same_way_{m}_after_bail_2", f"{m.replace('_', ' ')} from bail 2's closing tick to that call's tick", AT_ITS_TICK) for m in HOW_LONG])
-CALL_COLUMNS = (CALL_OWN + CALL_OUT + CALL_AFTER + _turned_columns("", "of the call's own line") + _hold_columns()
+CALL_COLUMNS = (CALL_OWN + CALL_OUT + CALL_AFTER + _turned_columns("", "of the call's own line", "which on a call is the count on the line `origin_last_call_line` names, NOT this line's own") + _hold_columns()
                 + _going_back_columns("the first tick at or after the origin at which the call's own line is with the trade,"))
 CALL_NAMES = [name for name, _, _ in CALL_COLUMNS]
 
@@ -325,7 +337,7 @@ for _line in LINES:
         + [(f"origin_{_line}_steps_a_contract_moved_price_with_less_against", "the contract figure of that line at that call, the trade's way counted up", AT_THE_ORIGIN_KNOWN),
            (f"origin_{_line}_first_flip_is", "THE FIRST FLIP OF THE TRADE DAY of that line: 'with the trade' or 'against the trade' (empty: none yet)", AT_THE_ORIGIN_KNOWN),
            (f"origin_{_line}_first_flip_seconds_before_the_origin", "seconds from that flip's tick to the origin", AT_THE_ORIGIN_KNOWN)])
-START_OWN += _look_ahead_columns() + _so_far_columns()
+START_OWN += _look_ahead_columns() + _so_far_columns(AT_THE_START)
 START_BACK_IN = (
     [("back_in_trade_line", "THE WAY BACK IN, on the kinds whose bail level is the low: the join table's line of kind 'back' and the same side whose "
                             "`low_lines` hold this line's earliest low (empty: that low gave no line 'back', or the kind's bail level is not the low)", AFTERWARDS),
@@ -337,8 +349,9 @@ START_BACK_IN = (
        ("back_in_other_quote_steps_from_bail_2", "the same for the other-side quote: NO FILL IS ASSUMED, each quote its own", AT_ITS_EVENT_END),
        ("back_of_at_the_low_trade_line", "ON A LINE OF KIND 'back': the join table's line of kind 'at the low' and the same side whose `low_lines` hold this "
                                          "line's earliest low (empty on the other kinds)", AT_THE_ORIGIN_KNOWN),
-       ("back_of_is", "by that line's bail 2 against this back start's origin: " + "; ".join(repr(x) for x in BACK_OF), AFTERWARDS)])
-START_COLUMNS = (START_OWN + [c for line in LINES for c in _turned_columns(f"{line}_", f"of the {LINES[line]} line")] + _hold_columns()
+       ("back_of_is", "by that line's bail 2 against this back start's origin: " + "; ".join(repr(x) for x in BACK_OF)
+                      + ". Only whether an open bail 2 closed later or never needs the trade day's end; the other words are known at this back start's origin", AFTERWARDS)])
+START_COLUMNS = (START_OWN + [c for line in LINES for c in _turned_columns(f"{line}_", f"of the {LINES[line]} line", f"`origin_{line}_flips_with_less_against_<form>` on this line")] + _hold_columns()
                  + _going_back_columns("the first tick the 60-second dipole was with the trade, for the dipole,") + START_BACK_IN)
 START_NAMES = [name for name, _, _ in START_COLUMNS]
 CALL_KNOWN = {name: known for name, _, known in CALL_COLUMNS}
@@ -497,6 +510,16 @@ def ways_out(C: dict, sd: int, p: int, tick: int, level: int) -> tuple:
     i = _first(w["back_q"], int(np.searchsorted(w["back"], origin, "right")), lambda v: v < level)
     tick_of["b2"] = int(w["back"][i]) if i < len(w["back"]) else None
     close("b2", tick_of["b2"])
+    places = ways["places"]                                 # beside it, the same state at any place on the tape after the origin (the join table's own lines)
+    j0, key = int(standing[origin]), places["key"]
+    lo, hi = int(np.searchsorted(key, 2 * j0 + 1, "left")), int(np.searchsorted(key, 2 * j0 + 1, "right"))
+    after_origin = lo + int(np.searchsorted(places["moment"][lo:hi], received[origin], "right"))
+    i = _first(w["clock_q"], int(np.searchsorted(w["clock"], after_origin, "left")), lambda v: v < level)
+    if i < len(w["clock"]):
+        moment = int(places["moment"][w["clock"][i]])
+        f["b2_by_the_clock_received_ns"] = moment
+        if tick_of["b2"] is not None:
+            f["b2_by_the_clock_seconds_before_the_tick"] = (int(received[tick_of["b2"]]) - moment) / NS_PER_SECOND
     tick_of["b3"] = None
     if j1 < n:
         u = int(np.searchsorted(w["up"], j1, "right"))
@@ -808,6 +831,7 @@ def the_calls(C: dict, join: dict) -> tuple:
         why = NO_LOW if level is None else None
         if tick is None:
             why = why or NO_TICK
+            f["seen_at_its_tick"] = False                   # the page: false where no tick follows
         else:
             w = ways[sd]
             seen = bool((w["s20"] if line == "line20" else w["s60"])[tick] == 1)
@@ -885,7 +909,11 @@ def the_calls(C: dict, join: dict) -> tuple:
                          b2_next_call_same_way_exchange_events_after_bail_2=int(np.searchsorted(ends, tick, "left")) - int(np.searchsorted(ends, f["_b2"], "left")),
                          b2_next_call_same_way_prints_after_bail_2=int(standing[tick]) - int(standing[f["_b2"]]))
     for line in LINES:
-        count_turnings(C, lines[line], "", [f for f in made if f["line"] == line and f["no_way_out_read"] == ""])
+        b = lines[line]
+        for f in made:                                      # the key to the count at the origin: the last call of the line at or before the origin
+            if f["line"] == line and f["no_way_out_read"] == "":
+                f["origin_last_call_line"] = b["calls"][int(np.searchsorted(b["ticks"], f["_origin"], "right")) - 1]["call_line"]
+        count_turnings(C, b, "", [f for f in made if f["line"] == line and f["no_way_out_read"] == ""])
     return made, lines
 
 
@@ -1116,7 +1144,14 @@ def write(day: str, rows_folder: Path, out: Path, C: dict, join: dict, files: di
         files=written,
         columns={f"research-fitting-calls-{day}.parquet": [dict(name=n, what=w, known=k) for n, w, k in CALL_COLUMNS],
                  f"research-fitting-starts-{day}.parquet": [dict(name=n, what=w, known=k) for n, w, k in START_COLUMNS]},
-        the_counts_forms=FORMS,
+        the_counts_forms=FORMS, the_program=dict(file="root/swing_fitting.py", sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()),
+        a_hold_at_a_repeated_price="the placed join table's receipt says a hold at a print at the same price as the print before is counted NOWHERE. "
+                                   "That is answered here: `h1_...` and `h2_...` count EVERY print a hold's state stood at, a repeated price with the rest",
+        what_the_counts_below_hold="how many lines fall in each word, kind and way. Among them are words of what CAME (how many starts' bail 2 never "
+                                   "closed, how many have a first going back, how many calls have no way out read): sizes of groups, never a way "
+                                   "out's result, a quote's change or a hold's outcome",
+        seen_at_its_tick_said="a call not seen at its tick still enters the count of flips and can be a start's last call (the page); a decider asked "
+                              "only at ticks never saw it, and the count turning may fall at such a call",
         no_fill_is_assumed="the own-side quote is the side a trade would be closed at by taking, the other-side quote the side it would be "
                            "opened at by taking. Which side a trade is opened or closed at is not said: each quote's change is its own",
         counts=counts, seconds=round(time.time() - began, 1))

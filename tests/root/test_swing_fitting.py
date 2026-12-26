@@ -159,7 +159,7 @@ def plain_calls(made: dict, line: str) -> list:
                 by_since = d["made_by"][since]
                 first = number[by_since] if by_since is not None and by_since in number else bisect.bisect_left(times, d["moment"][since])
             last = k if leaving else k - 1
-            f = dict(read=i, sd=x, is_a_flip=was_other[x], leaving=leaving, moment=d["moment"][i], k=k,
+            f = dict(read=i, since=since, sd=x, is_a_flip=was_other[x], leaving=leaving, moment=d["moment"][i], k=k,
                      came_from="the first read" if i == 0 else "the other side" if prev == -x else "zero or empty",
                      old_stretch_prints=max(last - first + 1, 0), old_stretch_contracts_its_way=0, old_stretch_print_steps_its_way=0,
                      old_stretch_fall_into_the_low_steps=None, level=None, low_is=None, low_position_on_tape=None)
@@ -187,6 +187,11 @@ def test_every_call_by_a_plain_walk_over_the_reads_and_its_figures_by_a_plain_pa
     total = len(position)
     assert c["call_line"] == list(range(len(c["call_line"])))
     assert c["candidate_line"] == [n for n, word in enumerate(kin["candidate"]) if word == SF.A_LINE_CAME_OVER]     # one line for every such line of step 3, in its order
+    lowest_before, highest_before, low, high = [None], [None], None, None      # the lowest and the highest print before each print
+    for v in made["prints"]["steps"]:
+        low, high = (v, v) if low is None else (min(low, v), max(high, v))
+        lowest_before.append(low)
+        highest_before.append(high)
     seen = collections.Counter()
     for line in SF.LINES:
         mine = sorted((n for n in range(len(c["call_line"])) if c["line"][n] == line), key=lambda n: c["hump"][n])
@@ -202,6 +207,15 @@ def test_every_call_by_a_plain_walk_over_the_reads_and_its_figures_by_a_plain_pa
                          "low_is", "low_position_on_tape"):
                 assert same(c[name][n], f[name]), (line, n, name, c[name][n], f[name])
             assert same(c["low_price"][n], None if f["level"] is None else sd * f["level"] / PS.STEPS_PER_DOLLAR)
+            # step 2's three columns, copied: made again from the line's own reads (reviewer run 1057, F3)
+            values, moments, a, since = made["reads"][line]["value"], made["reads"][line]["moment"], f["read"], f["since"]
+            assert c["value_at_the_beginning"][n] == values[a]
+            assert same(c["seconds_not_on_this_side"][n], (moments[a] - moments[since]) / NS if since < a else None)
+            far = None
+            for i in range(since, a):                       # the most one-sided value on the other side in the stretch off this side: the first of equals
+                if not empty(values[i]) and sd * values[i] < 0 and (far is None or abs(values[i]) > abs(far)):
+                    far = values[i]
+            assert same(c["other_side_most_one_sided_value"][n], far), (line, n)
             assert same(c["low_line"][n], kin["low_line"][c["candidate_line"][n]]) and same(c["why_no_low_line"][n], kin["why_no_low_line"][c["candidate_line"][n]])
             if c["low_line"][n] is not None:                # and the lows table itself holds a low of that way at that price, printed no later
                 low = c["low_line"][n]
@@ -239,6 +253,7 @@ def test_every_call_by_a_plain_walk_over_the_reads_and_its_figures_by_a_plain_pa
             tick = bisect.bisect_left(received, f["moment"]) if f["leaving"] else g["row_of"][made["reads"][line]["made_by"][f["read"]]]
             if tick >= total:
                 assert c["tick_position_on_tape"][n] is None and c["no_way_out_read"][n] == (SF.NO_LOW if f["level"] is None else SF.NO_TICK)
+                assert c["seen_at_its_tick"][n] is False     # the page: false where no tick follows
                 continue
             assert c["tick_position_on_tape"][n] == position[tick] and c["tick_received_ns"][n] == received[tick]
             is_seen = side_of(g[LINE_COLUMN[line]][tick], sd) == 1
@@ -256,12 +271,36 @@ def test_every_call_by_a_plain_walk_over_the_reads_and_its_figures_by_a_plain_pa
             assert c["origin_line20"][n] == STOOD[side_of(g["e20"][origin], sd)] and c["origin_line60"][n] == STOOD[side_of(g["d60"][origin], sd)]
             assert c["seconds_since_the_trade_day_opened"][n] == (received[origin] - made["opens"]) / NS
             assert c["seconds_left_in_the_trade_day"][n] == (made["closes"] - received[origin]) / NS
+            # the quotes and their sizes at the origin, as the gate's own row holds them (reviewer run 1057, F3)
+            own, other = (g["bid"], g["ask"]) if sd == 1 else (g["ask"], g["bid"])
+            size = (g["bid_size"], g["ask_size"]) if sd == 1 else (g["ask_size"], g["bid_size"])
+            assert same(c["origin_best_bid"][n], None if g["bid"][origin] is None else g["bid"][origin] / PS.STEPS_PER_DOLLAR)
+            assert same(c["origin_best_ask"][n], None if g["ask"][origin] is None else g["ask"][origin] / PS.STEPS_PER_DOLLAR)
+            assert same(c["origin_own_quote_size"][n], size[0][origin]) and same(c["origin_other_quote_size"][n], size[1][origin])
+            p = g["prints_upto"][tick] - 1                  # the trade day's range before the start print: a plain pass kept as it goes
+            if p == 0:
+                assert empty(c["start_steps_above_the_trade_days_low_so_far"][n]) and empty(c["start_place_in_the_trade_days_range_so_far"][n])
+            else:
+                lowest, highest = (lowest_before[p], highest_before[p]) if sd == 1 else (-highest_before[p], -lowest_before[p])
+                assert c["start_steps_above_the_trade_days_low_so_far"][n] == sd * price[t] - lowest
+                assert same(c["start_place_in_the_trade_days_range_so_far"][n], (sd * price[t] - lowest) / (highest - lowest) if highest > lowest else None)
             if f["level"] is not None:
                 assert c["start_steps_from_the_bail_level"][n] == sd * price[t] - f["level"]
+                assert same(c["origin_own_quote_steps_from_the_bail_level"][n], None if own[origin] is None else sd * own[origin] - f["level"])
+                assert same(c["origin_other_quote_steps_from_the_bail_level"][n], None if other[origin] is None else sd * other[origin] - f["level"])
             if c["no_way_out_read"][n] != "":               # no way out, no hold and no count turning is read on it
-                assert all(c[name][n] is None for name in SF.WAY_OUT_NAMES)
+                assert all(c[name][n] is None for name in SF.WAY_OUT_NAMES) and c["origin_last_call_line"][n] is None
                 assert c["origin_hold_state"][n] is None and c["first_going_back_position_on_tape"][n] is None and c["h1_prints_in_the_life"][n] is None
                 assert all(c[f"count_{form}_turned_position_on_tape"][n] is None for form in SF.FORMS)
+        # THE KEY TO THE COUNT AT THE ORIGIN (reviewer run 1057, F1): a plain walk on along the line's calls from the call itself
+        for at, n in enumerate(mine):
+            if c["no_way_out_read"][n] == "":
+                last = at
+                while last + 1 < len(mine) and c["tick_position_on_tape"][mine[last + 1]] is not None \
+                        and c["tick_position_on_tape"][mine[last + 1]] <= c["origin_position_on_tape"][n]:
+                    last += 1
+                assert c["origin_last_call_line"][n] == mine[last], (line, n)
+                seen["the last call at the origin is another call" if last != at else "the last call at the origin is the call itself"] += 1
     assert seen["line20"] > 1000 and seen["line60"] > 500
     print("\ncalls walked:", dict(seen))
 
@@ -283,7 +322,7 @@ def test_the_ways_out_of_the_new_program_give_back_the_placed_join_table_on_ever
             assert same(out.get(name), j[name][n]), (n, name, out.get(name), j[name][n])
         assert same(None if with_row is None else int(C["r"]["position"][with_row]), j["dipole_first_with_position_on_tape"][n])
         compared += 1
-    assert compared > 15000 and len(SF.WAY_OUT_NAMES) > 170
+    assert compared > 15000 and len(SF.WAY_OUT_NAMES) == len(SW.OUT_NAMES) * len(SW.PER_OUT) + len(SW.BAILS) * len(SW.PER_BAIL) + len(SW.EXTRA)
     print("\nstarts on which every way-out column is the join table's own:", compared, "columns:", len(SF.WAY_OUT_NAMES))
 
 
@@ -338,7 +377,7 @@ def plain_walk(g: dict, sd: int, tick: int, level: int, own: str) -> dict:
         if sd * quote[origin] < level:
             tick_of["bq"] = origin
         if sd * quote[origin] < guard:
-            tick_of["x3q"] = origin
+            tick_of["x3q"], out["x3q_guard"] = origin, (moves, guard)
     for x in ("bq", "x3q"):
         if tick_of[x] == origin:
             at_close[x] = (0, 0, out["origin_state"])
@@ -351,7 +390,7 @@ def plain_walk(g: dict, sd: int, tick: int, level: int, own: str) -> dict:
         if trade[t]:
             v = sd * price[t]
             if tick_of["x3p"] is None and v < guard:
-                tick_of["x3p"] = t
+                tick_of["x3p"], out["x3p_guard"] = t, (moves, guard)
                 now.append("x3p")
             if tick_of["b1"] is None:
                 if v < level:
@@ -365,7 +404,7 @@ def plain_walk(g: dict, sd: int, tick: int, level: int, own: str) -> dict:
                     tick_of["b3"] = t
                     now.append("b3")
             if tick_of["x2"] is None and v < high and high > level and 2 * v < high + level and a20 and s60 == -1:
-                tick_of["x2"] = t
+                tick_of["x2"], out["x2_high"] = t, high
                 now.append("x2")
             with_it = max(high, v)
             if v > high and a20 and s60 == -1:
@@ -404,7 +443,7 @@ def plain_walk(g: dict, sd: int, tick: int, level: int, own: str) -> dict:
                 tick_of["bq"] = t
                 now.append("bq")
             if tick_of["x3q"] is None and sd * quote[t] < guard:
-                tick_of["x3q"] = t
+                tick_of["x3q"], out["x3q_guard"] = t, (moves, guard)
                 now.append("x3q")
         if now:
             here = state(last, high, start, level, s20, s60)
@@ -413,7 +452,86 @@ def plain_walk(g: dict, sd: int, tick: int, level: int, own: str) -> dict:
         if out["with60"] is not None and None not in tick_of.values() and going is not None and then is not None:
             break
     out.update(going=going, then=SF.GOING_BACK_THEN[2] if going is not None and then is None else then, spoke=spoke, life=life)
+    out["at_the_end"] = (moves, guard)                      # read only where a guard never closed: the walk then went to the trade day's end
     return out
+
+
+def walked_ways_out(g: dict, f: dict, w: dict, sd: int, level: int, q: np.ndarray, lows_at: np.ndarray) -> None:
+    """EVERY WAY-OUT COLUMN of one written line of the calls against the walk, as the join table's own check holds them on the
+    starts (tests/root/test_swing_trades.py), line for line (reviewer run 1057, F3): the word, the closing tick and its time,
+    the print standing and its steps, the event's end, both quotes' change and its group, the two lines, how long in four
+    measures, the four bails' readings of the trade day so far, the guard, the ride's high and what came after, who spoke."""
+    position, received, ends, trade, price = g["position"], g["received"], g["ends"], g["trade"], g["price"]
+    origin = w["origin"]
+    own, other = (g["bid"], g["ask"]) if sd == 1 else (g["ask"], g["bid"])
+    tick = dict(w["tick"])
+    three = [(tick[x], x) for x in ("b2", "b3", "x1") if tick[x] is not None]
+    tick["j1"] = min(three)[0] if three else None
+    spoke = {"j1": " and ".join(SW.SPOKE[x] for t, x in three if t == tick["j1"])}
+    early = [(tick[x], x) for x in ("b2", "b3") if tick[x] is not None and (w["with60"] is None or tick[x] < w["with60"])]
+    if early:
+        tick["j2"] = min(early)[0]
+        spoke["j2"] = " and ".join(SW.SPOKE[x] for t, x in early if t == tick["j2"])
+    else:
+        tick["j2"], spoke["j2"] = tick["x1"], SW.SPOKE["x1"] if tick["x1"] is not None else ""
+    assert f["j1_spoke"] == spoke["j1"] and f["j2_spoke"] == spoke["j2"]
+    for name in SW.OUT_NAMES:
+        t = tick[name]
+        if t is None:
+            assert f[name] == SW.OPEN == f[f"{name}_result"], name
+            assert all(empty(f[f"{name}{tail}"]) for tail, _, _ in SW.PER_OUT if tail not in ("", "_result")), name
+            if name in SW.BAILS:
+                assert all(empty(f[f"{name}{tail}"]) for tail, _, _ in SW.PER_BAIL), name
+            continue
+        word = SW.NO_LIFE if name == "bq" and t == origin else SW.AT_THE_ORIGIN if name == "x3q" and t == origin else SW.CLOSED
+        assert f[name] == word and f[f"{name}_position_on_tape"] == position[t] and f[f"{name}_received_ns"] == received[t], name
+        j = t
+        while not trade[j]:                                 # the print standing: a plain walk back
+            j -= 1
+        e = t
+        while not ends[e]:                                  # the end of the closing tick's own exchange event: a plain walk on
+            e += 1
+        assert f[f"{name}_print_position_on_tape"] == position[j] and f[f"{name}_event_end_position_on_tape"] == position[e]
+        assert f[f"{name}_print_steps_from_the_start"] == sd * price[j] - w["start"]
+        change = lambda quote: None if quote[origin] is None or quote[e] is None else sd * (quote[e] - quote[origin])
+        moved = change(own)
+        assert same(f[f"{name}_own_quote_steps_from_the_origin"], moved) and same(f[f"{name}_other_quote_steps_from_the_origin"], change(other))
+        assert f[f"{name}_result"] == (SW.RESULTS[4] if moved is None else SW.RESULTS[0] if moved > 0 else SW.RESULTS[1] if moved == 0 else SW.RESULTS[2])
+        assert f[f"{name}_line20"] == STOOD[side_of(g["e20"][t], sd)] and f[f"{name}_line60"] == STOOD[side_of(g["d60"][t], sd)]
+        assert f[f"{name}_seconds_from_the_origin"] == (received[t] - received[origin]) / NS and f[f"{name}_ticks_from_the_origin"] == t - origin
+        assert f[f"{name}_exchange_events_from_the_origin"] == g["ends_upto"][e] - g["ends_upto"][origin]
+        assert f[f"{name}_prints_from_the_origin"] == g["prints_upto"][t] - g["prints_upto"][origin]
+        if name in SW.BAILS:                                # the join table's A8 again at the print standing at the bail's place
+            at = g["prints_upto"][j] - 1
+            stand = standing_lows(q, lows_at, at)
+            assert f[f"{name}_earlier_lows_unbroken"] == len(stand)
+            assert f[f"{name}_earlier_lows_unbroken_distinct_prices"] == len(set(q[stand].tolist()))
+            if at == 0:                                     # the print standing is the trade day's first: no print stood before it
+                assert empty(f[f"{name}_steps_above_the_trade_days_low_so_far"]) and empty(f[f"{name}_place_in_the_trade_days_range_so_far"])
+                continue
+            lowest, highest = int(q[:at].min()), int(q[:at].max())
+            assert f[f"{name}_steps_above_the_trade_days_low_so_far"] == int(q[at]) - lowest
+            assert same(f[f"{name}_place_in_the_trade_days_range_so_far"], (int(q[at]) - lowest) / (highest - lowest) if highest > lowest else None)
+    for name in ("x3p", "x3q"):                             # the guard at the close; where it never closed, the guard at the trade day's end
+        moves, guard = w[f"{name}_guard"] if tick[name] is not None else w["at_the_end"]
+        assert f[f"{name}_guard_moves"] == moves and f[f"{name}_guard_steps_from_the_bail_level"] == guard - level, name
+    if tick["x2"] is None:
+        assert f["x2_ride_high_steps_from_the_start"] is None and f["x2_then"] is None
+    else:
+        high = w["x2_high"]
+        assert f["x2_ride_high_steps_from_the_start"] == high - w["start"]
+        at = g["prints_upto"][tick["x2"]] - 1
+        then = SW.THEN[3] if q[at] < level else SW.THEN[2]
+        if q[at] >= level:
+            for i in range(at + 1, len(q)):                 # a plain walk on from the close: which came first
+                if q[i] > high or q[i] < level:
+                    then = SW.THEN[0] if q[i] > high else SW.THEN[1]
+                    break
+        assert f["x2_then"] == then
+    # bail 2 by the clock: its moment is after the origin's; how long before the tick is the two times' difference
+    moment = f["b2_by_the_clock_received_ns"]
+    assert moment is None or moment >= received[origin]
+    assert same(f["b2_by_the_clock_seconds_before_the_tick"], None if moment is None or tick["b2"] is None else (received[tick["b2"]] - moment) / NS)
 
 
 def walked_columns(g: dict, f: dict, w: dict, sd: int, level: int) -> None:
@@ -482,9 +600,23 @@ def walked_columns(g: dict, f: dict, w: dict, sd: int, level: int) -> None:
 def test_the_ways_out_the_holds_and_the_first_going_back_by_one_plain_walk_tick_by_tick_for_one_line_in_every_so_many(made):
     c, s, j, g = made["calls"], made["starts"], made["j"], made["g"]
     walked, seen = collections.Counter(), collections.Counter()
+    values = {sd: np.array([sd * v for v in made["prints"]["steps"]], np.int64) for sd in (1, -1)}
+    lows_at = {sd: np.array([k for k, d in zip(made["lows"]["print_number"], made["lows"]["direction"]) if SIGN[d] == sd], np.int64) for sd in (1, -1)}
+    # BAIL 2 BY THE CLOCK hangs on the way, the origin and the bail level alone: where a call stands at a start's origin, way and
+    # level, its two columns are that line's of the placed join table (which its own check holds against step 5's table)
+    clock = {}
+    for n in range(len(j["trade_line"])):
+        if not j["no_start"][n]:
+            key = (j["direction"][n], j["origin_position_on_tape"][n], round(j["bail_level_price"][n] * PS.STEPS_PER_DOLLAR))
+            clock[key] = (j["b2_by_the_clock_received_ns"][n], j["b2_by_the_clock_seconds_before_the_tick"][n], j["b2_position_on_tape"][n])
     for n in range(len(c["call_line"])):                    # the calls: every way out from the call's own origin, and its own line's going back
         if c["no_way_out_read"][n] != "":
             continue
+        at_a_start = clock.get((c["direction"][n], c["origin_position_on_tape"][n], round(c["low_price"][n] * PS.STEPS_PER_DOLLAR)))
+        if at_a_start is not None:
+            mine = (c["b2_by_the_clock_received_ns"][n], c["b2_by_the_clock_seconds_before_the_tick"][n], c["b2_position_on_tape"][n])
+            assert all(same(a, b) for a, b in zip(mine, at_a_start)), (n, mine, at_a_start)
+            seen["calls standing at a start's origin, way and level"] += 1
         key = ("call", c["line"][n], c["direction"][n])
         seen[key] += 1
         if seen[key] % EVERY != 1:
@@ -504,11 +636,15 @@ def test_the_ways_out_the_holds_and_the_first_going_back_by_one_plain_walk_tick_
                     e += 1
                 assert same(f[f"{x}_own_quote_steps_from_the_origin"], None if own[w["origin"]] is None or own[e] is None else sd * (own[e] - own[w["origin"]]))
         walked_columns(g, f, w, sd, level)
+        walked_ways_out(g, f, w, sd, level, values[sd], lows_at[sd])
         walked[key] += 1
+    assert seen["calls standing at a start's origin, way and level"] > 100
+    print("\ncalls whose bail 2 by the clock is a start's own of the join table:", seen["calls standing at a start's origin, way and level"])
     for n in range(len(s["trade_line"])):                   # the starts: the holds on the trade's own life and the dipole's first going back
         if j["no_start"][n]:
             assert s["origin_hold_state"][n] is None and s["h1_prints_in_the_life"][n] is None and s["first_going_back_position_on_tape"][n] is None
-            assert s["back_in_trade_line"][n] is None and all(s[f"line60_count_{form}_turned_position_on_tape"][n] is None for form in SF.FORMS)
+            assert s["back_in_trade_line"][n] is None
+            assert all(s[f"{line}_count_{form}_turned_position_on_tape"][n] is None for line in SF.LINES for form in SF.FORMS)
             continue
         key = (j["kind"][n], j["direction"][n])
         seen[key] += 1
@@ -624,6 +760,8 @@ def test_the_count_turning_by_a_plain_walk_along_the_calls_for_one_line_in_every
     def check(table, n, prefix, line, sd, origin):
         mine, ticks = by_line[line]
         i = bisect.bisect_right(ticks, origin) - 1
+        if table is c:                                      # on a call the count at the origin is the one on the line its key names
+            assert c["origin_last_call_line"][n] == mine[i]
         for form in SF.FORMS:
             counts = c[f"flips_buying_less_selling_{form}"]
             name = f"{prefix}count_{form}_turned"
@@ -634,7 +772,8 @@ def test_the_count_turning_by_a_plain_walk_along_the_calls_for_one_line_in_every
                     k += 1
             if k is None or k == len(mine):
                 assert all(table[f"{name}_{tail}"][n] is None for tail in ("position_on_tape", "seconds_from_the_origin", "ticks_from_the_origin",
-                                                                          "exchange_events_from_the_origin", "prints_from_the_origin", "own_quote_steps_from_the_origin"))
+                                                                          "exchange_events_from_the_origin", "prints_from_the_origin", "own_quote_steps_from_the_origin",
+                                                                          "other_quote_steps_from_the_origin"))
                 found["with it, never turned" if k is not None else "not with it"] += 1
                 continue
             tick = ticks[k]
@@ -890,6 +1029,7 @@ def test_every_column_says_when_it_is_known_and_the_receipts_counts_are_the_tabl
     assert receipt["place"] == SF.PLACE == "afterwards/swing-fitting/" and receipt["trade_day"] == DAY and receipt["provisional_and_gross"] is True
     assert receipt["the_placed_tables_read"] == {str(p.relative_to(ROWS)): hashlib.sha256(p.read_bytes()).hexdigest() for p in FILES.values()}
     words = {SF.AT_THE_CALL, SF.AT_THE_CALLS_TICK, SF.AT_THE_START, SF.AT_THE_ORIGIN_KNOWN, SF.AT_ITS_TICK, SF.AT_ITS_EVENT_END, SF.AFTERWARDS, SF.A_KEY,
+             SF.AT_THE_LATER_OF_THE_TWO,
              SW.AT_ITS_TICK, SW.AT_ITS_EVENT_END, SW.AFTERWARDS}
     assert set(SF.CALL_KNOWN.values()) | set(SF.START_KNOWN.values()) <= words
     # NOTHING THAT NEEDS A LATER TICK IS SAID KNOWN AT THE CALL, ITS TICK, THE START OR THE ORIGIN: name by name
@@ -903,6 +1043,13 @@ def test_every_column_says_when_it_is_known_and_the_receipts_counts_are_the_tabl
     assert all(SF.START_KNOWN[f"origin_{line}_flips_with_less_against_{form}"] == SF.AT_THE_ORIGIN_KNOWN for line in SF.LINES for form in SF.FORMS)
     assert all(SF.CALL_KNOWN[f"flips_buying_less_selling_{form}"] == SF.AT_THE_CALL for form in SF.FORMS)
     assert SF.CALL_KNOWN["seen_at_its_tick"] == SF.AT_THE_CALLS_TICK and SF.CALL_KNOWN["no_way_out_read"] == SF.AT_THE_ORIGIN_KNOWN
+    # ON A CALL NOTHING IS SAID KNOWN AT THE START PRINT'S OWN TICK: a call made by trades leaving has its start print before the call
+    assert SF.AT_THE_START not in SF.CALL_KNOWN.values()
+    for name in ("later_extreme_so_far", "start_earlier_highs_unbroken", "start_earlier_highs_unbroken_distinct_prices", "start_steps_from_the_trade_days_first_print"):
+        assert SF.CALL_KNOWN[name] == SF.AT_THE_CALLS_TICK and SF.START_KNOWN[name] == SF.AT_THE_START
+    for prefix in SW.ORDER:                                 # where the start came first, how far it lies from the call needs the call's tick
+        assert SF.CALL_KNOWN[f"{prefix}_start_seconds_from_the_call"] == SF.CALL_KNOWN[f"{prefix}_start_ticks_from_the_call"] == SF.AT_THE_LATER_OF_THE_TWO
+    assert SF.CALL_KNOWN["origin_last_call_line"] == SF.AT_THE_ORIGIN_KNOWN and receipt["the_program"]["sha256"] == hashlib.sha256(Path(SF.__file__).read_bytes()).hexdigest()
     assert SF.START_KNOWN["back_of_is"] == SF.AFTERWARDS and SF.START_KNOWN["first_going_back_then"] == SF.AFTERWARDS
     for line in SF.LINES:
         for way in SIGN:
@@ -943,9 +1090,9 @@ def governed_by(name: str, f, calls: dict, j: dict):
     if name == "dipole_first_with_position_on_tape":
         return f(name)
     for prefix in SW.ORDER:
-        if name.startswith(prefix + "_start_"):
+        if name.startswith(prefix + "_start_"):                 # the later of the call's tick and that start's origin
             m = f(f"{prefix}_start_trade_line")
-            return None if m is None else j["origin_position_on_tape"][m]
+            return None if m is None else max(j["origin_position_on_tape"][m], f("tick_position_on_tape"))
     if name.startswith("back_in_"):
         m = f("back_in_trade_line")
         return None if m is None else j["origin_position_on_tape"][m]
