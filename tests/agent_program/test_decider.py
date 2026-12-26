@@ -1418,11 +1418,9 @@ RESEARCH_DAYS = ("2023-10-02", "2023-10-03", "2023-10-17")
 NUMBERED_PICTURES = {"2023-10-02": 295, "2023-10-03": 300, "2023-10-17": 300}   # exhaustion-shape-<day>-...-trade<N>.png
 
 
-# FOUND BY THIS CHECK, NOT MENDED HERE (builder run 1020): at the trade day's last tick two rows of dipole-peaks-facts, known at
-# that tick, hold native_recognized_ns some seconds after it; one stands as the layer's line. The packet's own leak check names it,
-# and the door refuses such a packet. A change of the entry's placing is the reviewer's. Exactly these, and nothing else:
-KNOWN_LATE = {(d, "last"): [f"plane:dipole-peaks-facts:{n}: holds an instant after the moment in native_recognized_ns"]
-              for d, n in (("2023-10-03", 12242), ("2023-10-17", 10100))}
+# What the check found (two rows of dipole-peaks-facts holding native_recognized_ns after the last tick) is mended: the layer is
+# placed by the later of the two (tools/kgraph/known_at.py). No breach at any tick of the three research trade days.
+KNOWN_LATE: list = []
 
 
 def _strings(o):
@@ -1476,7 +1474,7 @@ def test_the_packet_names_nothing_of_afterwards_and_no_whole_day_count_at_any_ti
     assert ends and all(p.startswith("afterwards/") for k in ends for p in groups[k])
     for which in ("first", "middle", "last"):
         rows, pk = _packet_at_tick(world, planes, day, which)
-        assert sp.leakage_check(pk, store=world["store"], journal_rows=rows, planes=planes) == KNOWN_LATE.get((day, which), [])
+        assert sp.leakage_check(pk, store=world["store"], journal_rows=rows, planes=planes) == KNOWN_LATE
         handed = list(_strings({k: v for k, v in pk.items() if k not in ("plane_ids", "plane_source")}))
         words = _words(handed)
         hidden = {p.rpartition("/")[2] for p in pictures + renders}

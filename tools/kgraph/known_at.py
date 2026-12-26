@@ -176,8 +176,9 @@ ENTRIES = (
          shown_by='reviewer run 286, F2: root/trade_legs.py:119-120, :173-175: these two come from the rule functions price_stretches and print_legs run over the whole trade day'),
 )
 
-# ---- builder run 1010 (2026-12-25, ticket 44), read by reviewer run 1018 (2026-12-25). The layers that had no entry (all stored
-# under afterwards/). ENTRIES below mirrors the lines of 2026-12-25 of `changes` of SOURCE_FILE.
+# ---- builder run 1010 (2026-12-25, ticket 44). Reviewer run 1018 (2026-12-25) read 8 of its lines by eye and the rest through
+# the module. The layers that had no entry (all stored under afterwards/). ENTRIES below mirrors the lines of 2026-12-25 of
+# `changes` of SOURCE_FILE.
 
 # whole layers kept afterwards, by the sentence each rests on
 _AFTERWARDS_20261225 = (
@@ -745,7 +746,7 @@ ENTRIES += tuple(e for layer, kind, time, pos, via_rows, names_, shown, why in _
 
 # R3: every one of its 114 columns reads nothing past its tick (builder run 1010; a reviewer confirms before anything is placed)
 ENTRIES += (dict(layer='calc-rules_say', columns='ALL', kind='tick', time='received_time_ns', pos='position_on_tape', strict=False, via_rows=False, note='',
-                 shown_by='every one of the 114 columns is made from this tick and what came before it: tools/decider/rules_say.py:89-176 with paper_platform/inputs.py:65-102, cl_rules_from_files.py, cl_facts.py, rulebook.py, fed in place order by tools/decider/row_feed.py:167-189; column by column in r3-rules-say-columns.csv of builder run 1010. Read by reviewer run 1018 (2026-12-25)'),)
+                 shown_by='every one of the 114 columns is made from this tick and what came before it: tools/decider/rules_say.py:89-176 with paper_platform/inputs.py:65-102, cl_rules_from_files.py, cl_facts.py, rulebook.py, fed in place order by tools/decider/row_feed.py:167-189; column by column in r3-rules-say-columns.csv of builder run 1010. Reviewer run 1018 (2026-12-25) read 8 lines of builder run 1010 by eye and the rest through the module'),)
 
 # The sections of the stored rows' 408 columns as the daily sheet names them (ROOT_short_stretch_20231002_0900.xlsx, sheet
 # COLUMNS, column Section), copied from markets-data commit 4f228270.
