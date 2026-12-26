@@ -868,7 +868,8 @@ GIVES_NO_SESSION_A_STORED_CLAIMS_WORDS = {
         kgraph/packet.py:main kgraph/run_record.py:figures_of kgraph/signal_packet.py:_fact_name kgraph/signal_packet.py:build
         kgraph/signal_packet.py:build.fill kgraph/signal_packet.py:build.fill_state_layers kgraph/signal_packet.py:render
         kgraph/signal_packet.py:plane_leak kgraph/signal_packet.py:leakage_check kgraph/signal_packet.py:main swarm/model.py:call swarm/run.py:_tokens_of
-        swarm/run.py:_parse decider/closing_options.py:_carried_signal decider/closing_options.py:_ground decider/programs/decider_v1.py:_decide
+        swarm/run.py:_parse decider/closing_options.py:_carried_signal decider/closing_options.py:_parse_of decider/closing_options.py:_decide
+        decider/programs/decider_v1.py:_decide
         decider/programs/decider_v2.py:_decide decider/programs/decider_v2.py:_exhaustion_now decider/programs/decider_v2.py:_dipole_now
         decider/programs/decider_v2.py:_exhaustion_before decider/programs/decider_v2.py:_book_size decider/research_cases.py:day_lines
         decider/research_exhaustion_hold.py:run decider/research_sheet.py:result_columns decider/research_sheet.py:run decider/row_deciders.py:three_counts
