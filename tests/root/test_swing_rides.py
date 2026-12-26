@@ -186,7 +186,7 @@ def test_every_column_says_when_it_is_known_and_the_counts_are_the_tables_own(ma
     assert set(SR.RIDING_COLUMNS) == {name for name, when in known.items() if when == SR.RIDING}
     assert "never at the low itself" in SR.RIDING and "decider" in receipt["not_known_at_the_tick"]
     assert receipt["files"][f"research-swing-rides-{DAY}.parquet"]["lines"] == t.num_rows and receipt["swings"] == len(made["swings"])
-    counted, kinds = receipt["counts"], ("higher_prints_that_are_new_highs_and_not_the_peak", "higher_prints_below_the_high_so_far_before_the_peak",
+    counted, kinds = receipt["counts"], ("higher_prints_that_are_new_highs_and_not_the_peak", "higher_prints_not_a_new_high_before_the_peak",
                                          "peaks", "lower_prints_before_the_peak", "lower_prints_after_the_peak", "higher_prints_after_the_peak")
     assert sum(cell["lines"] for cell in counted.values()) == t.num_rows
     assert all(sum(cell[kind] for kind in kinds) == cell["lines"] for cell in counted.values())      # every line is one of the six
@@ -202,11 +202,14 @@ def test_every_column_says_when_it_is_known_and_the_counts_are_the_tables_own(ma
         assert counts["distinct_peak_prints"] == len(set(c["print_position_on_tape"][m & c["the_peak"]].tolist())) <= counts["peaks"]
         assert counts["lower_prints_before_the_peak"] == int((m & ~higher & ~c["after_the_peak"]).sum())
         assert counts["higher_prints_after_the_peak"] == int((m & higher & c["after_the_peak"]).sum())
+        assert counts["higher_prints_not_a_new_high_before_the_peak"] == int((m & higher & ~c["new_high_of_the_ride"] & ~c["after_the_peak"]).sum())
+        assert counts["lower_prints_after_the_peak"] == int((m & ~higher & c["after_the_peak"]).sum())
+        assert counts["higher_prints_that_are_new_highs_and_not_the_peak"] == int((m & c["new_high_of_the_ride"] & ~c["the_peak"]).sum())
     assert sum(cell["lower_prints_after_the_peak"] for cell in counted.values()) == int((~higher & c["after_the_peak"]).sum())
     assert sum(cell["higher_prints_that_are_new_highs_and_not_the_peak"] for cell in counted.values()) == int(
         (c["new_high_of_the_ride"] & ~c["the_peak"]).sum())
     text = json.dumps(receipt).lower()
-    assert "right or wrong" in text and "not of prints" in text and not any(word in text for word in ("winner", "loser", "correct", "failed"))
+    assert "right or wrong" in text and "not of prints" in text and "of the same direction" in text and not any(word in text for word in ("winner", "loser", "correct", "failed"))
 
 
 def in_order(direction, low, position):
@@ -234,7 +237,11 @@ def test_with_the_tape_cut_at_a_print_the_lines_and_what_the_rider_knows_are_the
     import numpy as np
     c, s = made["columns"], LR.stored(ROWS, DAY)
     total, names, held = len(s["position"]), SR.RIDING_COLUMNS, 0
-    for cut in sorted({total * part // 13 for part in range(1, 13)} | {total - 1}):
+    steps = np.round(s["price"] * PS.STEPS_PER_DOLLAR).astype(np.int64)
+    changes = np.flatnonzero(np.r_[False, steps[1:] != steps[:-1]])      # EVERY CUT IS A PRINT AT A NEW PRICE: a line that used only the next
+    cuts = sorted({int(changes[len(changes) * part // 40]) for part in range(1, 40)} | {int(changes[-1]), total - 1})      # print differs there
+    assert len(cuts) >= 40
+    for cut in cuts:
         short = {name: s[name][:cut + 1] for name in ("position", "time", "price")}
         lines = SR.rides(DAY, short, PS.swings(DAY, short["position"], short["time"], short["price"]))
         up_to = c["print_position_on_tape"] <= int(s["position"][cut])

@@ -33,7 +33,9 @@ this is, its size, the peak, how far the ride still went); when price has printe
 at whichever of the two comes first. This table lies in `afterwards/` and is never handed to a decider as it is.
 
 WHOSE A COLUMN IS. `dip_that_followed`, `printed_above_again` and `seconds_to_above_again` are THE PRINT'S and repeat on
-every line of that print; all the others are THE SWING'S (one print can be the peak of one swing and not of another).
+every line of that print OF THE SAME `direction` (a print has lines in up swings and in down swings, and there they are
+mirrored), as do the print's place, time, price, `print_is` and `step_3_direction`; the others are THE SWING'S (one
+print can be the peak of one swing and not of another).
 
 Each trade day its own. Gross: no fee, fill or cost. Trade day 2023-10-18 is refused before anything of it is read.
 
@@ -65,9 +67,10 @@ RIDING = ("at the tick, to one who took this low as his start: nothing of the ta
 WHEN_THE_SWING_IS_OVER = "only afterwards: when the swing is over (its low has broken, or the trade day has ended)"
 WHEN_PRICE_PRINTS_ABOVE = ("only afterwards: when price has printed above this print, or the trade day has ended (for a peak that is after "
                            "its swing is already over)")
-WHICHEVER_FIRST = "only afterwards: at the first print below the swing's low or the first print above this print, whichever comes first"
+WHICHEVER_FIRST = ("only afterwards: at the first print below the swing's low or the first print above this print, whichever comes first, "
+                   "or when the trade day has ended")
 AFTERWARDS = (WHEN_THE_SWING_IS_OVER, WHEN_PRICE_PRINTS_ABOVE, WHICHEVER_FIRST)
-THE_PRINTS_OWN = ("dip_that_followed", "printed_above_again", "seconds_to_above_again")     # the same on every line of one print
+THE_PRINTS_OWN = ("dip_that_followed", "printed_above_again", "seconds_to_above_again")     # the same on every line of one print and way
 OTHER_WAY = {"up": "down", "down": "up"}
 PRINT_IS = ("higher", "lower")
 GROUPS = ((1, 1, "1"), (2, 4, "2 to 4"), (5, 9, "5 to 9"), (10, 19, "10 to 19"), (20, None, "20 or more"))
@@ -94,11 +97,14 @@ COLUMNS = [   # (name, what, known)
                                     "the high so far: `new_high_of_the_ride` tells the two apart)", RIDING),
     ("seconds_since_the_high_so_far", "seconds from the first print at the swing's high so far to this print (0 at a new high)", RIDING),
     ("new_highs_before", "how many new highs of the swing came before this print", RIDING),
-    ("deepest_dip_so_far", "the most price steps the swing had come back from a high of its own before this print", RIDING),
-    ("the_peak", "true where this print is the swing's furthest: the first print at the highest price of its life", WHEN_THE_SWING_IS_OVER),
+    ("deepest_dip_so_far", "the most price steps the swing had come back from a high of its own BEFORE this print (the dip this print "
+                           "itself makes is `steps_below_the_high_so_far`: at a lower print the deepest dip up to and including it is the larger of the two)", RIDING),
+    ("the_peak", "true where this print is the swing's furthest: the first print at the highest price of its life (where the low never "
+                 "broke, `seconds_to_the_low_breaking` empty, it is only the furthest by the trade day's end)", WHEN_THE_SWING_IS_OVER),
     ("after_the_peak", "true where this print comes after the peak: the high so far is the peak, and this is the way back that ended "
                        "the swing (or ran to the trade day's end)", WHEN_THE_SWING_IS_OVER),
-    ("steps_still_to_come", "price steps from this print to the peak (0 at the peak; empty after it). FURTHER IS BETTER", WHEN_THE_SWING_IS_OVER),
+    ("steps_still_to_come", "price steps from this print to the peak (0 at the peak; EMPTY AFTER IT: the ride went no further. Those lines are "
+                            "kept beside the others in any count: to drop the empty cells is to choose the lines by what came later). FURTHER IS BETTER", WHEN_THE_SWING_IS_OVER),
     ("seconds_to_the_peak", "seconds from this print to the peak (empty after it)", WHEN_THE_SWING_IS_OVER),
     ("dip_that_followed", "price steps price went below this print before printing above it, or to the trade day's end (0: the next "
                           "change of price was higher). For a higher print it is step 3's `steps_still_to_go` of this same print", WHEN_PRICE_PRINTS_ABOVE),
@@ -174,7 +180,7 @@ def counts_of(lines: dict) -> dict:
                     distinct_prints=int(len(np.unique(lines["print_position_on_tape"][m]))),
                     distinct_peak_prints=int(len(np.unique(lines["print_position_on_tape"][m & lines["the_peak"]]))),
                     higher_prints_that_are_new_highs_and_not_the_peak=int((m & lines["new_high_of_the_ride"] & ~lines["the_peak"]).sum()),
-                    higher_prints_below_the_high_so_far_before_the_peak=int((m & higher & ~lines["new_high_of_the_ride"] & ~lines["after_the_peak"]).sum()),
+                    higher_prints_not_a_new_high_before_the_peak=int((m & higher & ~lines["new_high_of_the_ride"] & ~lines["after_the_peak"]).sum()),
                     peaks=int((m & lines["the_peak"]).sum()),
                     lower_prints_before_the_peak=int((m & ~higher & ~lines["after_the_peak"]).sum()),
                     lower_prints_after_the_peak=int((m & ~higher & lines["after_the_peak"]).sum()),
@@ -212,9 +218,11 @@ def run(day, rows_folder, out) -> dict:
         columns=[dict(name=n, what=w, known=k) for n, w, k in COLUMNS],
         what_stood_at_each_print="in step 3's table (afterwards/swing-candidates/): the line with candidate 'a new price', the same "
                                  "print_position_on_tape and direction equal to this table's step_3_direction",
-        every_size_is_kept="the small swings sit inside the big ones, so ONE PRINT HAS A LINE IN EVERY SWING IT IS INSIDE: the counts "
-                           "below are counts of lines, not of prints",
-        whose_a_column_is=dict(the_prints_own=list(THE_PRINTS_OWN), note="they repeat on every line of one print; every other column is "
+        every_size_is_kept="the small swings sit inside the big ones, so ONE PRINT HAS A LINE IN EVERY SWING IT IS INSIDE: in the counts "
+                           "below `lines` and the six kinds are counts of lines, not of prints; `distinct_prints` and `distinct_peak_prints` "
+                           "are counts of prints",
+        whose_a_column_is=dict(the_prints_own=list(THE_PRINTS_OWN), note="they repeat on every line of one print of the same direction (the two "
+                               "ways are mirrored), as do the print's place, time, price, print_is and step_3_direction; the other columns are "
                                "the swing's: one print can be the peak of one swing and not of another, and the swings of a low's later "
                                "touches lie inside the swing of its first touch and can end at the same peak"),
         not_known_at_the_tick="a low is known as a low only from the first print away from it, and nothing at the tick says which unbroken "
