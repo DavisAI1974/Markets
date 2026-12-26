@@ -6,10 +6,16 @@ and each exit piece its own, with the best bid and the best ask of the stored ro
 
 THE QUOTE STANDING AT A TICK is that of the last stored row that had one, with a place on the tape at or before the
 tick's (`root.swing_turns.quote_rows`, through the rows gate). THE ROW OF A TRADE SHOWS THE BOOK BEFORE THE TRADE TOOK
-FROM IT. Quotes and changes are whole price steps (round(price in dollars * 1000)); a change is counted WITH THE TRADE AS
-PLUS (buy: later minus earlier; sell: earlier minus later); the bid's and the ask's each their own.
-The run's trade day is read from its `start.json` and the test's trade day is refused before anything else is opened. No
-fill price, fee or cost is read. Plain counts only. PROVISIONAL AND GROSS.
+FROM IT. Quotes and changes are whole price steps (round(price in dollars * 1000); a step is 0.001 dollar); a change is
+counted WITH THE TRADE AS PLUS (buy: later minus earlier; sell: earlier minus later); the bid's and the ask's each their
+own.
+The run's trade day is read from its `start.json` and the test's trade day is refused before anything else is opened.
+The quote columns and the change columns hold no fill, fee or cost, and nothing between two fills is USED in any figure;
+BUT the two give-back pieces (`give_back`, `give_back_also_before_profit`) read their open profit from the paper venue's
+opening FILL (the platform's `paper_execution.py`, `profit = venue.cash[key] + held * quote`), so (a) WHICH TICK is their
+first close, and with it their change columns, their moments and their counts, and (b) the `open_profit` and
+`highest_open_profit` inside their `first_close_reason` and `first_close_reading`, rest on that fill.
+Plain counts only. PROVISIONAL AND GROSS.
 """
 
 import argparse
@@ -35,6 +41,7 @@ QUOTE_MOMENTS = "exits-at-the-quote-moments.csv"
 QUOTE_RECEIPT = "EXITS-AT-THE-QUOTE.json"
 STEPS_PER_DOLLAR = 1000
 SIGN = {"buy": 1, "sell": -1}
+PIECES_WHOSE_SAYING_RESTS_ON_A_FILL = ("give_back", "give_back_also_before_profit")
 
 QUOTE_TRADE_COLUMNS = TRADE_COLUMNS + (
     "side", "closed_by", "parent_start", "opening_fill_received_ns",
@@ -187,9 +194,12 @@ def piece_counts(trades: list, two: list, three: list):
             "trades_on_which_every_call_was_no_reading_by_the_words_of_the_first_reason":
                 dict(Counter(line["first_no_reading_reason"] for line in never_read)),
             "trades_it_went_on_saying_close_from_its_first_close":
-                sum(1 for line in said if line["said_close_on_every_call_from_its_first"] == "true"),
+                sum(1 for line in said if line["said_close_on_every_call_from_its_first"] == "true"
+                    and line["first_close_is_the_trades_last_hold_call"] == "false"),
             "trades_it_fell_silent_again":
                 sum(1 for line in said if line["said_close_on_every_call_from_its_first"] == "false"),
+            "trades_its_first_close_was_the_trades_last_hold_call":
+                sum(1 for line in said if line["first_close_is_the_trades_last_hold_call"] == "true"),
             "trades_by_the_bids_change_from_first_hold_call_to_first_close": changes["bid"],
             "trades_by_the_asks_change_from_first_hold_call_to_first_close": changes["ask"]}
     ticks = {n: {line["trade_id"]: line["first_close_position"] for line in by_name[n]
@@ -197,6 +207,28 @@ def piece_counts(trades: list, two: list, three: list):
     pairs = [{"names": [a, b], "trades": len(ticks[a])}
              for i, a in enumerate(names) for b in names[i + 1:] if ticks[a] and ticks[a] == ticks[b]]
     return counts, [n for n in names if not ticks[n]], pairs
+
+
+def rule_close_beside_the_trades_own(trades: list, two: list):
+    """`rule_close` and the trade's own rule's close, trade by trade, from table two."""
+    ticks, rules = {}, {t["trade_id"]: t["rule"] for t in trades}
+    for line in two:
+        line = dict(zip(QUOTE_PIECE_COLUMNS, line))
+        ticks[line["trade_id"], line["piece"]] = line["first_close_position"]
+    either = same = 0
+    without = Counter()
+    for tid, rule in rules.items():
+        own = (tid, f"rule_{rule}_close (exit)")
+        if own not in ticks:
+            without[rule] += 1
+        a, b = ticks.get((tid, "rule_close"), ""), ticks.get(own, "")
+        if a or b:
+            either += 1
+            same += a == b
+    return {"trades_where_either_has_a_first_close": either,
+            "trades_where_both_have_one_at_the_same_tick": same,
+            "trades_where_the_ticks_differ_or_only_one_has_one": either - same,
+            "rules_with_no_such_piece_of_their_own_and_their_trades": {r: without[r] for r in sorted(without)}}
 
 
 def main(argv=None):
@@ -228,6 +260,10 @@ def main(argv=None):
     quote = quote_at(named_ticks(trades, pieces), rows_folder, day)
     one, two, three = tables(trades, pieces, kept, quote)
     counts, never, pairs = piece_counts(trades, two, three)
+    ended = Counter(closed_by for _, closed_by, _ in kept.values())
+    hold_pieces = [n for n in counts if n.endswith("(hold)")]
+    no_single_pair = ("the pairs of names in one_reading_under_two_names have the same first-close tick on every trade"
+                      if pairs else "no single pair of names has the same first-close tick on every trade")
 
     out.mkdir(parents=True, exist_ok=True)
     written = {QUOTE_BY_TRADE: write_csv(out / QUOTE_BY_TRADE, QUOTE_TRADE_COLUMNS, one),
@@ -235,21 +271,47 @@ def main(argv=None):
                QUOTE_MOMENTS: write_csv(out / QUOTE_MOMENTS, MOMENT_COLUMNS, three)}
     receipt = {
         "run": run.name, "trade_day": trade_day, "standing": "PROVISIONAL AND GROSS",
-        "no_cost": "NO FILL, FEE OR COST IS IN ANY FIGURE and nothing between two fills is read",
+        "no_cost": "the quote columns and the change columns hold no fill, fee or cost, and nothing between two fills is "
+                   "USED in any figure; BUT the two give-back pieces read their open profit from the paper venue's opening "
+                   "FILL (the platform's paper_execution.py, profit = venue.cash[key] + held * quote), so (a) WHICH TICK "
+                   "is their first close, and with it their change columns, their moments and their counts, and (b) the "
+                   "open_profit and highest_open_profit inside their first_close_reason and first_close_reading, rest on "
+                   "that fill",
+        "pieces_whose_saying_rests_on_a_fill": list(PIECES_WHOSE_SAYING_RESTS_ON_A_FILL),
+        "sign_and_unit": "a change is counted WITH THE TRADE AS PLUS (for a buy later minus earlier, for a sell earlier "
+                         "minus later); a price step is 0.001 dollar; the quote columns of the tables are in whole price "
+                         "steps; table two holds the quote only at the piece's first close, and the first-call and "
+                         "last-call quotes of the same trade are in table one by trade_id",
         "quote": "the best bid and ask of the stored rows standing at the tick, in price steps; THE ROW OF A TRADE SHOWS "
                  "THE BOOK BEFORE THE TRADE TOOK FROM IT",
         "where_a_trades_rows_end": "A TRADE'S ROWS END WHERE THE RUN'S OWN PICKING CLOSED IT OR THE HALF HOUR ENDED, so "
                                    "'never said close' means 'not before the trade ended'",
-        "how_much": "ONE HALF HOUR of one trade day",
+        "how_much": f"ONE HALF HOUR of one trade day: the half hour 18:30 to 19:00 Eastern of trade day {trade_day}",
+        "trades_by_closed_by": {word: ended[word] for word in sorted(ended)},
         "seconds": "the seconds to a first close (first_close_seconds_from_first_hold_call) are counted from the trade's "
                    "first hold call, not from its opening",
         "tables_read": read, "tables_written": written, "trades": len(one),
         "every_call_no_reading": "'every call no reading' is several different things: the piece was read and its state "
                                  "did not hold; a measure that is not a saying; another rule's close; no opening signal "
-                                 "line; an empty line. The table holds only the FIRST reason of a trade and piece",
+                                 "line; an empty line; the rule has no written close; reads this ground only for its listed "
+                                 "rules; no hump under way at the origin; the start's own exchange event has not ended; does "
+                                 "not speak on the trade's side. The per-piece counts hold every reason word for word. The "
+                                 "table holds only the FIRST reason of a trade and piece",
+        "went_on_and_fell_silent": "trades_it_went_on_saying_close_from_its_first_close counts only trades whose first "
+                                   "close was NOT the last hold call; with trades_it_fell_silent_again and "
+                                   "trades_its_first_close_was_the_trades_last_hold_call it adds up to "
+                                   "trades_it_ever_said_close_on; 'fell silent again' means at least one later call was "
+                                   "not a close, not that the piece stopped for good",
         "by_piece_name": counts,
-        "pieces_that_never_said_close": {"note": "a zero here is not a finding about an exit", "names": never},
-        "one_reading_under_two_names": pairs}
+        "pieces_that_never_said_close": {
+            "note": f"a zero here is not a finding about an exit; {sum(1 for n in never if n in hold_pieces)} of the "
+                    f"{len(hold_pieces)} (hold) pieces are among these", "names": never},
+        "one_reading_under_two_names": pairs,
+        "rule_close_and_the_trades_own_rule_close": rule_close_beside_the_trades_own(trades, two),
+        "one_reading_under_two_names_note":
+            f"{no_single_pair}, BUT rule_close and the trade's own rule's close are ONE reading under two names where the "
+            "count above (rule_close_and_the_trades_own_rule_close) says so; they are not two pieces that agree, and "
+            "every 'with others' count of these names holds the other name of the same reading"}
     with open(out / QUOTE_RECEIPT, "x", encoding="utf-8") as f:
         json.dump(receipt, f, indent=1, ensure_ascii=False)
         f.write("\n")
