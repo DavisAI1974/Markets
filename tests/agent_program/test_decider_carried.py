@@ -617,3 +617,43 @@ def test_ba_a_managers_own_ending_closes_its_trade_in_its_close_form(real, kept)
         assert says(rule, "release warning") == "stay", rule
     for rule in ("CX05", "CX06"):
         assert says(rule, "exit") == "no reading", "exit is their firing and their files state no close"
+
+
+# ======================================================================================================================= B-b
+def test_bb_a_managers_own_action_speaks_on_the_real_ticks_where_the_rules_say_table_has_it_firing(kept):
+    import datetime as dt
+    import pyarrow.parquet as pq
+    from root import tape
+    from tools.decider import closing_options as co, closing_pieces as cp, feed_rows as fr
+    rules = cp.load_rules(base.PLATFORM)
+    managers = dict(CX05=("exit", "close"), CX06=("exit", "close"), CX11=("hold", "stay"), CX12=("hold", "stay"))
+    firing = {}                                          # position -> [(rule, side)]
+    for f in sorted((DAY_FOLDER / "afterwards" / "rules-say").glob("calc-rules_say-20231002-part*.parquet")):
+        for row in pq.read_table(f, columns=["position_on_tape"] + [f"{r}__fires" for r in managers]).to_pylist():
+            for rule in managers:
+                if row[f"{rule}__fires"] not in (None, "none"):
+                    firing.setdefault(row["position_on_tape"], []).extend((rule, s) for s in row[f"{rule}__fires"].split("+"))
+    counts = {r: sum(x == r for v in firing.values() for x, _ in v) for r in managers}
+    assert counts == dict(CX05=21, CX06=21, CX11=247, CX12=245)
+    base_row = next(r for r in kept if r["action"] == "open")
+    seen = 0
+    # NO WALK to the end of the trade day (it holds the whole stretch in memory): the stored rows through the rows gate, one at a time,
+    # and a tick built from the row only where the table has a firing
+    for position, (received,) in tape.rows_for_calculations(DAY_FOLDER, dt.date(2023, 10, 2), ["received_time_ns"]):
+        if position not in firing:
+            continue
+        t = fr.Tick(position, received, None, True, {}, {}, [])
+        for rule, side in firing[position]:
+            action, want = managers[rule]
+            seen += 1
+            for act in (action, "open", "not scored", "release warning"):
+                # change: `rule`, `action`, `side`, `received` and the trade id of a kept opening row, to the manager's row at this tick
+                # as the engine journals it (no kept run holds a row of these four)
+                r = dict(base_row, rule=rule, action=act, side=side, received=t.received_ns, trade_id=f"{base_row['trade_id']}/{rule}")
+                st = co.AtTick(question=dict(rule=rule, trade_id=r["trade_id"], side={"buy": "long", "sell": "short"}[side]), tick=t,
+                               before_tick=None, lines=None, rule_spec=None, stretch_end_ns=10 ** 30, signals_now=[r],
+                               carried_at=dict(signals_now=(t.received_ns, t.position)))
+                says = rules[f"rule_{rule}_opening"].says(st)[0]
+                silent = "stay" if action == "exit" else "no reading"
+                assert says == (want if act == action else silent), (rule, side, act, t.position, says)
+    assert seen == sum(counts.values()), "every firing of the table is a tick of the stored rows"
