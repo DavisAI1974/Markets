@@ -6,6 +6,7 @@ signals, journaled in the journal's form; its warming rows are cleared as the se
 (2,271 rows of the stretch, 6,959 before it from the trade day's first row). The stored lines `afterwards/ends-20261225/starts/` of the
 daily files are read BY THIS CHECK ONLY, never by the driver. Nothing is kept as a result and no order is made."""
 
+import collections
 import json
 import sys
 import types
@@ -114,6 +115,42 @@ def _stored(lo, hi):
     return out
 
 
+def _journaled(d):
+    """(kind, place, direction, trade) of every opening and every manager's firing the engine journaled in the stretch; a firing is the
+    one action the rule's own file gives for it, read as job A's B-a reads it."""
+    from tools.decider import closing_pieces as cp
+    out = []
+    for x, place in d.signal_log:
+        fires = "open" if (d._rule_spec(x["rule"]) or {}).get("role") != "manager" else cp._own_action(base.PLATFORM, x["rule"])
+        if x.get("action") == fires and x.get("trade_id") is not None and x.get("side") in ("buy", "sell"):
+            out.append((f"rule-{x['rule']}", place[1], {"buy": "up", "sell": "down"}[x["side"]], x["trade_id"]))
+    return out
+
+
+def test_g1_the_managers_firings_are_kinds_of_start_and_their_own_ending_closes_a_laid_one(walked):
+    d, lines, ticks, _ = walked
+    starts, results = _split(lines)
+    managers = {s["rule"] for s in starts if s["rule"] and (d._rule_spec(s["rule"]) or {}).get("role") == "manager"}
+    fired = sorted(x for x in _journaled(d) if (d._rule_spec(x[0][len("rule-"):]) or {}).get("role") == "manager")
+    laid = sorted((*_key(s), s["trade_id"]) for s in starts if s["laid"] and s["rule"] in managers)
+    assert fired and laid == fired
+    assert ("rule-CX13", 8811, "up") in {x[:3] for x in laid}, "the reviewer's concrete case"
+    # its own ending: closed where the journal holds the manager's `exit` row of its own trade after the origin, open where it holds none
+    result = {(r["laid_number"], r["exit"]): r for r in results}
+    own = {}
+    for s in starts:
+        if not (s["laid"] and s["rule"] in managers):
+            continue
+        r = result[(s["laid_number"], f"rule_{s['rule']}_close (exit)")]
+        ends = [place[1] for x, place in d.signal_log if (x["rule"], x.get("trade_id"), x["action"]) == (s["rule"], s["trade_id"], "exit")
+                and place[1] > r["origin_position_on_tape"]]
+        assert (r["status"], r["exit_position_on_tape"]) == (("closed", ends[0]) if ends else ("open at the end of the stretch", None)), r
+        own.setdefault(s["rule"], []).append(r["status"])
+    print("MEASURED managers' laid starts by kind:", dict(collections.Counter(x[0] for x in laid)), "| their own endings:",
+          {k: dict(collections.Counter(v)) for k, v in own.items()}, "| all laid lines:", len(lines), "starts", len(starts),
+          "results", len(results))
+
+
 def test_d1_no_program_of_the_run_names_the_folder_of_what_is_known_afterwards():
     root = Path(__file__).resolve().parents[2] / "tools" / "decider"
     for name in ("row_deciders.py", "paper_from_rows.py", "programs/decider_take_where_readable.py"):
@@ -187,6 +224,10 @@ def test_d1_the_laid_starts_and_their_ends_against_the_stored_lines(walked):
         c[1] += len(mine.get(k, []))
         c[2] += min(len(stored.get(k, [])), len(mine.get(k, [])))
     print("STARTS (kind: stored, laid, both):", counts, "| other sides laid:", len(other_sides))
+
+    # G-1: a reason above never covers a start the engine journaled here and the driver did not lay
+    unlaid = collections.Counter(_journaled(d)) - collections.Counter((*_key(s), s["trade_id"]) for k in mine for s in mine[k])
+    assert not unlaid, f"journaled by the engine and not laid: {sorted(unlaid)[:40]}"
 
     # ---- the ends
     result = {(r["laid_number"], r["exit"]): r for r in results}

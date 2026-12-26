@@ -808,7 +808,8 @@ class Driver:
 
     def _signal(self, row):
         """A journal signal row: kept with the place of the tick it was journaled at (a timer signal: the row before it), and, for an
-        opening, the trade's own opening is kept from that tick."""
+        opening, the trade's own opening is kept from that tick. A MANAGER'S FIRING (its own action, read from its rule file) is a kind
+        of start too and is laid by its own side (G-1); it opens no trade of its own here."""
         timer = self.tick is None or (row.get("received") is not None and row["received"] != self.tick.received_ns)
         tick, before = (self.prev_tick, self.prev_before) if timer else (self.tick, self.prev_tick)
         if tick is None:        # E-b: the row before is not the gate's: known after the last tick the gate handed and before the next hold call
@@ -818,12 +819,18 @@ class Driver:
         if place != self.at_place:
             self.at_place, self.at_rows = place, []
         self.at_rows.append(row)
-        if row.get("action") != "open" or row.get("trade_id") is None:
+        if row.get("trade_id") is None:
+            return
+        direction = {"buy": "up", "sell": "down"}.get(row.get("side"))
+        if row.get("action") != "open":
+            if self._manager_firing(row):       # no opening signal line of its own to ask the flow ground with: signal None
+                kind = f"rule-{row['rule']}"
+                self.laid.add(kind, direction, tick, timer=timer, rule=row["rule"], trade_id=row["trade_id"],
+                              size=self.size_so_far(kind, direction, tick))
             return
         key = (row["rule"], row["trade_id"])
         if key not in self.trades:
             self._open(key, row, tick, before, timer)
-        direction = {"buy": "up", "sell": "down"}.get(row.get("side"))
         size = self.size_readings[row["sequence"]] = self.size_so_far(f"rule-{row['rule']}", direction, tick)
         self.laid.add(f"rule-{row['rule']}", direction, tick, timer=timer, rule=row["rule"], trade_id=row["trade_id"], signal=row, size=size)
         if row["rule"] in OTHER_SIDE_OF:     # job A6: the other side of CL06's and CL15's start is a start of its own
@@ -835,6 +842,11 @@ class Driver:
                     entry_readings=self._start[1], size_so_far=size)
         if "starts" in self.files:
             self.files["starts"].write(dumps(line) + "\n")
+
+    def _manager_firing(self, row):
+        """Is this journal signal row a manager's firing: the one action its rule file gives for its firing (`when_confirmed`)."""
+        spec = self._rule_spec(row["rule"]) or {}
+        return spec.get("role") == "manager" and row.get("action") == (spec.get("when_confirmed") or "open")
 
     def size_so_far(self, kind, direction, tick):
         """THE SIZE TRADED AT A START, PLACED AMONG THE STARTS OF ITS OWN KIND AND DIRECTION SO FAR IN THIS RUN (D3): known at the start's tick.
