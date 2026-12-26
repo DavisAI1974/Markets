@@ -16,9 +16,14 @@ TWO KINDS OF CANDIDATE, both ways, none left out:
 
 BESIDE EACH CANDIDATE, KNOWN AT ITS TICK (nothing later of the tape is in any of these; a read of a line and a row are
 laid by their place on the tape, never by the nanosecond alone):
-  the row             THE STORED ROW THAT STOOD: for a candidate made by a trade, the row of that trade's own tick (what the
-                      tick did to the book is on the row); for a line that came over as trades left its span, with no tick
-                      of its own, the last stored row received up to that moment.
+  the row             THE STORED ROW THAT STOOD: for a candidate made by a trade, the row of that trade's own tick; for a
+                      line that came over as trades left its span, with no tick of its own, the last stored row received up
+                      to that moment. THE ROW OF A TRADE SHOWS THE BOOK BEFORE THE TRADE TOOK FROM IT: the tape's trade
+                      message changes nothing in the book, and the fills of the same exchange event are counted on the rows
+                      that follow (thousandths of a second later; reviewer run 1038, B). So at a new low the best bid, its
+                      size and its orders are those the trade met, and a stretch's tape sums hold the candidate's own trade
+                      while the book's `filled` columns do not yet. For a line that came over as trades left, the `at.`
+                      columns stand at that row, before the line came over: they differ from `line20_value_at` and rightly.
   at.<layer>.<column> every column of every stored per-tick layer that the known-at table places at the row's own tick
                       (`tools/kgraph/known_at.py`, kind `tick`), on that row. Nothing of them is chosen and none is left out.
   line20_*, line60_*  each stored line as it stood at the candidate, and how long it had stood so.
@@ -101,6 +106,8 @@ PER_LINE = [
                                         "off it, the beginning of that stretch; for a hump's own line, of the stretch before it "
                                         "came over; empty where the line stood on this side without that"),
     ("seconds_off_this_side", "seconds from that read to the candidate"),
+    ("off_since_the_days_first_read", "true where that stretch begins at the line's first read of the trade day: the line had not "
+                                      "stood on the candidate's side before on this trade day"),
     ("most_one_sided_off_this_side", "the line's value furthest from zero on the other side inside that stretch (empty where "
                                      "it never stood on the other side in it)"),
 ]
@@ -117,7 +124,8 @@ CAME = [
     ("steps_still_to_go", "price steps from the candidate's print to the furthest price went its way before printing beyond "
                           "the low (0: it went no further). FURTHER IS BETTER", AFTERWARDS),
     ("furthest_position_on_tape", "the first print at that furthest price", AFTERWARDS),
-    ("seconds_to_the_furthest", "seconds from the candidate to that print", AFTERWARDS),
+    ("seconds_to_the_furthest", "seconds from the candidate to that print (below zero where a line came over as trades left and "
+                                "price went no further: the furthest print is then the one already standing)", AFTERWARDS),
     ("steps_dipped_first", "price steps price went back toward the low after the candidate before that furthest print", AFTERWARDS),
     ("low_broken", "true where price printed beyond the low before the trade day ended", AFTERWARDS),
     ("seconds_to_the_break", "seconds from the candidate to the first print beyond the low", AFTERWARDS),
@@ -126,17 +134,33 @@ CAME = [
     ("low_swing_touch", "that swing's touch of its low", AFTERWARDS),
     ("low_swing_steps", "that swing's size in price steps", AFTERWARDS),
 ]
+LATER_THAN_ITS_TICK = {     # placed at the tick by the known-at table, yet filled only when the next row arrives (reviewer run 1038, A)
+    ("calc-research_columns", "humps_begun_between_ticks"):
+        "its own writer counts the humps begun AFTER this tick and BEFORE THE NEXT (root/research_columns.py): on the row of a tick "
+        "it is settled only when the next row arrives, so it is NOT laid as standing at the tick. The known-at table's entry for it "
+        "is to be changed to afterwards (a builder's job, before any run)",
+}
 NOT_LAID = {
     "the facts layers (calc-*-facts, calc-chain_peaks-before, calc-resting-ahead, dipole-peaks-facts)":
-        "each holds lines known at their own moments, not one line a tick: the per-tick count of each (how many of its lines are "
-        "known at the row) IS laid; the lines themselves are laid on the candidates in a later pass and are gone back to",
+        "each holds lines known at their own moments, not one line a tick. The per-tick count of each calc facts layer (how many of "
+        "its lines are known at the row) IS laid; of dipole-peaks only the place is (its four count columns are placed afterwards by "
+        "the known-at table). The lines themselves are laid on the candidates in a later pass and are gone back to",
     "book-pictures (every level of the book)":
         "made at trades, 47 million lines a trade day: the best quote, its sizes and orders, the totals of each side and the "
         "level columns of the stored rows ARE laid; the deeper levels are laid in a later pass and are gone back to",
-    "the columns of calc-research_columns that begin leg__, bid_run__, ask_run__, hump__, hump_between_ticks__ and the three "
-    "count columns of dipole-peaks":
+    "the columns of calc-research_columns that begin leg__, bid_run__, ask_run__, hump__, hump_between_ticks__":
         "the known-at table places them afterwards (they are filled when a later thing is known), so they are not laid as "
         "standing at the tick",
+    "calc-research_columns.humps_begun_between_ticks": LATER_THAN_ITS_TICK[("calc-research_columns", "humps_begun_between_ticks")],
+    "the calc-*-open-at-the-end tables": "each holds what was still open when the trade day ended: known only then",
+    "info-measure (the twenty bought and twenty sold pieces and their counts)":
+        "not one line a tick; the measure's own columns (info_*) of calc-research_columns ARE laid. Gone back to",
+    "crypto-ng-tick-humps, research-threads, research-trace":
+        "lines of humps and moves, each known when its hump or move is over; the two lines themselves are laid as they stood "
+        "(line20_*, line60_*). Gone back to in a later pass",
+    "native-episodes, vendor-restatements, the trade-legs-6pm-to-8pm tables, the desktop files, the picture folders":
+        "not one line a tick, or pictures: not laid in this step; gone back to where a piece needs them",
+    "everything under afterwards/": "known only afterwards: never laid as standing at a tick",
     "the crypto and ng program's own trades and turns": "made with its fill rule and fee settings: not laid",
 }
 
@@ -157,7 +181,7 @@ def tick_layers(rows_folder: Path, day: str) -> list:
         if not parts or entry is None or entry["kind"] != "tick":
             continue
         names = pq.ParquetFile(parts[0]).schema_arrow.names
-        columns = known_at.split(layer, names)["tick"]
+        columns = [c for c in known_at.split(layer, names)["tick"] if (layer, c) not in LATER_THAN_ITS_TICK]
         if "position_on_tape" not in columns:         # not one line a tick (the book pictures): named in NOT_LAID, gone back to
             checks.need(layer == "book-pictures", f"{layer}: a per-tick layer with no place on the tape among its columns")
             continue
@@ -232,7 +256,8 @@ def line_states(s: dict) -> dict:
         side = ST.sides_of(values)
         index = np.arange(len(side))
         new = np.r_[True, side[1:] != side[:-1]]
-        d = dict(moments=s[name + "_at"], values=values, side=side, stay=np.maximum.accumulate(np.where(new, index, 0)), **s["by_tape_place"][line])
+        d = dict(moments=s[name + "_at"], values=values, side=side, stay=np.maximum.accumulate(np.where(new, index, 0)),
+                 humps=ST.humps_of(values)[1], **s["by_tape_place"][line])
         for sd in (1, -1):
             off = side != sd
             first = off & np.r_[True, ~off[:-1]]
@@ -268,10 +293,9 @@ def candidates(day: str, s: dict, stored: dict, trades: dict, found: list, swing
         made.append(dict(candidate=KINDS[0], sd=sd, k=k, key=2 * k, began=int(at[k]), leaving=False, line=None, hump=None, a=None, step2=None))
     for f in found:
         d = lines[f["line"]]
-        a = int(np.searchsorted(d["moments"], f["began_received_ns"], "left"))
-        while not (d["side"][a] != 0 and (a == 0 or d["side"][a - 1] != d["side"][a]) and ST.SIDE[int(d["side"][a])] == f["side"]):
-            a += 1                                      # several reads can share the nanosecond: the hump's own first read
-        checks.need(int(d["moments"][a]) == f["began_received_ns"], "a hump of step 2 was not found among the line's reads")
+        a, _, side = d["humps"][f["hump"]]              # the hump's own first read, by its number in step 2's table
+        checks.need(int(d["moments"][a]) == f["began_received_ns"] and ST.SIDE[side] == f["side"],
+                    "a hump of step 2 was not found among the line's reads")
         made.append(dict(candidate=KINDS[1], sd=1 if f["direction"] == "up" else -1, k=int(d["print"][a]), key=int(d["key"][a]),
                          began=f["began_received_ns"], leaving=bool(d["leaving"][a]), line=f["line"], hump=f["hump"], a=a, step2=f))
     out = []
@@ -338,6 +362,7 @@ def candidates(day: str, s: dict, stored: dict, trades: dict, found: list, swing
             far = max(other, key=lambda x: abs(d["values"][x])) if other else None
             moment = int(d["moments"][since])
             r.update({f"{line}_off_this_side_since_received_ns": moment, f"{line}_seconds_off_this_side": (began - moment) / NS_PER_SECOND,
+                      f"{line}_off_since_the_days_first_read": since == 0,
                       f"{line}_most_one_sided_off_this_side": None if far is None else float(d["values"][far])})
             key = int(d["key"][since])
             if key % 2 == 0:                            # a trade took the line off this side: the stretch begins with that trade's tick
@@ -373,8 +398,12 @@ def own_columns(stored: dict) -> list:
     for stretch in STRETCHES:
         what = (f"over the {SPANS[stretch]} seconds up to the candidate" if stretch in SPANS else
                 f"since the {stretch[3:]}-second line was last on the candidate's side, up to the candidate")
-        names += [(f"over.{stretch}.{name}", f"{what}: {text}", AT_THE_TICK) for name, text in OVER_TAPE]
-        names += [(f"over.{stretch}.{name}", f"{what}: the change of the stored book total `{name}` (calc-book_totals); empty where "
+        names += [(f"over.{stretch}.{name}", f"{what}: {text}" + ("" if name == "seconds" else " (where the stretch reaches back before "
+                   "the trade day's first tick: only what printed since that tick, though `seconds` still says the whole span)"),
+                   AT_THE_TICK) for name, text in OVER_TAPE]
+        names += [(f"over.{stretch}.{name}", f"{what}: the change of the stored book total `{name}` (calc-book_totals: a fill is "
+                                             "counted on the row where the book shows it, after its trade's own row, so the fills of the candidate's "
+                                             "own trade are not yet in it and those of the trades just before the stretch can be); empty where "
                                              "the stretch reaches back before the trade day's first tick", AT_THE_TICK)
                   for name in stored["book_names"]]
     return names + list(CAME)

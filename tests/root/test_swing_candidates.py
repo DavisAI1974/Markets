@@ -75,7 +75,35 @@ def made(tmp_path_factory):
         for name, v in zip(gate, (position, received, bid, ask, bid_size, ask_size)):
             gate[name].append(v)
     gate["row"] = {pos: i for i, pos in enumerate(gate["position"])}
-    return dict(receipt=receipt, table=table, lines=lines, plain=plain, gate=gate)
+    parts = sorted(ROWS.glob(f"calc-book_totals-{DAY}-part*.parquet"))
+    book_names = [c for c in pq.ParquetFile(parts[0]).schema_arrow.names if c != "position_on_tape"]
+    book = {c: [] for c in ["position_on_tape"] + book_names}
+    for part in parts:
+        for c, v in pq.read_table(part, columns=list(book)).to_pydict().items():
+            book[c].extend(v)
+    rows_received = []
+    for part in sorted(ROWS.glob(f"rows-{DAY}-part*.parquet")):
+        rows_received.extend(pq.read_table(part, columns=["received_time_ns"]).column(0).to_pylist())
+    assert len(rows_received) == len(book["position_on_tape"]) and len(book_names) == 24
+    stored = dict(book=book, names=book_names, received=rows_received, where={pos: i for i, pos in enumerate(book["position_on_tape"])})
+    return dict(receipt=receipt, table=table, lines=lines, plain=plain, gate=gate, stored=stored)
+
+
+def book_over(made, r, stretch, row0):
+    """Holds the 24 book columns of one stretch of one line against the stored totals: the row that stood less the last row
+    before the stretch; empty where no tick of the trade day stands there. Returns whether the cells are empty."""
+    st, g = made["stored"], made["gate"]
+    row = st["where"][r["row_position_on_tape"]]
+    if row0 < 0:                                        # the stretch reaches back before the first stored row
+        assert all(r[f"over.{stretch}.{name}"] is None for name in st["names"])
+        return True
+    before_the_day = g["row"].get(st["book"]["position_on_tape"][row0]) is None
+    for name in st["names"]:
+        total = st["book"][name]
+        assert (total[row0] is None) == before_the_day and total[row] is not None
+        assert same(r[f"over.{stretch}.{name}"], None if before_the_day else total[row] - total[row0]), (stretch, name)
+        assert r[f"over.{stretch}.{name}"] is None or r[f"over.{stretch}.{name}"] >= 0
+    return before_the_day
 
 
 def test_the_test_day_is_refused_before_anything_is_read(tmp_path):
@@ -96,6 +124,9 @@ def test_every_first_print_at_a_new_price_is_a_candidate_and_nothing_else_is(mad
         if r["candidate"] == "a new price":
             assert r["began_by"] == "a trade" and r["line"] is None and r["hump"] is None
             assert r["low_price"] == r["print_price"] and r["steps_from_the_low"] == 0 and r["steps_dipped_first"] == 0
+            assert r["low_position_on_tape"] == r["print_position_on_tape"] == r["row_position_on_tape"]
+            assert r["seconds_from_the_low"] == 0.0 and r["tape_trades_from_the_low"] == 0
+        assert r["trade_day"] == DAY
 
 
 @there
@@ -235,12 +266,15 @@ def test_every_column_the_known_at_table_places_at_the_tick_is_laid_and_no_other
         names = pq.ParquetFile(parts[0]).schema_arrow.names
         split = known_at.split(layer, names)
         if "position_on_tape" in split["tick"]:
-            expected[layer] = split["tick"]
+            expected[layer] = [c for c in split["tick"] if (layer, c) not in SC.LATER_THAN_ITS_TICK]
         else:
             assert layer == "book-pictures" or not split["tick"]
     assert laid == expected and "rows" in laid and len(laid) >= 17
     assert not any(c.startswith(("leg__", "bid_run__", "ask_run__", "hump__", "hump_between_ticks__")) for c in laid["calc-research_columns"])
     assert [d["layer"] for d in made["receipt"]["layers_laid"]] == list(expected)
+    assert list(SC.LATER_THAN_ITS_TICK) == [("calc-research_columns", "humps_begun_between_ticks")]      # reviewer run 1038, A
+    assert "humps_begun_between_ticks" not in laid["calc-research_columns"] and "at.calc-research_columns.humps_begun_between_ticks" not in t.column_names
+    assert "calc-research_columns.humps_begun_between_ticks" in made["receipt"]["not_laid_in_this_step"]
     rows = t.column("row_position_on_tape").to_pylist()
     for layer in expected:                                      # every laid layer is on the candidate's own row
         assert t.column(f"at.{layer}.position_on_tape").to_pylist() == rows
@@ -276,7 +310,7 @@ def test_each_line_at_the_candidate_by_the_merged_walk_and_against_the_stored_pe
     p, t = made["plain"], made["table"]
     per_tick = {"line20": t.column("at.calc-research_columns.exhaustion_20s").to_pylist(),
                 "line60": t.column("at.calc-research_columns.dipole_60s").to_pylist()}
-    words, held = {1: "on this side", -1: "on the other side", 0: "at zero or empty"}, 0
+    words, held, stretches, first_read = {1: "on this side", -1: "on the other side", 0: "at zero or empty"}, 0, 0, 0
     for n, r in enumerate(made["lines"]):
         sd = SIGN[r["direction"]]
         for line in ST.LINES:
@@ -300,6 +334,7 @@ def test_each_line_at_the_candidate_by_the_merged_walk_and_against_the_stored_pe
             last = i - 1 if own else i
             if last < 0 or d["sign"][last] == sd:
                 assert r[f"{line}_off_this_side_since_received_ns"] is None and r[f"{line}_seconds_off_this_side"] is None
+                assert r[f"{line}_off_since_the_days_first_read"] is None
                 assert not any(k.startswith(f"over.off{line[4:]}.") and v is not None for k, v in r.items())
                 continue
             since, far = last, None
@@ -309,18 +344,33 @@ def test_each_line_at_the_candidate_by_the_merged_walk_and_against_the_stored_pe
                 if d["sign"][x] == -sd and (far is None or abs(d["values"][x]) > abs(d["values"][far])):
                     far = x
             assert r[f"{line}_off_this_side_since_received_ns"] == d["moments"][since]
+            assert same(r[f"{line}_seconds_off_this_side"], (r["began_received_ns"] - d["moments"][since]) / NS)
+            assert r[f"{line}_off_since_the_days_first_read"] == (since == 0)
+            first_read += since == 0
             assert same(r[f"{line}_most_one_sided_off_this_side"], None if far is None else d["values"][far])
             if r["print_position_on_tape"] is None:
                 continue
             k = p["place"][r["print_position_on_tape"]]         # what was traded since the line left this side, by a plain sum
             w = d["made_by"][since] if d["made_by"][since] is not None else d["print_at_read"][since] + 1
-            got = {"buy": 0, "sell": 0, None: 0}
+            got, prints, low, high = {"buy": 0, "sell": 0, None: 0}, {"buy": 0, "sell": 0, None: 0}, None, None
             for x in range(w, k + 1):
                 got[p["side"][x]] += p["size"][x]
+                prints[p["side"][x]] += 1
+                here = sd * p["steps"][x]
+                low, high = here if low is None else min(low, here), here if high is None else max(high, here)
             stretch = f"over.off{line[4:]}."
             assert (r[stretch + "bought"], r[stretch + "sold"], r[stretch + "no_side"]) == (got["buy"], got["sell"], got[None]), (n, line)
+            assert (r[stretch + "prints_bought"], r[stretch + "prints_sold"], r[stretch + "prints_no_side"]) == (prints["buy"], prints["sell"], prints[None])
             assert same(r[stretch + "steps_moved"], None if w < 1 else sd * (p["steps"][k] - p["steps"][w - 1]))
-    assert held > 10000
+            assert same(r[stretch + "steps_above_the_low_inside"], None if low is None else sd * p["steps"][k] - low)
+            assert same(r[stretch + "steps_below_the_high_inside"], None if high is None else high - sd * p["steps"][k])
+            assert same(r[stretch + "seconds"], (r["began_received_ns"] - d["moments"][since]) / NS)
+            st = made["stored"]                                 # the book over the stretch: from the row before the stretch's first tick
+            row0 = (st["where"][p["position"][d["made_by"][since]]] - 1 if d["made_by"][since] is not None
+                    else bisect.bisect_right(st["received"], d["moments"][since]) - 1)
+            book_over(made, r, "off" + line[4:], row0)
+            stretches += 1
+    assert held > 10000 and stretches > 10000 and first_read >= 1
 
 
 @there
@@ -328,16 +378,6 @@ def test_what_was_traded_and_done_to_the_book_over_the_two_spans_by_a_plain_sum_
     import pyarrow.parquet as pq
     p, g, t = made["plain"], made["gate"], made["table"]
     flow = {name: t.column(f"at.calc-flow_peak.flow_{name}_20s").to_pylist() for name in SC.TAPE_SIDES}
-    names = ["bid_filled", "ask_filled", "bid_added_at_best", "ask_pulled_at_best", "bid_pulled", "ask_added"]
-    stored = {c: [] for c in ["position_on_tape"] + names}
-    for part in sorted(ROWS.glob(f"calc-book_totals-{DAY}-part*.parquet")):
-        for c, v in pq.read_table(part, columns=list(stored)).to_pydict().items():
-            stored[c].extend(v)
-    where = {pos: i for i, pos in enumerate(stored["position_on_tape"])}
-    rows_received = []
-    for part in sorted(ROWS.glob(f"rows-{DAY}-part*.parquet")):
-        rows_received.extend(pq.read_table(part, columns=["received_time_ns"]).column(0).to_pylist())
-    assert len(rows_received) == len(stored["position_on_tape"])
     word = {"bought": "buy", "sold": "sell", "no_side": None}
     held = empty = 0
     for n, r in enumerate(made["lines"]):
@@ -360,13 +400,7 @@ def test_what_was_traded_and_done_to_the_book_over_the_two_spans_by_a_plain_sum_
             assert same(r[o + "steps_above_the_low_inside"], None if low is None else sd * p["steps"][k] - low)
             assert same(r[o + "steps_below_the_high_inside"], None if high is None else high - sd * p["steps"][k])
             assert r[o + "seconds"] == float(seconds)
-            row, row0 = where[r["row_position_on_tape"]], bisect.bisect_right(rows_received, edge) - 1
-            before_the_day = row0 < 0 or g["row"].get(stored["position_on_tape"][row0]) is None     # no tick of the trade day there
-            for name in names:
-                assert (stored[name][row0] is None) == before_the_day and stored[name][row] is not None
-                assert same(r[o + name], None if before_the_day else stored[name][row] - stored[name][row0]), (n, span, name)
-                assert r[o + name] is None or r[o + name] >= 0
-            empty += before_the_day
+            empty += book_over(made, r, span, bisect.bisect_right(made["stored"]["received"], edge) - 1)
         if r["began_by"] == "a trade":                           # a stored file the program does not read for this
             for name in SC.TAPE_SIDES:
                 assert r["over.20s." + name] == flow[name][n], (n, name)
