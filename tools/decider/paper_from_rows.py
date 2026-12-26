@@ -222,7 +222,11 @@ NOTES = dict(
     no_carried_opening="a trade with no carried opening (a manager whose parent is unknown) has no origin to count from: its exit-state "
                        "close is taken as it is said",
     record_files="each entry of a hold call names its option and the sha256 of its fixed text (label, columns read, kind, picking words), "
-                 "which is once a run in option-texts.jsonl.gz; `read` in the entry is empty for that reason")
+                 "which is once a run in option-texts.jsonl.gz; `read` in the entry is empty for that reason",
+    ideas_begin_at_the_stretch="the session's ideas begin at the stretch (the warming rows open none), so a run of a stretch can lay CX "
+                               "starts that the stored table of the whole trade day does not hold and miss ones that it holds; "
+                               "rule_starts_laid_in_this_run_by_kind counts what this run laid. CL01 and CL02 are armed by the platform "
+                               "session and send orders in a paper run")
 NAMED_EXIT_NOTE = ("with one named exit: `rule_X_close (exit)` closes only rule X's own trades; `hump_of_the_line_has_ended (exit)` never "
                    "closes a trade with no hump at its origin")
 
@@ -371,6 +375,8 @@ def run(args, parser, finish=None, _page=None) -> int:
         stopped=session.state, journal_rows_by_kind=kinds, pace=args.pace, published=bool(args.publish_url), page_posts=None if page is None else dict(events_sent_from_pending=True, prints_sent=page.sent, failures=page.failures),
         wall_s=round((time.monotonic_ns() - began) / 1e9, 3), max_rss_kb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     header["deciders"] = driver.finish()
+    header["notes"]["rule_starts_laid_in_this_run_by_kind"] = {k: n for k, n in header["deciders"]["laid"]["starts_by_kind"].items()
+                                                                if k.startswith("rule-")}
     header.update(after_stretch.finish(session, driver, header, args.rows, day, args.from_ns, to_bound))
     if finish is not None:
         header.update(finish(session, driver))

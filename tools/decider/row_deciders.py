@@ -236,6 +236,7 @@ class Laid:
         self.sink = None                    # the lines' writer (a function of one dict); set when the run is attached
         self.price_step = None
         self.counts = dict(starts=0, result_lines=0, starts_not_laid=0)
+        self.by_kind: dict = {}             # start kind -> laid starts of it in this run
 
     def _write(self, line):
         if self.sink is not None:
@@ -296,6 +297,7 @@ class Laid:
                                  "the start names no direction"))
                 continue
             self.counts["starts"] += 1
+            self.by_kind[s["kind"]] = self.by_kind.get(s["kind"], 0) + 1
             self._write(dict(line, laid=True))
             t = dict(s, number=self.number, side="long" if s["direction"] == "up" else "short", position=start.position, origin=None, done=0, why={})
             del t["tick"], t["size"]
@@ -1179,5 +1181,5 @@ class Driver:
             tick_timing_ns=self.timings, question_bytes_each_in_signals_jsonl=True,
             largest_question_bytes=max((s["question_bytes"] for s in self.signals), default=0),
             not_handed=self.walk.not_handed, kept_back=self.walk.kept_back, handed=self.walk.handed,
-            laid=dict(self.laid.counts, not_laid=PROGRAM_NOT_LAID, results="price steps at the quote from the origin, the best bid's and the "
+            laid=dict(self.laid.counts, starts_by_kind=dict(sorted(self.laid.by_kind.items())), not_laid=PROGRAM_NOT_LAID, results="price steps at the quote from the origin, the best bid's and the "
                       "best ask's each its own, plus = with the trade; gross"))

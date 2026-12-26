@@ -383,3 +383,14 @@ def test_eb_a_signal_row_with_no_tick_of_its_own_takes_the_last_tick_the_gate_ha
     d.on_event(row)
     assert d.signal_log[-1] == (row, (handed[-1].received_ns, handed[-1].position))
     assert d.trades[("CL11", "t-eb")]["opening"]["tick"] is handed[-1] and d.trades[("CL11", "t-eb")]["opening"]["before"] is handed[-2]
+
+
+def test_fc_the_header_says_where_the_sessions_ideas_begin_and_counts_the_rule_starts_laid_by_kind(noskip_run):
+    import collections
+    from tools.decider import row_deciders as rd
+    notes = noskip_run["header"]["notes"]
+    lines = rd.read_record(noskip_run["folder"], "laid.jsonl")
+    laid = collections.Counter(x["start_kind"] for x in lines if x["line"] == "laid start" and x["laid"] and x["start_kind"].startswith("rule-"))
+    assert laid and notes["rule_starts_laid_in_this_run_by_kind"] == dict(laid)
+    said = notes["ideas_begin_at_the_stretch"]
+    assert "ideas begin at the stretch" in said and "CL01 and CL02 are armed by the platform session and send orders in a paper run" in said
