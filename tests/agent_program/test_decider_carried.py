@@ -544,7 +544,11 @@ def test_ad_a_signal_row_with_no_place_on_the_tape_is_refused(real, kept):
     later = next(r for r in kept if r["sequence"] > row["sequence"] and r["received"] > row["received"])
     d.advance(None)                        # two messages in a row that are not the rows gate's: no tick in hand and none before it
     d.advance(None)
-    d.on_event(later)                      # a real later row handed then: it has no place on the tape
+    d.on_event(later)                      # after real ticks it takes the last gate tick as its place (E-b)
+    assert d.signal_log[-1] == (later, (ticks[k].received_ns, ticks[k].position))
+    d = _fresh(d0, ticks, -1)              # change: a driver that has seen no tick: the one place a row can still have no place
+    d.on_event(row)
+    d.on_event(later)
     assert d.signal_log[-1] == (later, None)
     d.advance(ticks[k + 1])
     with pytest.raises(ValueError, match="no place"):
