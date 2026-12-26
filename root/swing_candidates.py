@@ -21,11 +21,14 @@ laid by their place on the tape, never by the nanosecond alone):
                       to that moment. THE ROW OF A TRADE SHOWS THE BOOK BEFORE THE TRADE TOOK FROM IT: the tape's trade
                       message changes nothing in the book, and the fills of the same exchange event are counted on the rows
                       that follow (thousandths of a second later; reviewer run 1038, B). So at a new low the best bid, its
-                      size and its orders are those the trade met, and a stretch's tape sums hold the candidate's own trade
+                      size and its orders are those the trade met WHERE THE PRINT IS AT THE BEST BID (`print_price` against
+                      `at.rows.best_bid` tells which: some prints are below it, at the ask or between; reviewer run 1039,
+                      G), and a stretch's tape sums hold the candidate's own trade
                       while the book's `filled` columns do not yet. For a line that came over as trades left, the `at.`
                       columns stand at that row, before the line came over: they differ from `line20_value_at` and rightly.
   at.<layer>.<column> every column of every stored per-tick layer that the known-at table places at the row's own tick
-                      (`tools/kgraph/known_at.py`, kind `tick`), on that row. Nothing of them is chosen and none is left out.
+                      (`tools/kgraph/known_at.py`, kind `tick`), on that row. Nothing of them is chosen and none is left out
+                      but the one named in `LATER_THAN_ITS_TICK` (filled only when the next row arrives).
   line20_*, line60_*  each stored line as it stood at the candidate, and how long it had stood so.
   fell_from_*         the way in: the high price fell from since it last printed at or below the candidate's price.
   over.<stretch>.*    what was traded on the tape and what was done to the book over four stretches that END AT the candidate:
@@ -470,7 +473,8 @@ def run(day, rows_folder, out) -> dict:
         files={name: dict(lines=len(lines), columns=table.num_columns, sha256=hashlib.sha256((out / name).read_bytes()).hexdigest())},
         columns=[dict(name=n, what=w, known=k) for n, w, k in columns],
         at_columns="at.<layer>.<column>: the column of that stored per-tick layer on the candidate's row; known " + AT_THE_TICK
-                   + " (the known-at table, tools/kgraph/known_at.py, kind tick); what each column is: the layer's own CALC file "
+                   + " (the known-at table, tools/kgraph/known_at.py, kind tick, but the one column named in "
+                     "not_laid_in_this_step as filled when the next row arrives); what each column is: the layer's own CALC file "
                      "and FILES.md of the daily files",
         layers_laid=laid, not_laid_in_this_step=NOT_LAID,
         how_far_they_went=how_far(lines), seconds=round(time.time() - began, 1))
