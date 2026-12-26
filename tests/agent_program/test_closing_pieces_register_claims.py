@@ -48,9 +48,9 @@ def _decisions_data():
     return d
 
 
-def _command(graph, out, run=RUN):
+def _command(graph, out, run=RUN, entries=None):
     return [sys.executable, "-m", "tools.decider.closing_pieces", "register-claims", "--data", str(_decisions_data()), "--graph-dir", str(graph),
-            "--run", run, "--platform", str(PLATFORM), "--out", str(out)]
+            "--run", run, "--platform", str(PLATFORM), "--out", str(out), *(["--entries", *entries] if entries else [])]
 
 
 def _run(*a, **k):
@@ -153,4 +153,55 @@ def test_n7_a_platform_checkout_with_an_uncommitted_change_to_a_rule_file_is_ref
         f.write("\n")
     with pytest.raises(ValueError, match="uncommitted changes under paper_platform/rules"):
         cp.register_claims(DATA, plat, RUN, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+# ---- B-c: which entries, under which run; the two registrations on a scratch copy of the graph as it holds run 489's 76 claims
+GRAPH_NOW = "e16f983a"
+FIVE = ("hump_of_the_line_has_ended", "hold_state_has_ended", "other_side_of_CL06_start", "other_side_of_CL15_start", "other_side_of_the_programs_start")
+
+
+def test_bc_two_registrations_each_under_its_own_run_with_the_entries_it_takes(tmp_path):
+    from tools.decider import closing_pieces as cp
+    from tools.kgraph.ingest_agent_runs import agent_runs
+    from tools.kgraph.store import GraphStore
+    if subprocess.run(["git", "-C", str(DATA), "cat-file", "-e", GRAPH_NOW]).returncode:
+        pytest.fail(f"markets-data at {DATA} has no commit {GRAPH_NOW}")
+    arc = subprocess.run(["git", "-C", str(DATA), "archive", GRAPH_NOW, "graph"], capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", str(tmp_path)], input=arc.stdout, check=True)
+    g = tmp_path / "graph"
+    store = GraphStore(DATA, graph_dir=g)
+    if store.node(RUN) is None:
+        agent_runs(store)
+    nodes = g / "nodes" / "AgentRun.jsonl"
+    if store.node("run:1015") is None:
+        # change: run 489's own AgentRun line written again under the id of run 1015, in the SCRATCH graph (the graph does not hold 1015 yet)
+        line = next(l for l in nodes.read_text().splitlines() if json.loads(l)["id"] == RUN)
+        with nodes.open("a") as f:
+            f.write(line.replace(RUN, "run:1015") + "\n")
+    assert GraphStore(DATA, graph_dir=g).node("run:1015") is not None
+    every = [c["entry"] for c in cp.claims(PLATFORM)]
+    rest = [n for n in every if n not in FIVE]
+    assert len(every) == 82 and len(rest) == 77
+    for run, names, out, want in ((RUN, rest, tmp_path / "out-489", "registered 1 revised 76 unchanged 0 refused 0"),
+                                  ("run:1015", FIVE, tmp_path / "out-1015", "registered 5 revised 0 unchanged 0 refused 0")):
+        r = _run(g, out, run=run, entries=names)
+        assert r.returncode == 0 and want in r.stdout, (run, r.stdout[-600:], r.stderr[-600:])
+        made = json.loads((out / cp.claims_file_name(run)).read_text())
+        number = run.split(":")[1].lstrip("0")
+        assert [c["entry"] for c in made] == [n for n in every if n in names]
+        assert {c["claim"]["proposer"] for c in made} == {f"builder run {number}"}
+    held = {}
+    for l in (g / "nodes" / "Claim.jsonl").read_text().splitlines():
+        a = json.loads(l).get("attrs", {})
+        if str(a.get("claim_key", "")).startswith("ticket50:entry:"):
+            held[a["claim_key"].split(":")[-1]] = a.get("proposer")
+    assert len(held) == 82
+    assert all(held[n] == ("builder run 1015" if n in FIVE else "builder run 489") for n in held), held
+
+
+def test_bc_an_entry_that_is_not_one_is_refused_with_nothing_written(tmp_path):
+    from tools.decider import closing_pieces as cp
+    with pytest.raises(ValueError, match="no entry is named"):
+        cp.register_claims(DATA, PLATFORM, RUN, tmp_path / "out", entries=["no_such_entry"], checkout=MARKETS)
     assert not (tmp_path / "out").exists()

@@ -876,13 +876,15 @@ def _git(repo, *args) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
 
 
-def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say=print) -> dict:
+def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say=print, entries=None) -> dict:
     """Build `claims()` at the code commit of `checkout` (default: the checkout this module is run from) and register each with the graph's own
     registration (`tools.kgraph.defend.register`). Refuses (ValueError, nothing written) a checkout with uncommitted changes to closing_pieces.py or
     closing_options.py, and a `run` that is not an AgentRun of the graph (this command never writes a run node: on the real graph run 489 comes from
     `python3 -m tools.kgraph.ingest_agent_runs`). Also refuses a platform checkout with uncommitted changes under paper_platform/rules (the rule files are quoted from the working tree and stamped
     with the platform's HEAD). Writes into `out` the claims file `claims-ticket50-run<N>.json` (N from `run`), the claim files and one line a claim
-    of the tool's output (`register-output.jsonl`). Returns the counts: registered, revised, unchanged, refused."""
+    of the tool's output (`register-output.jsonl`). Returns the counts: registered, revised, unchanged, refused.
+    `entries`: the names to register (None: every entry). THE PROPOSER IS THIS RUN's own number, so no claim is credited to another run.
+    A name that is not an entry refuses the whole call, nothing written."""
     import hashlib
     import json
     from tools.kgraph import schema
@@ -904,7 +906,12 @@ def register_claims(data, platform, run, out, graph_dir=None, checkout=None, say
         raise ValueError(f"{run} is not an AgentRun of the graph: it is not written here; load it first (python3 -m tools.kgraph.ingest_agent_runs)")
     platform_commit = _git(platform, "rev-parse", "HEAD").strip()
     say(f"stamping code commit {commit}, {CODE_FILES[0]} sha256 {sha}, platform commit {platform_commit}")
-    made = claims(platform, code_commit=commit, artifact_sha256=sha, rule_commit=platform_commit)
+    made = claims(platform, code_commit=commit, artifact_sha256=sha, rule_commit=platform_commit, run=str(run).split(":")[-1].lstrip("0") or "0")
+    if entries is not None:
+        unknown = sorted(set(entries) - {c["entry"] for c in made})
+        if unknown:
+            raise ValueError(f"no entry is named {', '.join(unknown)}")
+        made = [c for c in made if c["entry"] in set(entries)]
     out = Path(out)
     (out / "claim-files").mkdir(parents=True, exist_ok=True)
     (out / claims_file_name(run)).write_text(json.dumps(made, indent=1))
@@ -938,9 +945,10 @@ def main(argv=None) -> int:
     rc.add_argument("--run", required=True, help="an AgentRun of the graph, for example run:0489")
     rc.add_argument("--platform", default=str(PLATFORM), help="a paper-trading-platform checkout")
     rc.add_argument("--out", required=True, help="a folder for the claims file and the tool's output")
+    rc.add_argument("--entries", nargs="+", help="the entries to register, by name (left out: every entry)")
     a = ap.parse_args(argv)
     try:
-        counts = register_claims(a.data, a.platform, a.run, a.out, a.graph_dir)
+        counts = register_claims(a.data, a.platform, a.run, a.out, a.graph_dir, entries=a.entries)
     except ValueError as e:
         print(f"refused, nothing written: {e}", file=sys.stderr)
         return 2
