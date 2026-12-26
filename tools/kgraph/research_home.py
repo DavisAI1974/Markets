@@ -175,24 +175,50 @@ _TOTAL = (
     "7e7547c7f5ca cb4fbb4ef718 f68b506307af 36effb27cf01 a9d4b4c43945 2e0ccfc6cde1 77da7e21e788 e1134eddd2a2 600a01c7b1a8 "
     "59ea96811ece "
     # found by: a size or storage total over the four trade days
-    "8511216411ba dac25e580bcd c7e3c46ca49b 1ba405d42dee a050e6661a34 a4c690a05262 78ae91a53bf5 f168f973ad3c "
     # found by: a count over selected ticks of the four trade days, or one whose dates cannot be told
-    "23d00e882e82 ec78bd67de82 275a47263876 6950ed0edf37 2457d7a20da4 eaef2c66280b 8ad7b83e8995 "
+    "eaef2c66280b "
 )
 # ranges, bounds and estimates over every trade day: not said to be totals, unsure, listed for the main session to decide
 _SPAN = (
     # found by: a range or an extreme across the four trade days
-    "4828a49d1c12 a90d03f915e7 5cf7ee057122 a4a5fb6ee69d bd7c26ec3ffc c480dd05acdf 793c9b68b911 26a8731e4cae 77a8c04f0905 "
+    "4828a49d1c12 a90d03f915e7 5cf7ee057122 a4a5fb6ee69d bd7c26ec3ffc c480dd05acdf 793c9b68b911 77a8c04f0905 "
     "5819c6a67673 c885355459e9 "
     # found by: a bound or an estimate for every trade day
-    "885a46d774eb b466da464420 a6513142889c 9043c4138656 0a60f48cfb13 b5cc458a08af 7dc83a48b9aa b03866ea66bd b7e91d5593f0 "
-    "3bb0bf311f3b "
+    "885a46d774eb b466da464420 0a60f48cfb13 b5cc458a08af 7dc83a48b9aa "
 )
+# reviewer run 1026's second part, the main session's decisions
+OWN_COUNT_WHY = "the test day's own count"
+TOTAL_QUOTE_WHY = TOTAL_WHY + "; in its quote only"
+WORDS_ACROSS_WHY = "a reading taken across the four trade days, in words: the test day's is in it"
+_OWN_COUNT = (
+    "db9ad99cef11 0fc136c1e76e "
+)
+_TOTAL_2 = (
+    "992ebc8ea0fb b3a4bb0a2c6a a4e445bd9e41 8b7ce57f8f4f bdd4839df6c9 31e2db85397c 95e83ea14fff 51926287125d "
+)
+_TOTAL_QUOTE = "7935f6acd4d7"
+_SPAN_2 = (
+    "c87f673bcef7 dae1468fa5a5 413af63f12c8 74793dcf1299 bee0a6ed6ee5 ce1cfcc1a69e d908f955a561 af61cec6969d 75bf2992828c "
+    "8d327c172059 8d91ff7157ba 337409d75d78 29e9e6e7d967 ef8a15feef69 4908785e0ff9 6ab1a4fedc93 1b2efd0d0547 aefab9de02b6 "
+    "0b96ea39c580 8ea572692767 41fd2e807cd8 9a81050432a0 246a7ecce3fc c311973b60dc 9513193015c2 4a20fa14a0ff "
+)
+_WORDS_ACROSS = (
+    "4339bac58ec9 b08b5b8bbb06 9e85b5b54902 207b794c8ca0 8ae38fe872c1 5afb7f37059f 7f8f39e9a6d4 19a58c2c17c0 55ae46093f72 "
+)
+_QUOTE_1026_2 = (                  # the dipole total in the quote only
+    "2eaa20b8fae8 c8b8b5ff9b6b d92a5ed28095 9f4a8bc25fb2 d4266095e7c4 "
+)
+# TAKEN OFF by that read, so that a later scan does not put them back unseen: none is a figure of the test day's market (storage sizes and estimates, our own
+# pick of how many ticks go into a workbook, Greg's own round figure, the old 88-week program, estimates whose source names the three research trade days):
+# b03866ea66bd b7e91d5593f0 3bb0bf311f3b 8ad7b83e8995 a6513142889c 9043c4138656 2457d7a20da4 275a47263876 ec78bd67de82 23d00e882e82
+# 6950ed0edf37 a4c690a05262 a050e6661a34 1ba405d42dee c7e3c46ca49b f168f973ad3c 78ae91a53bf5 8511216411ba dac25e580bcd 26a8731e4cae
 LISTED = {"claim:" + i: why for why, ids in ((IN_WORDS_WHY, _IN_WORDS), (FOUR_WHY, _FOUR),
                                               (R1026 + "four figures in the order of the four trade days", _FOUR_1026),
                                               (R1026 + "the test day's figure alone or in a shorter run", _ALONE_1026),
                                               (R1026 + "the test day's figure in the quote only", _QUOTE_1026),
-                                              (TOTAL_WHY, _TOTAL), (SPAN_WHY, _SPAN)) for i in ids.split()}
+                                              (TOTAL_WHY, _TOTAL), (SPAN_WHY, _SPAN), (TOTAL_WHY, _TOTAL_2), (SPAN_WHY, _SPAN_2),
+                                              (OWN_COUNT_WHY, _OWN_COUNT), (TOTAL_QUOTE_WHY, _TOTAL_QUOTE), (WORDS_ACROSS_WHY, _WORDS_ACROSS),
+                                              (R1026 + "the test day's figure in the quote only", _QUOTE_1026_2)) for i in ids.split()}
 
 
 def _table_head(a: dict, dirs: dict, seen: dict) -> str | None:
