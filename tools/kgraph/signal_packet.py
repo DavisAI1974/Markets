@@ -1566,10 +1566,11 @@ def render(pk: dict) -> str:
 
 # ---- the check ------------------------------------------------------------------------------------------
 
-def late_cells(row, moment, position=None):
+def late_cells(row, moment, position=None, rounded=()):
     """(columns holding an instant after the moment, columns holding a place on the tape after the signal's tick), read through
     lists and structs to every cell. A place is a number under a name that says position (not a count of them or what was kept);
-    with no position given no place is judged."""
+    with no position given no place is judged. A column named in `rounded` holds its instant as it was stored, rounded to a
+    double: it is late only when the two still differ as doubles (every other column is compared to the nanosecond)."""
     instants, places = [], []
 
     def walk(name, v, place):
@@ -1581,7 +1582,7 @@ def late_cells(row, moment, position=None):
                 walk(name, x, place)
         elif isinstance(v, (int, float)) and not isinstance(v, bool):
             if EPOCH_LO <= v < EPOCH_HI:
-                if v > moment:
+                if (float(v) > float(moment)) if name in rounded else v > moment:
                     instants.append(name)
             elif place and position is not None and v > position:
                 places.append(name)
@@ -1595,8 +1596,9 @@ def _is_place(name):
     return "position" in name and not re.search("count|kept", name)
 
 
-def _late_words(who, row, moment, position) -> list[str]:
-    instants, places = late_cells(row, moment, position)
+def _late_words(key, who, row, moment, position) -> list[str]:
+    entry = ka.placing_entry(key)
+    instants, places = late_cells(row, moment, position, entry.get("rounded", ()) if entry else ())
     return ([f"{who}: holds an instant after the moment in {', '.join(instants)}"] if instants else []) + (
         [f"{who}: holds a place on the tape after the signal's tick in {', '.join(places)}"] if places else [])
 
@@ -1630,7 +1632,7 @@ def plane_leak(pk, src) -> list[str]:
             out.append(f"{ln['source']}: row {n} of {key} is known at {int(lay.known[n]) if 0 <= n < lay.n else None}, not at or "
                        f"before the signal's own tick ({moment}, position {position})")
             continue
-        out += _late_words(ln["source"], lay.row(n), moment, position)
+        out += _late_words(key, ln["source"], lay.row(n), moment, position)
         if plane_row_text(lay, key, n).split(" | ", 1)[1] not in ln["text"]:
             out.append(f"{ln['source']}: the line is not that stored row")
         if ln["known_at_ns"] != int(lay.known[n]):
@@ -1671,7 +1673,7 @@ def plane_since_rows_check(key, rows, doc, moment, src=None, source=None, masks=
         if prev is not None and r.get("known_at_ns") is not None and (
                 r["known_at_ns"] < prev or (r["known_at_ns"] == prev and doc.get("since_position") is None)):
             out.append(f"{who}: known at {r['known_at_ns']}, not after the previous question's moment {prev}")
-        out += _late_words(who, r.get("row") or {}, moment, position)
+        out += _late_words(key, who, r.get("row") or {}, moment, position)
         m = re.fullmatch(r"plane:(.+):(\d+)", str(who))
         if not m or m.group(1) != key:
             out.append(f"{who}: not an id of layer {key}")

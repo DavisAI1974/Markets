@@ -361,3 +361,39 @@ def test_the_number_of_runs_the_foot_no_longer_gives_is_in_the_afterwards_file(p
         pytest.skip("no markets-data checkout with a graph")
     figures = sp.afterwards_layers(GraphStore(root), "2023-10-02", _last(planes, "2023-10-02")[0])["figures_left_out_of_the_packet"]
     assert figures["number_of_runs_of_this_tape"] == len(figures["runs_of_this_tape"])
+
+
+# ---- K-a: the end times of peak-lives are stored rounded: that alone is no breach, a truly later value still is -------------------
+ASKED = 1696199446623270290          # the nanosecond of a real question of trade day 2023-10-02 (reviewer run 1024)
+
+
+def test_a_rounded_end_time_of_a_peak_life_is_no_breach_and_a_truly_later_value_still_is(planes):
+    import numpy as np
+    day = DAYS[0]
+    _, _, rp = _last(planes, day)
+    position = int(rp.pos[np.flatnonzero(rp.in_day & (rp.recv <= ASKED))[-1]])
+    ps = sp.plane_state(planes, day, ASKED, position)
+    rows = [r for chunk in sp.plane_since_layer(planes, ps, "peak-lives", None, ASKED, position) for r in chunk]
+    rounded = [r for r in rows if r["row"]["end_received_time_ns"] is not None and r["row"]["end_received_time_ns"] > ASKED]
+    assert rounded and all(r["row"]["end_received_time_ns"] - ASKED <= 128 and r["row"]["end_position"] <= position for r in rounded)
+    doc = {"moment_position": position}
+    assert sp.plane_since_rows_check("peak-lives", rows, doc, ASKED) == []
+    commit, groups, _ = sp.plane_catalog(planes, day)
+    lay = sp.plane_layer(planes, commit, "peak-lives", groups["peak-lives"])
+    n = int(rounded[0]["id"].rsplit(":", 1)[1])
+    pk = {"moment_ns": ASKED, "moment_position": position, "plane_ids": {"peak-lives": ps["layers"]["peak-lives"]},
+          "plane_source": {"commit": commit, "layers": {"peak-lives": ps["layers"]["peak-lives"]}},
+          "lines": [{"section": "planes", "source": sp.plane_id("peak-lives", n), "plane": "peak-lives", "plane_row": n,
+                     "known_at_ns": int(lay.known[n]), "text": sp.plane_row_text(lay, "peak-lives", n)}]}
+    assert sp.plane_leak(pk, planes) == []
+    # truly later: the same real row against a tick before its end by more than the rounding, and another time by one nanosecond
+    row = rounded[0]
+    end, known = row["row"]["end_received_time_ns"], row["row"]["known_received_time_ns"]
+    got = sp.plane_since_rows_check("peak-lives", [row], doc, end - 1000)
+    assert any("instant after the moment" in x and "end_received_time_ns" in x for x in got), got
+    got = sp.plane_since_rows_check("peak-lives", [row], doc, known - 1)
+    assert any("instant after the moment" in x and "known_received_time_ns" in x for x in got), got
+    # the comparison as doubles is for this layer's two columns only
+    other = {"id": "plane:rows:0", "known_at_ns": 0, "row": {"end_received_time_ns": end}}
+    got = sp.plane_since_rows_check("rows", [other], {"moment_position": position}, ASKED)
+    assert any("instant after the moment in end_received_time_ns" in x for x in got), got

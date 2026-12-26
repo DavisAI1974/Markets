@@ -161,6 +161,7 @@ ENTRIES = (
     dict(layer='research-trace-first-steps', columns='ALL', kind='end', time='first_step_received_ns', pos='first_step_position', strict=True, via_rows=False, note='',
          shown_by='scout run 236, ../scout-20261124/SCOUT_RUN_236_TICKET_38_UNREAD_LAYERS.md, item 9: root/research_trace.py:160, :176-177; strict: the by-time read stands on the last trade of its nanosecond (docstring :8-11, :162-177), so the row is placed only strictly before the nanosecond of the signal (reviewer run 286, F1)'),
     dict(layer='peak-lives', columns='ALL', kind='end', time=None, pos=('known_position', 'end_position'), strict=False, via_rows=True, note='the later of the two places on the tape; the stored end times are rounded (up to 128 ns, reviewer run 1024) and place nothing',
+         rounded=('begin_received_time_ns', 'end_received_time_ns'),
          shown_by='scout run 236, ../scout-20261124/SCOUT_RUN_236_TICKET_38_UNREAD_LAYERS.md, item 11: markets-data desktop-peak-lives-on-clock-20261117/lives.py:30-54, :66 (written by a Desktop program, not by root/): for a 20-second peak the end is later than the known time, for a no-window peak earlier'),
     dict(layer='native-episodes', columns='ALL', kind='end', time='emitted_at_recv_ns', pos=None, strict=True, via_rows=False, note='',
          shown_by='scout run 236, ../scout-20261124/SCOUT_RUN_236_TICKET_38_UNREAD_LAYERS.md, item 12: root/dipole_peaks.py:169-185: emitted_at_recv_ns is the instant a line was written'),
