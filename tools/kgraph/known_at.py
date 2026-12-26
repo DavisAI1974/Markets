@@ -744,7 +744,7 @@ ENTRIES += tuple(e for layer, kind, time, pos, via_rows, names_, shown, why in _
     dict(layer=layer, columns={'names': names_}, kind=kind, time=time, pos=pos, strict=False, via_rows=via_rows, note='', shown_by=shown),
     dict(layer=layer, columns={'except_names': names_}, kind='afterwards', time=None, pos=None, strict=False, via_rows=False, note='', shown_by=why)))
 
-# R3: every one of its 114 columns reads nothing past its tick (builder run 1010; a reviewer confirms before anything is placed)
+# R3: every one of its 114 columns reads nothing past its tick (builder run 1010; the table's line says how far a reviewer read it)
 ENTRIES += (dict(layer='calc-rules_say', columns='ALL', kind='tick', time='received_time_ns', pos='position_on_tape', strict=False, via_rows=False, note='',
                  shown_by='every one of the 114 columns is made from this tick and what came before it: tools/decider/rules_say.py:89-176 with paper_platform/inputs.py:65-102, cl_rules_from_files.py, cl_facts.py, rulebook.py, fed in place order by tools/decider/row_feed.py:167-189; column by column in r3-rules-say-columns.csv of builder run 1010. Reviewer run 1018 (2026-12-25) read 8 lines of builder run 1010 by eye and the rest through the module'),)
 
