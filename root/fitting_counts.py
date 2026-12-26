@@ -87,14 +87,18 @@ NO_SIZE = [SF.EVERY] + [f"{s}_weighted" for s in SF.STANDINGS]       # the count
 
 def columns_of(path: Path) -> tuple:
     """A stored table as columns: a number column as float64 (empty: nan), a column of words or of true and false as words
-    (empty: 'empty'); the columns that hold lists are named apart."""
+    (empty: 'empty'); the columns that hold lists are named apart. A column that is empty on every line of a trade day is
+    stored with no type of its own (2023-10-03: the count turning at one tenth of one standing on the starts; 2023-10-17: at
+    five): it is read as a number column that no line holds, so every line stands in its group 'empty'."""
     import pyarrow as pa
     import pyarrow.parquet as pq
     table, out, lists = pq.read_table(path), {}, []
     for name in table.column_names:
         column = table.column(name)
         kind = column.type
-        if pa.types.is_integer(kind) or pa.types.is_floating(kind):
+        if pa.types.is_null(kind):
+            out[name] = np.full(table.num_rows, np.nan)
+        elif pa.types.is_integer(kind) or pa.types.is_floating(kind):
             out[name] = np.array(column.to_numpy(), dtype=np.float64)
         elif pa.types.is_boolean(kind):
             out[name] = np.array([EMPTY if v is None else "true" if v else "false" for v in column.to_pylist()], dtype=object)
