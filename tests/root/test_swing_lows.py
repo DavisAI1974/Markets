@@ -213,6 +213,7 @@ def test_the_families_by_plain_walks_back_and_plain_counts(made):
         assert c["seconds_left_in_the_trade_day"][n] == (closes - c["began_received_ns"][n]) / NS > 0
     # the second table: every candidate's low, level, first break and exchange event
     on_candidate_level, on_break, came_over = collections.Counter(), collections.Counter(), collections.defaultdict(list)
+    seen_why = collections.Counter()
     expected = []
     for n in range(len(kin["candidate_line"])):
         sd, k, low_at = SIGN[kin["direction"][n]], p["place"][kin["print_position_on_tape"][n]], p["place"][kin["low_position_on_tape"][n]]
@@ -225,7 +226,10 @@ def test_the_families_by_plain_walks_back_and_plain_counts(made):
         broke = made["way"][sd]["prints"].first_below(k + 1, low)
         assert all(sd * v >= low for v in steps[low_at:k + 1])                 # the low is the low up to the candidate
         low_line = line_of.get((first, sd))
-        expected.append((low_line, None if low_line is not None else SL.NO_LOW, p["position"][root],
+        why = (None if low_line is not None else "its low is the trade day's opening stay: no print stood before it, so no line of this table is its low"
+               if first == 0 else "price came up into the low the line came out of: no lower print made it, so no line of this table is its low")
+        seen_why[why] += 1
+        expected.append((low_line, why, p["position"][root],
                          p["position"][broke] if broke < len(steps) else None, rows["exchange_event"][rows["at"][made["step3"]["row_position_on_tape"][n]]]))
         on_candidate_level[(sd, root)] += 1
         if broke < len(steps):
@@ -244,6 +248,7 @@ def test_the_families_by_plain_walks_back_and_plain_counts(made):
         seen["on no low"] += low_line is None
         seen["more than one on a break"] += broke is not None and on_break[(sd, p["place"][broke])] > 1
     assert seen["on no low"] > 100 and seen["more than one on a break"] > 1000
+    assert len(seen_why) == 3 and 1 <= min(seen_why.values()) <= 4 and seen["on no low"] == sum(n for why, n in seen_why.items() if why is not None)
     for n in range(lows):
         mine = came_over.get(n, [])
         far = max(mine, key=lambda m: (kin["steps_from_the_low"][m], -m), default=None)
@@ -276,7 +281,7 @@ def test_the_level_at_the_end_of_the_lows_own_event_by_the_gates_rows(made):
         while last + 1 < total and event[last + 1] == event[i]:
             last += 1
         assert rows["ends_exchange_event"][last] and not any(rows["ends_exchange_event"][first:last])
-        # where the print stood: the book on its own row, before that trade took from it
+        # where the print stood: the book on its own row, before its event's trades took from it
         o, x = mirrored(own, i), mirrored(other, i)
         stood = ("a side of the book was empty" if o is None or x is None else "at the own-side quote" if low == o else "beyond the own-side quote"
                  if low < o else "inside the gap" if low < x else "at the other-side quote" if low == x else "beyond the other-side quote")
@@ -287,7 +292,9 @@ def test_the_level_at_the_end_of_the_lows_own_event_by_the_gates_rows(made):
         printed = sum(rows["size"][j] for j in range(first, last + 1) if action[j] == "T" and sd * rows["price"][j] // UNIT == low)
         inside = any(action[j] == "T" and sd * rows["price"][j] // UNIT < low for j in range(i + 1, last + 1))
         o, x = mirrored(own, last), mirrored(other, last)
-        word = "broke inside the event" if inside else "no own-side quote" if o is None else "still standing" if o >= low else "level gone"
+        was_own_side = stood in ("at the own-side quote", "beyond the own-side quote")        # the low's price was an own-side level at the print
+        word = ("broke inside the event" if inside else "no own-side quote" if o is None else "still standing" if o >= low
+                else "level gone" if was_own_side else "no own-side level at the print")
         size, orders = line_there(o, low, rows[own + "_size"][last], rows[own + "_orders"][last])
         dollars = lambda v: None if v is None else v / 10 ** 9
         assert (c["level_size_printed_in_the_event"][n], c["event_end_position_on_tape"][n], c["event_end_received_ns"][n], c["settled_best_bid"][n],
@@ -316,7 +323,8 @@ def test_the_level_at_the_end_of_the_lows_own_event_by_the_gates_rows(made):
                 c["own_quote_steps_before_the_next_print"][n], c["level_size_before_the_next_print"][n], c["level_orders_before_the_next_print"][n]) == \
             (rows["position"][j], rows["position"][before], rows["received_time_ns"][before], None if o is None else o - low, size, orders), n
         seen["something came between"] += before > last
-    assert min(seen["broke inside the event"], seen["still standing"], seen["level gone"], seen["something came between"]) > 50
+    assert min(seen["broke inside the event"], seen["still standing"], seen["level gone"], seen["no own-side level at the print"],
+               seen["something came between"]) > 50
     assert seen["beyond the own-side quote"] > 50 and seen["at the own-side quote"] > 5000
 
 
@@ -438,25 +446,46 @@ def went(pairs: list) -> dict:
     return out
 
 
-def record(c: dict, lines: list, prefix: str, start: str) -> dict:
-    """One start and bail level's record over the lines `lines` of the table, counted from the table's own columns."""
+def readings(c: dict, given: list, prefix: str, start: str) -> dict:
+    """The three readings of one start and bail level over the lines `given`, counted from the table's own columns."""
     low = start == "at_the_low"
-    given = [n for n in lines if low or c[f"{start}_given"][n]]
     where = {n: 0 if low else c[f"{start}_steps_from_the_low"][n] for n in given}
     quote = {n: c["settled_own_quote_steps_from_the_low" if low else f"{start}_settled_own_quote_steps_from_the_low"][n] for n in given}
     level = {n: c[f"{prefix}_bail_level_steps_from_the_low"][n] for n in given}
     by_print = [(where[n] - level[n] + 1, c[f"{prefix}_print_best_steps_from_the_low"][n] - where[n]) for n in given]
     stood = [n for n in given if quote[n] is not None and quote[n] >= level[n]]
     cross = [n for n in given if quote[n] is not None and c[f"{prefix}_quote_best_steps_before_the_print_bail"][n] is not None]
+    rose = lambda group: {str(k): len([n for n in group if c[f"{prefix}_quote_best_steps_before_the_print_bail"][n] - quote[n] >= k]) for k in SL.READ_AT}
+    same = [n for n in cross if quote[n] >= level[n]]
     return dict(
-        lows=len(lines), gave_the_start=len(given), never_gave_it=len(lines) - len(given), by_the_print_with_the_print_bail=went(by_print),
+        by_the_print_with_the_print_bail=went(by_print),
         at_the_settled_quote_with_the_quote_bail=dict(
             no_own_side_quote_at_the_start=len([n for n in given if quote[n] is None]),
             the_quote_already_stood_below_the_bail_level=len([n for n in given if quote[n] is not None and quote[n] < level[n]]),
             **went([(quote[n] - level[n] + 1, c[f"{prefix}_quote_best_steps_from_the_low"][n] - quote[n]) for n in stood])),
         at_the_settled_quote_with_the_print_bail=dict(
-            no_event_ended_before_the_print_bail_or_no_quote=len(given) - len(cross), starts=len(cross),
-            went_at_least={str(k): len([n for n in cross if c[f"{prefix}_quote_best_steps_before_the_print_bail"][n] - quote[n] >= k]) for k in SL.READ_AT}))
+            no_event_ended_before_the_print_bail_or_no_quote=len(given) - len(cross), starts=len(cross), went_at_least=rose(cross),
+            of_them_the_quote_already_stood_below_the_bail_level=len(cross) - len(same),
+            the_starts_whose_quote_stood_at_or_above_the_bail_level=dict(starts=len(same), went_at_least=rose(same))))
+
+
+def record(c: dict, lines: list, prefix: str, start: str) -> dict:
+    """One start and bail level's record over the lines `lines` of the table (one way): by lows, and with every distinct
+    start print and bail PRICE counted once (the earliest low of each). The bail's price is found here from the start
+    print's own place and the level's price, in the tape's own price steps."""
+    low = start == "at_the_low"
+    given = [n for n in lines if low or c[f"{start}_given"][n]]
+    first_of, lows_on = {}, collections.Counter()
+    for n in given:
+        sign = SIGN[c["direction"][n]]
+        bail_price = int(round(c["low_price"][n] * PS.STEPS_PER_DOLLAR)) + sign * c[f"{prefix}_bail_level_steps_from_the_low"][n]     # in price steps, not mirrored
+        moment = (c["print_position_on_tape" if low else f"{start}_position_on_tape"][n], bail_price)
+        first_of.setdefault(moment, n)
+        lows_on[moment] += 1
+    return dict(lows=len(lines), gave_the_start=len(given), never_gave_it=len(lines) - len(given), **readings(c, given, prefix, start),
+                counted_once_for_each_start_print_and_bail_level=dict(
+                    distinct_start_prints_and_bail_levels=len(first_of), the_most_lows_on_one=max(lows_on.values(), default=0),
+                    **readings(c, sorted(first_of.values()), prefix, start)))
 
 
 @there
@@ -532,6 +561,13 @@ def test_every_column_says_when_it_is_known_and_the_counts_are_the_tables_own(ma
 
 @there
 def test_with_the_tape_cut_at_an_events_end_everything_known_up_to_the_cut_is_the_same(made):
+    """WHAT THIS SHOWS: with the tape cut at ONE event's end, the program's own making on the cut tape gives the same value in
+    every column whose moment lies at or before the cut. WHAT IT DOES NOT: the cut is at an event's end (the program refuses
+    a tape cut inside an event), so every low up to the cut has its whole event and this test cannot tell 'at the low's
+    tick' from 'at its event's end', nor a start's tick from its settled moment. THAT IS HELD BY THE OTHER TESTS, each a
+    second method that reads nothing later: the families by walks BACK from the print and counts made in tape order; where
+    the print stood and the sizes before it from the print's own row alone; each start by a walk that stops at the start's
+    own print. One cut; the second table, and the columns known only afterwards, are not made on a cut tape."""
     c = made["c"]
     s = LR.stored(ROWS, DAY)
     r = SL.stored_rows(ROWS, TRADE_DAY)

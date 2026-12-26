@@ -16,16 +16,20 @@ TWO READINGS OF PRICE, SIDE BY SIDE.
   FROM PRINT TO PRINT: the trade prints. A low prints at the bid and a rise prints at the ask, so a print can cross the
   quote without the quote moving.
   AT THE SETTLED QUOTE: the best bid and ask on THE LAST ROW OF AN EXCHANGE EVENT, the book after the whole event (the
-  stored rows' `ends_exchange_event`). THE ROW OF A TRADE SHOWS THE BOOK BEFORE THAT TRADE TOOK FROM IT, so the quote
-  on a trade's own row is one trade old; no reading "at the quote" here is made inside an event. THE OWN-SIDE QUOTE is
+  stored rows' `ends_exchange_event`). THE ROW OF A TRADE SHOWS THE BOOK BEFORE ITS EVENT'S TRADES TOOK FROM IT (a later
+  trade of the same event still shows the book before the event), so the quote on a trade's own row is stale and the
+  quote on a row between is neither the one before nor the one after; no reading "at the quote" here is made inside an
+  event. THE OWN-SIDE QUOTE is
   the side a trade the low's way would be closed at by taking (the bid for a buy at a low, the ask for a sell at a
   high); THE OTHER-SIDE QUOTE is the side it would be opened at by taking. NO FILL IS ASSUMED: which side a trade is
   opened or closed at is not said here; both quotes are on every line.
 
 THE LEVEL AT THE END OF THE LOW'S OWN EVENT (known at that event's last row): 'broke inside the event' (a print below
-the low in the same event), 'still standing' (the own-side quote at or above the low), 'level gone' (it stands below
-the low), 'no own-side quote'. Beside it, what stood at the low's price on the own side: before the print, what the
-event's trades printed there, at the event's end, and at the last event's end before the next print.
+the low in the same event), 'still standing' (the own-side quote at or above the low), 'level gone' (the low printed at
+or beyond the own-side quote, and the own-side quote stands below the low), 'no own-side level at the print' (the low
+printed inside the gap or at the other-side quote, so its price was not an own-side level, and the own-side quote
+stands below it), 'no own-side quote'. Beside it, what stood at the low's price on the own side: before the print,
+what the event's trades printed there, at the event's end, and at the last event's end before the next print.
 
 FOUR STARTS ON EVERY LOW, each with where it stood and what came (no fixed count of ticks, trades or seconds in any):
   at_the_low   the low's own print.
@@ -45,7 +49,9 @@ steps up and down alike reaches k steps up before the bail on room in (room + k)
 THE FAMILIES (so one moment is never counted as many): the low; THE LEVEL (the lows of one way at one price with no
 print below it between them); THE FIRST BREAK (the lows of one level share it, and one print can be the first break of
 several levels where price fell through them at once); the exchange event; and for every candidate of step 3's table
-the low, the level and the first break it stands on (the second table).
+the low, the level and the first break it stands on (the second table). A START THAT WAITS CAN BE ONE PRINT FOR
+SEVERAL LOWS: the receipt lays each start's record once for every low and once for every distinct start print and
+bail level.
 
 WHEN A COLUMN IS KNOWN is on every column of the receipt. The tables lie in `afterwards/` and are never handed to a
 decider as they are. The dipole is the stored 60-second line and the exhaustion the stored 20-second line; no line is
@@ -82,7 +88,7 @@ ROW_COLUMNS = ["position_on_tape", "received_time_ns", "exchange_event", "ends_e
                "best_bid", "best_ask", "best_bid_size", "best_bid_orders", "best_ask_size", "best_ask_orders"]
 STEP_3_COLUMNS = ["candidate", "direction", "line", "hump", "began_received_ns", "began_by", "print_position_on_tape", "row_position_on_tape",
                   "low_price", "low_position_on_tape", "steps_from_the_low", "seconds_fell", "line20_stands", "line60_stands"]
-LEVEL_WORDS = ("broke inside the event", "still standing", "level gone", "no own-side quote")
+LEVEL_WORDS = ("broke inside the event", "still standing", "level gone", "no own-side level at the print", "no own-side quote")
 PRINT_STOOD = ("at the own-side quote", "beyond the own-side quote", "inside the gap", "at the other-side quote",
                "beyond the other-side quote", "a side of the book was empty")
 READ_AT = (1, 2, 5, 10, 20)                            # GROUPED ONLY TO BE READ: every amount is in the table
@@ -97,12 +103,16 @@ START_WORDS = dict(
            "low, then a print above that highest print: the start is that print), before the low broke",
     back="BACK: back over after a break (the low broke, and price printed back at or above the low: the start is that print)")
 NO_LOW = "price came up into the low the line came out of: no lower print made it, so no line of this table is its low"
+NO_LOW_OPENING = "its low is the trade day's opening stay: no print stood before it, so no line of this table is its low"
 
 AT_THE_ENTRY = "at the low's own tick: nothing of the tape later than the low's print is in it"
 AT_THE_EVENT_END = "at the last row of the low's own exchange event: nothing of the tape later than that row is in it"
-AT_THE_NEXT_PRINT = "at the last event's end before the next print's event: nothing of the tape later than that row is in it"
+AT_THE_NEXT_PRINT = ("at the next print's own tick: the row read is the last event's end before that print's event, and that no print came "
+                     "sooner is known only when that print comes (nothing of the tape later than that print's tick is in it)")
 AT_THE_START = ("at the start's own tick: nothing of the tape later than the start's print is in it (that the low NEVER gave the "
-                "start is known only when the low has broken or the trade day has ended: ONLY `<start>_given` says whether it did)")
+                "start is known only afterwards: for `above` and `higher` when the low has broken or the trade day has ended, for `back` "
+                "only when the trade day has ended, since a broken low can be come back over at any later time. ONLY `<start>_given` says "
+                "whether it did)")
 AT_THE_START_SETTLED = "at the last row of the start print's exchange event: nothing of the tape later than that row is in it"
 AT_ITS_TICK = "at its own tick where it came; that it did NOT come is known only at the trade day's end"
 AT_ITS_EVENT_END = "at the last row of its own exchange event where it came; that it did NOT come is known only at the trade day's end"
@@ -111,8 +121,9 @@ A_KEY = "only when the trade day is over: a key or a count across the trade day,
 
 OWN = [   # (name, what, known)
     ("trade_day", "the trade day", AT_THE_ENTRY),
-    ("low_line", "the line's number in step 3's table (afterwards/swing-candidates/) and in step 5's (afterwards/swing-bails/), from 0: "
-                 "its `candidate_line` there. EVERYTHING ELSE THAT STOOD AT THE LOW is that line's columns, not copied here", A_KEY),
+    ("low_line", "A KEY, NEVER A READING: the line's number in step 3's table (afterwards/swing-candidates/) and in step 5's "
+                 "(afterwards/swing-bails/), from 0: its `candidate_line` there. The lows are numbered in tape order, so the number itself "
+                 "holds nothing later than the low's tick. EVERYTHING ELSE THAT STOOD AT THE LOW is that line's columns, not copied here", AT_THE_ENTRY),
     ("direction", "up: a low, bought; down: a high, sold (the same trade turned over)", AT_THE_ENTRY),
     ("print_position_on_tape", "the low's own print", AT_THE_ENTRY),
     ("print_number", "that print's number among the trade day's prints, from 0", AT_THE_ENTRY),
@@ -135,14 +146,16 @@ OWN = [   # (name, what, known)
     ("furthest_entry_steps_from_the_low", "the furthest entry among the candidates that stand on this low, in price steps from the low "
                                           "(0: the low itself is the only or the furthest entry)", A_KEY),
     ("furthest_entry_candidate_line", "that candidate's line in step 3's table (the low's own line where it is the furthest)", A_KEY),
-    ("print_stood", "where the low's print stood against the quote on its own row (the book before that trade took from it): "
+    ("print_stood", "where the low's print stood against the quote on its own row (the book before its event's trades took from it): "
                     + "; ".join(repr(w) for w in PRINT_STOOD), AT_THE_ENTRY),
     ("own_quote_size_before_the_print", "the size at the best own-side quote on the print's own row", AT_THE_ENTRY),
     ("other_quote_size_before_the_print", "the size at the best other-side quote on the print's own row", AT_THE_ENTRY),
     ("level_size_before_the_print", "WHAT STOOD AT THE LOW'S PRICE on the own side before the print: the size there, where the print "
                                     "stood at the own-side quote (empty elsewhere)", AT_THE_ENTRY),
     ("level_orders_before_the_print", "the orders in that line, read the same way", AT_THE_ENTRY),
-    ("level_size_printed_in_the_event", "the size the low's own event printed at the low's price (the low's print among them)", AT_THE_EVENT_END),
+    ("level_size_printed_in_the_event", "the size the low's own event printed at the low's price (the low's print among them). IT IS NOT "
+                                        "ALWAYS SIZE TAKEN FROM THE OWN-SIDE LINE THERE: a print at the low's price can leave that line as it "
+                                        "was", AT_THE_EVENT_END),
     ("event_end_position_on_tape", "THE SETTLED MOMENT: the last row of the low's own exchange event", AT_THE_EVENT_END),
     ("event_end_received_ns", "that row's received time", AT_THE_EVENT_END),
     ("settled_best_bid", "the best bid on that row, dollars: the book after the whole event", AT_THE_EVENT_END),
@@ -150,10 +163,15 @@ OWN = [   # (name, what, known)
     ("settled_own_quote_steps_from_the_low", "the own-side quote on that row, in price steps from the low (0: it stands at the low; "
                                              "below zero: the level is gone; empty: no own-side quote)", AT_THE_EVENT_END),
     ("settled_other_quote_steps_from_the_low", "the other-side quote on that row, in price steps from the low", AT_THE_EVENT_END),
-    ("level_at_the_event_end", "THE LEVEL AT THE END OF THE LOW'S OWN EVENT: " + "; ".join(repr(w) for w in LEVEL_WORDS), AT_THE_EVENT_END),
+    ("level_at_the_event_end", "THE LEVEL AT THE END OF THE LOW'S OWN EVENT: " + "; ".join(repr(w) for w in LEVEL_WORDS) + ". 'level gone' is "
+                               "said only where the low printed at or beyond the own-side quote (`print_stood`); where it printed inside the "
+                               "gap or at the other-side quote and the own-side quote stands below it, its price was not an own-side level: "
+                               "'no own-side level at the print'. 'still standing' is the own-side quote AT OR ABOVE the low, whatever stood "
+                               "before", AT_THE_EVENT_END),
     ("level_size_at_the_event_end", "the size at the low's price on the own side on that row: the best own-side size where the "
-                                    "own-side quote stands at the low, 0 where it stands below the low, empty where it stands above "
-                                    "the low or there is none", AT_THE_EVENT_END),
+                                    "own-side quote stands at the low, 0 where it stands below the low (NOTHING STANDS THERE: under 'no "
+                                    "own-side level at the print' nothing stood there before either, so 0 is not 'taken'), empty where it "
+                                    "stands above the low or there is none", AT_THE_EVENT_END),
     ("level_orders_at_the_event_end", "the orders in that line, read the same way", AT_THE_EVENT_END),
     ("next_print_position_on_tape", "the first print after the low's own event (empty: none)", AT_THE_NEXT_PRINT),
     ("before_the_next_print_position_on_tape", "the last event's end before that print's event (the low's own event's end where "
@@ -235,7 +253,7 @@ FAMILY_COLUMNS = [
     ("low_line", "THE FAMILY, LOW: the line of the lows table this candidate stands on: itself for 'a new price'; for 'a line came "
                  "over' the low whose own print, or a print that follows it at the same price with no other price between, is the "
                  "candidate's `low_position_on_tape` (empty: see `why_no_low_line`)", AT_THE_ENTRY),
-    ("why_no_low_line", "where `low_line` is empty: " + NO_LOW, AT_THE_ENTRY),
+    ("why_no_low_line", "where `low_line` is empty, one of: " + repr(NO_LOW) + "; " + repr(NO_LOW_OPENING), AT_THE_ENTRY),
     ("level_first_position_on_tape", "THE FAMILY, LEVEL: the first print at the low's price since price last printed below it", AT_THE_ENTRY),
     ("candidates_on_this_level", "how many candidates of its way stand on that level", A_KEY),
     ("print_break_position_on_tape", "THE FAMILY, FIRST BREAK: the first print after the candidate below its low (empty: none by the "
@@ -414,12 +432,13 @@ def lows(day: str, s: dict, r: dict, opens: int, closes: int) -> list:
         touches[(root, sd)] = touches.get((root, sd), 0) + 1
         f.update(exchange_event=event, place_in_the_event=in_event[(event, sd)], level_line=first_of_level[(root, sd)], touch=touches[(root, sd)],
                  _event=(event, sd), _level=(root, sd))
-        # what stood at the low's price before the print: the book on the print's own row, before that trade took from it
+        # what stood at the low's price before the print: the book on the print's own row, before its event's trades took from it
         i = int(row[k])
         own0, other0 = w["own_on_row"][i], w["other_on_row"][i]
         stood = (PRINT_STOOD[5] if np.isnan(own0) or np.isnan(other0) else PRINT_STOOD[0] if low == own0 else PRINT_STOOD[1] if low < own0
                  else PRINT_STOOD[2] if low < other0 else PRINT_STOOD[3] if low == other0 else PRINT_STOOD[4])
         at_the_quote = stood == PRINT_STOOD[0]
+        on_own_side = stood in PRINT_STOOD[:2]              # the low's price was an own-side level: the print stood at or beyond the own-side quote
         f.update(print_stood=stood, own_quote_size_before_the_print=_whole(w["own_size"][i]), other_quote_size_before_the_print=_whole(w["other_size"][i]),
                  level_size_before_the_print=_whole(w["own_size"][i]) if at_the_quote else None,
                  level_orders_before_the_print=_whole(w["own_orders"][i]) if at_the_quote else None)
@@ -438,7 +457,8 @@ def lows(day: str, s: dict, r: dict, opens: int, closes: int) -> list:
                  settled_best_ask=None if np.isnan(r["best_ask"][last]) else float(r["best_ask"][last]) / PS.STEPS_PER_DOLLAR,
                  settled_own_quote_steps_from_the_low=None if np.isnan(own_e) else int(own_e) - low,
                  settled_other_quote_steps_from_the_low=None if np.isnan(other_e) else int(other_e) - low,
-                 level_at_the_event_end=LEVEL_WORDS[0] if inside else LEVEL_WORDS[3] if np.isnan(own_e) else LEVEL_WORDS[1] if own_e >= low else LEVEL_WORDS[2],
+                 level_at_the_event_end=(LEVEL_WORDS[0] if inside else LEVEL_WORDS[4] if np.isnan(own_e) else LEVEL_WORDS[1] if own_e >= low
+                                         else LEVEL_WORDS[2] if on_own_side else LEVEL_WORDS[3]),
                  level_size_at_the_event_end=size, level_orders_at_the_event_end=orders)
         # what came back or went before anyone traded again
         t = int(np.searchsorted(trade_rows, last, "right"))                   # the first trade row after the event
@@ -520,7 +540,7 @@ def families(day: str, s: dict, r: dict, made: list, step3: dict) -> list:
                  exchange_event=row_event(step3["row_position_on_tape"][number]), _level=(direction, root),
                  _break=(direction, broke) if broke < len(steps) else None)
         if f["low_line"] is None:
-            f["why_no_low_line"] = NO_LOW
+            f["why_no_low_line"] = NO_LOW_OPENING if first == 0 else NO_LOW
         if number < len(made):
             checks.need(f["low_line"] == number and made[number]["print_position_on_tape"] == f["print_position_on_tape"]
                         and made[number]["direction"] == direction, "a low of this table is not its own line of step 3's table")
@@ -550,28 +570,50 @@ def _went(pairs: list) -> dict:
                 a_price_with_no_lean={str(k): round(sum(room / (room + k) for room, _ in pairs), 1) for k in READ_AT})
 
 
-def _record(lines: list, prefix: str, start: str) -> dict:
-    """One start and bail level's record over `lines`: by the print with the print bail, at the settled quote with the
-    quote bail, and at the settled quote with the print bail. How far is counted FROM THE START (its print, or its
-    settled own-side quote), the room from there down to the bail."""
+def _readings(given: list, prefix: str, start: str) -> dict:
+    """The three readings of one start and bail level over the lines `given` (each of them gave the start). How far is
+    counted FROM THE START (its print, or its settled own-side quote), the room from there down to the first price that
+    bails."""
     key = lambda name: f"{prefix}_{name}"
-    given = [f for f in lines if start == "at_the_low" or f[f"{start}_given"]]
     where = (lambda f: 0) if start == "at_the_low" else (lambda f: f[f"{start}_steps_from_the_low"])
     quote = (lambda f: f["settled_own_quote_steps_from_the_low"]) if start == "at_the_low" else (lambda f: f[f"{start}_settled_own_quote_steps_from_the_low"])
     level = lambda f: f[key("bail_level_steps_from_the_low")]
     stood = [f for f in given if quote(f) is not None and quote(f) >= level(f)]
+    for f in stood:
+        checks.need(f[key("quote_best_steps_from_the_low")] is not None,
+                    f"line {f['low_line']}: the own-side quote stood at or above the bail level of `{prefix}` at the start's settled moment, yet no highest quote is on the line")
     read = [f for f in given if quote(f) is not None and f[key("quote_best_steps_before_the_print_bail")] is not None]
+    rose = lambda group: {str(k): sum(1 for f in group if f[key("quote_best_steps_before_the_print_bail")] - quote(f) >= k) for k in READ_AT}
+    same = [f for f in read if quote(f) >= level(f)]
     return dict(
-        lows=len(lines), gave_the_start=len(given), never_gave_it=len(lines) - len(given),
         by_the_print_with_the_print_bail=_went([(where(f) - level(f) + 1, f[key("print_best_steps_from_the_low")] - where(f)) for f in given]),
         at_the_settled_quote_with_the_quote_bail=dict(
             no_own_side_quote_at_the_start=sum(1 for f in given if quote(f) is None),
             the_quote_already_stood_below_the_bail_level=sum(1 for f in given if quote(f) is not None and quote(f) < level(f)),
             **_went([(quote(f) - level(f) + 1, f[key("quote_best_steps_from_the_low")] - quote(f)) for f in stood])),
         at_the_settled_quote_with_the_print_bail=dict(
-            no_event_ended_before_the_print_bail_or_no_quote=len(given) - len(read),
-            starts=len(read), went_at_least={str(k): sum(1 for f in read if f[key("quote_best_steps_before_the_print_bail")] - quote(f) >= k)
-                                            for k in READ_AT}))
+            no_event_ended_before_the_print_bail_or_no_quote=len(given) - len(read), starts=len(read), went_at_least=rose(read),
+            of_them_the_quote_already_stood_below_the_bail_level=len(read) - len(same),
+            the_starts_whose_quote_stood_at_or_above_the_bail_level=dict(starts=len(same), went_at_least=rose(same))))
+
+
+def _record(lines: list, prefix: str, start: str) -> dict:
+    """One start and bail level's record over `lines` (lines of ONE way), laid twice: once for every low that gave the
+    start, and once for every DISTINCT START PRINT AND BAIL LEVEL (several lows can give one start: the lows of one
+    level, and lows at different prices whose start is the same print; such lows share everything that came after it,
+    so the earliest of them stands for all)."""
+    given = [f for f in lines if start == "at_the_low" or f[f"{start}_given"]]
+    once, shared = {}, {}
+    for f in given:
+        sd = PS.WAYS[f["direction"]]
+        moment = (f["print_number"] if start == "at_the_low" else f[f"{start}_print_number"],
+                  sd * int(round(f["low_price"] * PS.STEPS_PER_DOLLAR)) + f[f"{prefix}_bail_level_steps_from_the_low"])
+        once.setdefault(moment, f)
+        shared[moment] = shared.get(moment, 0) + 1
+    return dict(lows=len(lines), gave_the_start=len(given), never_gave_it=len(lines) - len(given), **_readings(given, prefix, start),
+                counted_once_for_each_start_print_and_bail_level=dict(
+                    distinct_start_prints_and_bail_levels=len(once), the_most_lows_on_one=max(shared.values(), default=0),
+                    **_readings(list(once.values()), prefix, start)))
 
 
 def thirds(lines: list, amount) -> list:
@@ -638,9 +680,19 @@ HOW_THE_COUNTS_ARE_NAMED = {
     "the cells": "each way its own (the trade day is the file's); nothing is summed across ways or trade days, averaged or ranked",
     "went_at_least": "how many starts went at least 1, 2, 5, 10, 20 price steps FROM THE START before the bail: GROUPED ONLY TO BE READ; "
                      "every amount is in the table, and no distance is a line drawn for a trade",
-    "a_price_with_no_lean": "TO READ BESIDE, NEVER A GATE: for each start its own room (the steps from the start down to the first price "
-                            "that bails), the sum of room in (room + k): how many of the same starts a price that steps up and down alike "
-                            "would take k steps up before the bail. It says nothing of any single low",
+    "a_price_with_no_lean": "TO READ BESIDE, NEVER A GATE AND NEVER A TEST: for each start its own room (the steps from the start down to "
+                            "the first price that bails), the sum of room in (room + k): how many of the same starts a price that moves ONE "
+                            "STEP AT A TIME, up and down alike, would take k steps up before the bail. PRINTS AND QUOTES DO NOT MOVE ONE STEP "
+                            "AT A TIME: a first break can print two or more steps below the low and a quote bail can land deeper still. A LOW "
+                            "PRINTS MOSTLY AT THE BID AND A RISE AT THE ASK, so a one-step rise of the prints can be the quote's gap being "
+                            "crossed with the quote unmoved. A start still open at the trade day's end is counted with what it had reached "
+                            "by then. It says nothing of any single low",
+    "counted_once_for_each_start_print_and_bail_level": "ONE START PRINT CAN BE THE START OF SEVERAL LOWS (the lows of one level; lows at "
+                                                        "different prices whose `higher` or `back` start is the same print): such lows "
+                                                        "share everything that came after it. Beside each record by lows the same record is "
+                                                        "laid with every distinct start print and bail level counted ONCE (the earliest low "
+                                                        "of each stands for all). The two can differ, and neither is over the other: one "
+                                                        "says what the lows met, the other what the distinct moments gave",
     "by_the_print_with_the_print_bail": "from print to print: how far the highest print before the print bail stands above the start's "
                                         "print; the room is from the start's print down to the first print price below the bail level",
     "at_the_settled_quote_with_the_quote_bail": "the own-side quote at events' ends: how far its highest before the quote bail stands above "
@@ -649,13 +701,21 @@ HOW_THE_COUNTS_ARE_NAMED = {
                                                 "the bail level. IT IS THE OWN-SIDE QUOTE'S RISE: a trade opened by taking at the other-side "
                                                 "quote stands lower by the gap at the start, which is on every line",
     "at_the_settled_quote_with_the_print_bail": "the same rise of the own-side quote, up to the last event's end before the print bail's "
-                                                "event. No price with no lean is laid beside it: the bail is a print and the reading a quote",
+                                                "event. No price with no lean is laid beside it: the bail is a print and the reading a quote. "
+                                                "IT HOLDS MORE STARTS THAN THE QUOTE-BAIL RECORD: the starts whose own-side quote ALREADY stood "
+                                                "below the bail level at the settled moment are in it (`of_them_the_quote_already_stood_below_"
+                                                "the_bail_level`) and are left out of the quote-bail record, so the two are not read side by "
+                                                "side as they are: `the_starts_whose_quote_stood_at_or_above_the_bail_level` is the same starts "
+                                                "as the quote-bail record's, with the print bail",
     "the_pieces_of_step_3s_first_look_counted_again": "entry BS-03's first look ((1) the size at the best quote under the candidate, (2) "
                                                       "the seconds of the way in, (3) both lines and the larger size, stacked) was made by "
                                                       "scratch scripts that are not kept; here the same pieces are counted by this checked "
                                                       "program on the lows, at both readings. Three equal groups BY PLACE, equal amounts in "
                                                       "tape order; the size is the best own-side size on the print's own row (the book "
-                                                      "before that trade took from it)",
+                                                      "before its event's trades took from it). THAT LINE IS NOT UNDER THE LOW ON EVERY "
+                                                      "LINE: where the print stood beyond the own-side quote it is above the low, and where "
+                                                      "the print stood inside the gap or at the other-side quote it is below it "
+                                                      "(`print_stood`); the count is named as the first look named it",
 }
 
 
@@ -679,13 +739,14 @@ def run(day, rows_folder, out) -> dict:
     step3 = step_3(rows_folder, day)
     made = lows(day, s, r, opens, closes)
     kin = families(day, s, r, made, step3)
+    pieces = {name: step3[name][:len(made)] for name in ("seconds_fell", "line20_stands", "line60_stands")}
+    counts = counts_of(made, kin, pieces)                   # before a file is written: a table that cannot be counted is not left without its receipt
     out.mkdir(parents=True, exist_ok=True)
     files = {}
     for name, lines, names in ((f"research-swing-lows-{day}.parquet", made, NAMES), (f"research-swing-lows-candidates-{day}.parquet", kin, FAMILY_NAMES)):
         table = pa.table({column: [f[column] for f in lines] for column in names})
         pq.write_table(table, out / name, compression="zstd")
         files[name] = dict(lines=len(lines), columns=table.num_columns, sha256=hashlib.sha256((out / name).read_bytes()).hexdigest())
-    pieces = {name: step3[name][:len(made)] for name in ("seconds_fell", "line20_stands", "line60_stands")}
     receipt = dict(
         what="the bigger swings, step 6, part 1: every low on its own line (every 'a new price' candidate of step 3's table), with the "
              "level at the end of its own exchange event, four starts and their bails, and how far price went by the print and at the "
@@ -699,8 +760,9 @@ def run(day, rows_folder, out) -> dict:
         files=files, columns=[dict(name=n, what=w, known=k) for n, w, k in COLUMNS],
         columns_of_the_candidates_table=[dict(name=n, what=w, known=k) for n, w, k in FAMILY_COLUMNS],
         the_settled_quote="the best bid and ask on the last row of an exchange event: the book after the whole event. THE ROW OF A TRADE "
-                          "SHOWS THE BOOK BEFORE THAT TRADE TOOK FROM IT, so no reading at the quote is made inside an event. An event's "
-                          "end with no own-side quote is no reading: it is neither a bail nor a highest quote",
+                          "SHOWS THE BOOK BEFORE ITS EVENT'S TRADES TOOK FROM IT (a later trade of the same event still shows the book before "
+                          "the event), so no reading at the quote is made inside an event. An event's end with no own-side quote is no "
+                          "reading: it is neither a bail nor a highest quote",
         the_own_side_and_the_other_side="the own-side quote is the side a trade the low's way would be closed at by taking (the bid for a "
                                         "buy at a low, the ask for a sell at a high); the other-side quote the side it would be opened at "
                                         "by taking. NO FILL IS ASSUMED and none is in any figure: which side a trade is opened or closed at "
@@ -713,17 +775,23 @@ def run(day, rows_folder, out) -> dict:
         what_took_the_level_and_what_came_back="the size and orders at the low's price on the own side are read from the best own-side "
                                                "line: before the print, at the event's end and at the last event's end before the next "
                                                "print. They are NET: the size pulled and the size added between two of these moments are "
-                                               "not told apart here (the stored rows' own columns and the refills layer hold each order)",
+                                               "not told apart here (the stored rows' own columns and the refills layer hold each order). "
+                                               "AND WHAT THE EVENT PRINTED AT THE LOW'S PRICE IS NOT ALWAYS WHAT WAS TAKEN FROM THE OWN-SIDE "
+                                               "LINE THERE (reviewer run 1045 counted it on 2023-10-03: of the lows at the own-side quote "
+                                               "most, not all), so the size before the print, less the size printed, against the size at the "
+                                               "event's end is NOT the size pulled or added",
         the_families="the low (`low_line`); the level (`level_line`: the lows of one way at one price with no print below it between "
                      "them); the first break (the lows of one level share it; one print can break several levels at once); the exchange "
                      "event; for every candidate of step 3's table the second table names all of them. THE CANDIDATES ARE NOT SEPARATE "
-                     "TRADES: a count of lines is not a count of separate moments",
+                     "TRADES AND THE LOWS ARE NOT SEPARATE STARTS: a count of lines is not a count of separate moments, and one start "
+                     "print can be the start of several lows (see `counted_once_for_each_start_print_and_bail_level`)",
         not_laid_in_this_part=dict(
             the_exits_when_right="the exit state (entry X-04) and the ride's exit (entry BS-04) are not joined to these starts and bails yet",
             the_three_bails_with_the_lines="step 5's bail 2 and bail 3 (afterwards/swing-bails/, the same line numbers) are not laid again here",
             the_first_looks_of_steps_4_and_5="the figures under 'a first look' in entries BS-04 and BS-05 are not made again here",
+            the_steps_of_the_way_in="entry BS-03's first look (2) also gives the STEPS of the way in (its last sentence): not made again here",
             the_gross_pulled_and_added="see what_took_the_level_and_what_came_back"),
-        how_the_counts_are_named=HOW_THE_COUNTS_ARE_NAMED, counts=counts_of(made, kin, pieces), seconds=round(time.time() - began, 1))
+        how_the_counts_are_named=HOW_THE_COUNTS_ARE_NAMED, counts=counts, seconds=round(time.time() - began, 1))
     (out / f"SWING-LOWS-{day}.json").write_text(json.dumps(receipt, indent=1) + "\n")
     return receipt
 
