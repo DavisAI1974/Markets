@@ -152,7 +152,7 @@ SPLIT.update({
     'research-cases-starts-move-second-step': (12, 85, 0),
     'research-cases-starts-rule-opening': (12, 81, 0),
     'research-cases.csv': (11, 41, 0),
-    'research-steps': (1284, 372, 0),
+    'research-steps': (1270, 386, 0),
 })
 _AFTERWARDS_COLUMNS = {
     'READ-FIRST.txt': 0, 'RESEARCH-STEPS.json.gz': 25, 'RESEARCH_READ_DISPOSITIONS_20231002_WHOLE_TRADE_DAY.csv': 6, 'RESEARCH_READ_LAID_20231002_WHOLE_TRADE_DAY.csv.gz': 9,
@@ -310,8 +310,8 @@ _AFTERWARDS_COLUMNS.update({
     'ends-cells-would-take-rule-CX15': 23, 'n20_digest.csv': 24, 'n20_digest_1_load.py': 0, 'n20_digest_2_lean_and_guard.py': 0, 'outputs-points-4-and-5.sha256': 0,
 })
 SPLIT.update({k: (0, n, 0) for k, n in _AFTERWARDS_COLUMNS.items()})
-TOTALS = (2660, 35739, 17)   # the sums over the 622 layers of trade day 2023-10-02 (one for each layer a name is in)
-DAY_TOTALS = {'2023-10-02': TOTALS, '2023-10-03': (2640, 35666, 17), '2023-10-17': (2660, 39449, 17)}   # each trade day its own
+TOTALS = (2646, 35753, 17)   # the sums over the 622 layers of trade day 2023-10-02 (one for each layer a name is in)
+DAY_TOTALS = {'2023-10-02': TOTALS, '2023-10-03': (2626, 35680, 17), '2023-10-17': (2646, 39463, 17)}   # each trade day its own
 
 
 DAYS = ("2023-10-02", "2023-10-03", "2023-10-17")     # the three research trade days; trade day 2023-10-18 is not opened
@@ -406,7 +406,7 @@ def test_the_columns_in_the_packet_that_are_stored_under_afterwards_are_exactly_
         "research-cases.csv": ["trade_day", "trade", "side", "direction", "onset_position_on_tape", "n03_ticks_cell", "n03_trades_cell",
                                "n03_seconds_cell", "st03_ticks_cell", "st03_trades_cell", "st03_seconds_cell"]}
     long = {"calc-rules_say": (114, "9e38a0209f6f3c7de1ea9f6b3c25344f63ad783d904ac5ba44467cc4b6293814"),
-            "research-steps": (1284, "47cdec8c6f4e570002c800a9cd933575a1110326d86618452de8bca9d818457a")}
+            "research-steps": (1270, "9e3a125c15a8204e65a4a4d891408334675fd5b9f866d8196dacb65cbc4187ab")}
     assert set(got) == set(named) | set(long)
     assert {k: got[k] for k in named} == named
     assert {k: (len(got[k]), _names_sha(got[k])) for k in long} == long

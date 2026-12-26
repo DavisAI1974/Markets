@@ -730,11 +730,7 @@ _IN_PACKET_20261225 = (
         'standing.calc-quote_runs-facts.distance', 'standing.calc-quote_runs-facts.since_run_start_ns', 'standing.calc-quote_runs-facts.since_previous_move_ns',
         'standing.calc-quote_runs-facts.step_back', 'standing.calc-quote_runs-facts.since_furthest_ns', 'standing.calc-quote_runs-facts.gap_now',
         'standing.calc-chain_peaks-facts.peak_high_position', 'standing.calc-chain_peaks-facts.peak_high_received_time_ns', 'standing.calc-chain_peaks-facts.peak_known_position',
-        'standing.calc-chain_peaks-facts.peak_known_received_time_ns', 'standing.calc-chain_peaks-facts.side', 'standing.peak-lives.trade_day', 'standing.peak-lives.kind',
-        'standing.peak-lives.side', 'standing.peak-lives.begin_position', 'standing.peak-lives.high_position', 'standing.peak-lives.known_position',
-        'standing.peak-lives.begin_received_time_ns', 'standing.peak-lives.high_received_time_ns', 'standing.peak-lives.known_received_time_ns',
-        'standing.peak-lives.begin_to_high_ns', 'standing.peak-lives.high_to_known_ns', 'standing.peak-lives.begin_et', 'standing.peak-lives.high_et',
-        'standing.peak-lives.known_et',
+        'standing.calc-chain_peaks-facts.peak_known_received_time_ns', 'standing.calc-chain_peaks-facts.side',
     ), "root/research_steps.py:11-24 (stored values of the step line's own tick) and :174-181, :240-245 (the leakage rule, proved on every value laid in play)",
         'root-rows-20231017:afterwards/research-steps/README.md:11: THE `after.` COLUMNS ARE KNOWN ONLY AFTERWARDS'),
 )
