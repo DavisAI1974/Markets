@@ -121,7 +121,8 @@ CAME = [
     ("steps_dipped_first", "price steps price went back toward the low after the candidate before that furthest print", AFTERWARDS),
     ("low_broken", "true where price printed beyond the low before the trade day ended", AFTERWARDS),
     ("seconds_to_the_break", "seconds from the candidate to the first print beyond the low", AFTERWARDS),
-    ("low_is_swing", "the swing of step 1's list whose origin this low is, where it is one", AFTERWARDS),
+    ("low_is_swing", "the swing of step 1's list (root.price_swings) whose origin this low is, where it is one: for 'a new price', "
+                     "the swing whose origin stay holds the candidate's print", AFTERWARDS),
     ("low_swing_touch", "that swing's touch of its low", AFTERWARDS),
     ("low_swing_steps", "that swing's size in price steps", AFTERWARDS),
 ]
@@ -249,9 +250,14 @@ def read_at(d: dict, key: int, moment: int) -> int:
     return lo + int(np.searchsorted(d["moments"][lo:hi], moment, "right")) - 1
 
 
-def candidates(day: str, s: dict, stored: dict, trades: dict, found: list) -> list:
+def candidates(day: str, s: dict, stored: dict, trades: dict, found: list, swings: list) -> list:
     """One line a candidate: the columns of OWN, PER_LINE for both lines, `over.` for the four stretches, and CAME."""
     place = {int(p): i for i, p in enumerate(s["position"])}
+    origins = {}                                        # step 1's swings of each way, by the prints their origin stays at
+    for sd, way in ((1, "up"), (-1, "down")):
+        mine = [w for w in swings if w["direction"] == way]
+        origins[sd] = (np.array([place[w["origin_first_position_on_tape"]] for w in mine], np.int64),
+                       np.array([place[w["origin_last_position_on_tape"]] for w in mine], np.int64), mine)
     row_of = {int(p): i for i, p in enumerate(stored["position"])}
     steps = np.round(s["price"] * PS.STEPS_PER_DOLLAR).astype(np.int64)
     at, n = s["time"], len(s["time"])
@@ -304,6 +310,10 @@ def candidates(day: str, s: dict, stored: dict, trades: dict, found: list) -> li
                      seconds_from_the_low=0.0, tape_trades_from_the_low=0, steps_still_to_go=int(q[top_at] - q[k]),
                      furthest_position_on_tape=int(s["position"][top_at]), seconds_to_the_furthest=(int(at[top_at]) - began) / NS_PER_SECOND,
                      steps_dipped_first=0, low_broken=broke < n, seconds_to_the_break=None if broke >= n else (int(at[broke]) - began) / NS_PER_SECOND)
+            first, last, mine = origins[sd]
+            w = int(np.searchsorted(first, k, "right")) - 1
+            if w >= 0 and k <= last[w]:                 # the candidate's print is in the stay a swing of step 1 came out of
+                r.update(low_is_swing=mine[w]["swing"], low_swing_touch=mine[w]["touch"], low_swing_steps=mine[w]["steps"])
         starts = {}                                     # each stretch: (its first print, the last row before it, its first moment)
         for span, seconds in SPANS.items():
             starts[span] = (int(np.searchsorted(at, began - seconds * NS_PER_SECOND, "right")),
@@ -400,7 +410,7 @@ def run(day, rows_folder, out) -> dict:
     found = ST.humps(day, swings, s, ST.quote_rows(rows_folder, trade_day))
     layers = tick_layers(rows_folder, day)
     stored = stored_rows(rows_folder, trade_day, layers)
-    lines = candidates(day, s, stored, tape_trades(rows_folder, day, s), found)
+    lines = candidates(day, s, stored, tape_trades(rows_folder, day, s), found, swings)
     columns = own_columns(stored)
     table = pa.table({name: [r.get(name) for r in lines] for name, _, _ in columns})
     rows = np.array([r["_row"] for r in lines], np.int64)

@@ -125,6 +125,27 @@ def test_how_far_price_went_after_a_new_price_by_a_plain_walk_forward(made):
 
 
 @there
+def test_the_swing_of_step_1_each_new_price_stands_on(made):
+    s = LR.stored(ROWS, DAY)
+    swings = PS.swings(DAY, s["position"], s["time"], s["price"])
+    by_first = {(w["direction"], w["origin_first_position_on_tape"]): w for w in swings}
+    assert len(by_first) == len(swings)
+    on_a_swing = 0
+    for r in made["lines"]:
+        if r["candidate"] != "a new price":
+            continue
+        w = by_first.get((r["direction"], r["print_position_on_tape"]))      # a new price is the first print of its stay
+        if w is None:
+            assert r["low_is_swing"] is None and r["low_swing_touch"] is None and r["low_swing_steps"] is None
+            assert r["steps_still_to_go"] == 0                   # no swing came out of this stay: price went no further from it
+            continue
+        on_a_swing += 1
+        assert (r["low_is_swing"], r["low_swing_touch"], r["low_swing_steps"]) == (w["swing"], w["touch"], w["steps"])
+        assert w["origin_price"] == r["print_price"] and r["steps_still_to_go"] == w["steps"] >= 1
+    assert on_a_swing == sum(1 for w in swings if not w["begins_at_the_first_print"]) > 1000
+
+
+@there
 def test_the_way_in_by_a_plain_walk_back(made):
     p = made["plain"]
     filled = 0
