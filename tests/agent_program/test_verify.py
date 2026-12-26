@@ -16,7 +16,7 @@ import tarfile
 
 import pytest
 
-from tools.kgraph import defend, outcome, verify
+from tools.kgraph import defend, outcome, research_home, verify
 from tools.kgraph.store import GraphStore
 
 from .realrecords import PAPER, data_root
@@ -705,6 +705,22 @@ def test_a_disposition_is_refused_until_the_claim_is_contested_and_every_falsifi
     assert len(kept(w, "disposition")) == n + 1
     assert not [e for e in fresh(w).nodes("Evaluation") if str(e["attrs"].get("rubric", "")).startswith("human-reviewed")]
     assert "refused" in capsys.readouterr().err
+
+
+def test_a_marked_claims_falsifier_words_are_in_no_refusal_of_a_disposition_or_of_a_check(w, monkeypatch, capsys):
+    """change: the mark is answered for one registered claim; the same two calls with the claim unmarked give its words."""
+    cid = reg(w)
+    ready(w, cid)
+    words = [f["observation"] for f in fresh(w).node(cid)["attrs"]["falsifiers"]]
+    short = check_file(w, cid, "one.json", lambda d: d["checks"].pop())
+    for marked in (False, True):
+        monkeypatch.setattr(research_home, "kept", lambda s: {cid: {}} if marked else {})
+        assert _disp(w, cid) == 2
+        said = capsys.readouterr().err
+        with pytest.raises(defend.schema.Refused) as e:
+            verify.check(fresh(w), cid, short, REVIEWER)
+        for text in (said, str(e.value)):
+            assert cid in said and (research_home.KEPT_OUT in text) == marked and any(x in text for x in words) != marked
 
 
 @pytest.mark.parametrize("extra,lines,why", [

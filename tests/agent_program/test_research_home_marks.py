@@ -10,6 +10,7 @@ the loader. No claim's figure of the test trade day is printed: claims are asked
 
 RUN IT WITH `--tb=short --assert=plain`: without them a failing check prints a claim's words, its figures of the test trade day among them, on the screen."""
 
+import ast
 import json
 import re
 import shutil
@@ -72,10 +73,26 @@ def _words(a: dict) -> str:
     return (a.get("text") or "") + " \n " + (a.get("quote") or "")
 
 
-# the check's OWN reading of the forms the test trade day is written in (not the program's pattern: reviewer run 1016, a check that asks the program's own pattern
-# which claims name the day cannot see the pattern's faults). A list of days that ends in "18" followed by a colon is a clock time, not a day.
-CHECK_FORMS = re.compile(r"2023-10-18|20231018|\bOct(?:ober)?\.?[ -]*18(?:th)?\b|\bthe 18th\b|\b18[ -]+Oct(?:ober)?\b|(?<![\d-])10-18(?![\d-])|(?<![\d/])10/18(?![\d/])"
-                         r"|(?:\bOct(?:ober)?\.? +|\b2023-10-)\d\d?(?:\s*(?:,|/|and|&)\s*(?:and )?(?:-|10-)?\d\d?)*\s*(?:,|/|and|&)\s*(?:and )?(?:-|10-)?18(?:th)?\b(?!:\d)", re.I)
+# THE CHECK'S OWN FORMS, written out as plain examples of the test trade day as a claim writes it, not as a copy of the program's pattern (reviewer runs 1016 and
+# 1026: a check that asks the program's pattern, or a near copy of it, cannot see what both miss). A claim names the day where one of these stands in its words,
+# no digit or slash before it and no digit or colon after it (a clock time after a trade day is not the day).
+FULL_DATES = ("2023-10-18", "20231018")                       # the whole date names the day wherever it stands, inside a file's name too
+CHECK_EXAMPLES = ("Oct 18", "Oct-18", "Oct 18th", "October 18", "October 18th", "Oct. 18", "18 Oct", "18 October", "the 18th", "10-18",
+                  "10/18", "17 and 18", "17 and 18th", "17 & 18", "17, 18", "17/18", "17 and 10-18", "17, and 18",
+                  "3 and 18")
+def _form(f: str) -> str:          # a list of numbers is no date where a figure pair "N / N" stands on either side of it
+    pairs = f[:2] in ("17", "3 ")
+    return r"(?<![\d/])" + (r"(?<!/ )" if pairs else "") + re.escape(f) + r"(?!\d|:\d)" + (r"(?! / )" if pairs else "")
+
+
+CHECK_FORMS = re.compile("|".join([*map(re.escape, FULL_DATES), *map(_form, CHECK_EXAMPLES)]), re.I)
+NOT_DUE = "claim:9fd301995c2f"      # read by the main session with every digit masked: three figure pairs for ups and three for downs, three research trade days
+
+
+def test_each_written_form_of_the_checks_own_names_the_test_day_to_the_program():
+    def written(f: str) -> str:          # a form that begins inside a list of trade days stands behind the list's own head
+        return f"trade days Oct 2, {f}." if f[:2] in ("17", "3 ") else f"on {f}."
+    assert [f for f in (*FULL_DATES, *CHECK_EXAMPLES) if not research_home.TEST_DAY.search(written(f))] == []
 
 
 def _named_claims(store, dirs, seen=None) -> dict[str, str]:
@@ -221,6 +238,7 @@ def test_every_claim_that_names_the_test_day_is_asked_whoever_said_it_and_nothin
     claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
     named = _named_claims(store, dirs)
     marked, stays = {m["claim"] for m in d["marks"]}, {x["claim"] for x in d["stays"]}
+    assert NOT_DUE in claims and NOT_DUE not in set(named) | marked | stays | set(research_home.LISTED)    # it stays in the text, unmarked and unlisted
     assert not marked & stays and set(named) <= marked | stays                                    # each is in one of the two, exactly once
     extra = (marked | stays) - set(named) - set(research_home.LISTED)
     assert not extra, sorted(extra)                                                               # nothing that does not name the day
@@ -645,7 +663,8 @@ def test_the_mark_is_read_only_where_a_sessions_text_is_built_and_by_nothing_tha
         "tools/kgraph/context.py",             # builds a session's text
         "tools/kgraph/grounding.py", "tools/kgraph/verify.py", "tools/swarm/reduce.py",    # print claim words: a marked claim is named by its id
         "tools/kgraph/platform_scope.py", "tools/kgraph/resolve.py", "tools/kgraph/read_driver.py",    # the same
-        "tools/kgraph/defend.py", "tools/swarm/refute.py"}                                             # the same
+        "tools/kgraph/defend.py", "tools/swarm/refute.py",                                             # the same
+        "tools/decider/falsifier_checks.py"}                   # copies falsifier words into a checks file after a trial: not for a marked claim; offers nothing
     assert {n for n, t in code.items() if re.search(r"\bMEMBER_OF\b", t)} == {
         "tools/kgraph/research_home.py", "tools/kgraph/schema.py",      # makes the mark; names the link type
         "tools/kgraph/ingest_det.py",                                  # writes a manifest's own links, reads none
@@ -809,6 +828,147 @@ def test_the_falsifiers_not_checked_of_a_marked_claim_are_not_given(live, monkey
     now_ = [l for l in after if l.startswith(cid + "  ")]
     assert words in "\n".join(mine) and len(now_) == len(mine) and all(KEPT_OUT in l for l in now_) and words not in "\n".join(now_)
     assert [l for l in after if l not in now_] == [l for l in before if l not in mine]
+
+
+# ---- reviewer run 1026: a place that reads a claim's words is held against this list, so a new one fails here until it is looked at ----
+TOOL_FOLDERS = ("kgraph", "swarm", "decider", "ratchet", "token_test")
+WORD_KEYS = {"text", "quote", "what_was_observed", "exact_claim", "hypothesis", "observation"}
+ASKS = """kgraph/context.py:build.line kgraph/defend.py:brief kgraph/defend.py:show kgraph/defend.py:undefended kgraph/grounding.py:check_text
+kgraph/platform_scope.py:brief kgraph/platform_scope.py:main kgraph/read_driver.py:_located_detail kgraph/resolve.py:candidates
+kgraph/verify.py:unchecked kgraph/verify.py:conflicts_lines kgraph/verify.py:registered_lines swarm/reduce.py:synthesis.words
+kgraph/verify.py:_check kgraph/verify.py:_disposition decider/falsifier_checks.py:build
+swarm/refute.py:build_refute_brief_parts swarm/refute.py:_one_check"""
+MAKES_THE_MARK = "kgraph/research_home.py:due"
+FED = "kgraph/read_driver.py:_disposition_rows kgraph/read_driver.py:_several_line"          # given what _located_detail made, which asks
+BY_ID = "kgraph/grounding.py:_result kgraph/grounding.py:_quote_now kgraph/grounding.py:record"      # the one claim asked for by its id
+GIVES_NO_SESSION_A_STORED_CLAIMS_WORDS = {
+    "a claim being loaded or written is checked or stored; nothing of it is printed": """kgraph/extract.py:_same_claim kgraph/extract.py:check_claim
+        kgraph/extract.py:retry_claim kgraph/extract.py:marks_for kgraph/extract.py:take kgraph/extract.py:load_result kgraph/defend.py:_falsifiers
+        kgraph/defend.py:_ground kgraph/defend.py:_register swarm/reduce.py:prepare_claim swarm/reduce.py:claim_nodes""",
+    "words are matched or counted and none is printed": "kgraph/platform_scope.py:_due kgraph/rule_ties.py:place_claims kgraph/rule_ties.py:cited_claims "
+                                                        "kgraph/ingest_decisions.py:_claims_for",
+    "figures of an Evaluation, written only beside a claim line the text holds (a marked claim has none)": "kgraph/context.py:build._figures",
+    "a claim node or its stored revision handed back to a function of the tools, whose own reads this walk sees":
+        "kgraph/defend.py:_registered kgraph/verify.py:_rev_line",
+    "a node of another kind handed back or written whole (an artifact, a dipole event, a node being validated)":
+        "kgraph/ingest_artifacts.py:_node kgraph/schema.py:check_node swarm/layers.py:event_layers swarm/reduce.py:event_context",
+    "not a claim's words (a packet line, a price quote, a model's or a transcript's text, a proposal)": """kgraph/packet.py:leakage_check
+        kgraph/packet.py:main kgraph/run_record.py:figures_of kgraph/signal_packet.py:_fact_name kgraph/signal_packet.py:build
+        kgraph/signal_packet.py:build.fill kgraph/signal_packet.py:build.fill_state_layers kgraph/signal_packet.py:render
+        kgraph/signal_packet.py:plane_leak kgraph/signal_packet.py:leakage_check kgraph/signal_packet.py:main swarm/model.py:call swarm/run.py:_tokens_of
+        swarm/run.py:_parse decider/closing_options.py:_carried_signal decider/closing_options.py:_ground decider/programs/decider_v1.py:_decide
+        decider/programs/decider_v2.py:_decide decider/programs/decider_v2.py:_exhaustion_now decider/programs/decider_v2.py:_dipole_now
+        decider/programs/decider_v2.py:_exhaustion_before decider/programs/decider_v2.py:_book_size decider/research_cases.py:day_lines
+        decider/research_exhaustion_hold.py:run decider/research_sheet.py:result_columns decider/research_sheet.py:run decider/row_deciders.py:three_counts
+        decider/serve.py:make_brief ratchet/file_proposer.py:brief ratchet/file_proposer.py:__call__ ratchet/loop.py:run_loop ratchet/proposer.py:brief
+        ratchet/proposer.py:__call__ token_test/baseline.py:load_output token_test/replay.py:_flat_text token_test/trigger.py:build_task.assemble""",
+}
+
+
+CLAIM_GETTERS = {"node", "nodes", "history", "_registered", "_rev_line", "claim_node"}
+PRINTERS = {"dumps", "dump", "str", "repr", "print", "pformat", "write", "write_text", "format", "join", "_emit", "_out", "_print", "emit", "_say", "_dump", "_json"}
+
+
+def _from_graph(e) -> bool:
+    if not isinstance(e, ast.Call):
+        return False
+    name = getattr(e.func, "attr", None) or getattr(e.func, "id", "")
+    other_kind = name == "nodes" and e.args and isinstance(e.args[0], ast.Constant) and e.args[0].value != "Claim"
+    return name in CLAIM_GETTERS and not other_kind
+
+
+def _whole_nodes(function) -> bool:
+    """True where the function hands back, prints or writes a node of the graph whole: a node (or its attrs, or its list of falsifiers) that came from a
+    getter of the graph, or that arrived in a parameter named claim or node."""
+    names = {a.arg for a in function.args.args if a.arg in ("claim", "node", "claim_node")}
+    for n in ast.walk(function):
+        if isinstance(n, ast.Assign) and _from_graph(n.value):
+            names |= {t.id for t in n.targets if isinstance(t, ast.Name)}
+        if isinstance(n, (ast.For, ast.comprehension)) and any(_from_graph(x) for x in ast.walk(n.iter)):
+            names |= {t.id for t in ast.walk(n.target) if isinstance(t, ast.Name)}
+
+    def whole(e) -> bool:
+        if isinstance(e, ast.Name):
+            return e.id in names
+        if _from_graph(e):
+            return True
+        if isinstance(e, ast.Subscript) and isinstance(e.slice, ast.Constant):
+            return e.slice.value == "falsifiers" or (e.slice.value == "attrs" and whole(e.value))
+        if isinstance(e, (ast.List, ast.Tuple)):
+            return any(map(whole, e.elts))
+        if isinstance(e, (ast.Dict, ast.BoolOp)):
+            return any(map(whole, e.values))
+        if isinstance(e, ast.IfExp):
+            return whole(e.body) or whole(e.orelse)
+        if isinstance(e, (ast.ListComp, ast.GeneratorExp)):
+            return whole(e.elt)
+        if isinstance(e, ast.Call) and getattr(e.func, "id", "") in ("dict", "list", "sorted"):
+            return any(map(whole, e.args))
+        return False
+
+    for n in ast.walk(function):
+        out = []
+        if isinstance(n, ast.Call) and (getattr(n.func, "attr", None) or getattr(n.func, "id", "")) in PRINTERS:
+            out = n.args
+        elif isinstance(n, ast.FormattedValue):
+            out = [n.value]
+        elif isinstance(n, (ast.Return, ast.Yield)) and n.value is not None:
+            out = [n.value]
+        if any(map(whole, out)):
+            return True
+    return False
+
+
+def _word_reads(tools: Path) -> dict[str, str]:
+    """{"folder/file.py:function": the source of its outermost function} for every read, by a constant key of WORD_KEYS, and for every function that hands back, prints or writes a node
+    whole, in the tool folders."""
+    found: dict[str, str] = {}
+    for folder in TOOL_FOLDERS:
+        for path in sorted((tools / folder).rglob("*.py")):
+            if path.name.startswith("test_"):
+                continue
+            source = path.read_text(encoding="utf-8")
+
+            def walk(node, name, outer):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    name, outer = node.name if not name else f"{name}.{node.name}", outer or node
+                key = None
+                if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load) and isinstance(node.slice, ast.Constant):
+                    key = node.slice.value
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get" and node.args \
+                        and isinstance(node.args[0], ast.Constant):
+                    key = node.args[0].value
+                is_whole = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _whole_nodes(node)
+                if (isinstance(key, str) and key in WORD_KEYS) or is_whole:
+                    found[f"{path.relative_to(tools).as_posix()}:{name or '<module>'}"] = ast.get_source_segment(source, outer or node) or ""
+                for child in ast.iter_child_nodes(node):
+                    walk(child, name, outer)
+
+            walk(ast.parse(source), "", None)
+    return found
+
+
+def test_every_place_that_reads_a_claims_words_is_on_the_list_and_those_that_print_them_ask_the_mark():
+    found = _word_reads(Path(__file__).resolve().parents[2] / "tools")
+    groups = [ASKS, MAKES_THE_MARK, FED, BY_ID, *GIVES_NO_SESSION_A_STORED_CLAIMS_WORDS.values()]
+    listed = [n for g in groups for n in g.split()]
+    assert len(listed) == len(set(listed))
+    assert sorted(set(found) - set(listed)) == [] and sorted(set(listed) - set(found)) == []          # a new place, or one that is gone
+    assert [n for n in ASKS.split() if not re.search(r"\bkept_out\b|research_home\.(kept\b|KEPT_OUT)", found[n])] == []
+
+
+def test_the_walk_finds_a_new_printer(tmp_path):
+    for folder in TOOL_FOLDERS:
+        (tmp_path / folder).mkdir()
+    (tmp_path / "swarm" / "new_printer.py").write_text("def say(claim):\n    print(claim['attrs']['text'])\n", encoding="utf-8")   # change: one new printer
+    assert list(_word_reads(tmp_path)) == ["swarm/new_printer.py:say"]
+    whole = {"dumped": "def dumped(store, x):\n    print(json.dumps(store.node(x)))\n",                    # change: a node printed whole, four ways
+             "in_a_text": "def in_a_text(claim):\n    return f'the claim is {claim}'\n",
+             "looped": "def looped(store):\n    for c in store.nodes('Claim'):\n        out.write(str(c['attrs']))\n",
+             "handed": "def handed(store, x):\n    c = store.node(x)\n    return c\n",
+             "another_kind": "def another_kind(store):\n    return [a for a in store.nodes('AgentRun')]\n"}
+    (tmp_path / "swarm" / "new_printer.py").write_text("".join(whole.values()), encoding="utf-8")
+    assert sorted(_word_reads(tmp_path)) == sorted(f"swarm/new_printer.py:{n}" for n in whole if n != "another_kind")
 
 
 def test_a_reason_the_foot_does_not_know_is_still_counted_with_its_own_words(world, marked, monkeypatch):

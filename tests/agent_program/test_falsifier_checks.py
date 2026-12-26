@@ -12,7 +12,7 @@ import subprocess
 import pytest
 
 from tools.decider import falsifier_checks as fc
-from tools.kgraph import defend, verify
+from tools.kgraph import defend, research_home, verify
 from tools.kgraph.store import GraphStore
 
 from .realrecords import data_root, graph_at_commit
@@ -103,3 +103,19 @@ def test_an_instant_where_the_falsifier_is_present_still_gets_its_line_with_the_
     assert "sha256" in line and "as it reads unpacked: {" in line and "instants where the falsifier's observation is present: 1" in "".join(a["what_was_observed"])
     assert any("PRESENT HERE" in o["event"] for o in a["observations"])
     assert any(t["attrs"].get("verb") == "check" for t in s.nodes("Task"))      # the refusal of the structured line is kept
+
+
+def test_a_marked_claim_gets_no_check_lines_is_named_by_id_and_its_words_are_not_written(tmp_path, monkeypatch):
+    """change: the mark is answered for one of the sixteen claims; nothing else is changed."""
+    root = data_root()
+    g = graph_at_commit(root, tmp_path, COMMIT)
+    store = GraphStore(root, graph_dir=g)
+    cid = fc.claims_of(store)[0]
+    monkeypatch.setattr(research_home, "kept", lambda s: {cid: {}})
+    res = fc.run_all(root, g, COMMIT, RUN, "the check file", tmp_path / "scratch", tmp_path / "handover", True)
+    row = [r for r in res if r["claim"] == cid]
+    assert row == [{"claim": cid, "kept_out": research_home.KEPT_OUT}] and len(res) == 16
+    assert not list((tmp_path / "scratch" / "check-files").glob(cid.split(":", 1)[1] + "*"))
+    assert not verify.checks_of(GraphStore(root, graph_dir=g), cid)
+    built = fc.build(store, cid, RUN, [], {}, marks=store)
+    assert built == {"inputs": [], "checks": [], "kept_out": research_home.KEPT_OUT}

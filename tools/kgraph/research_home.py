@@ -3,9 +3,12 @@
 EVERY CLAIM THAT CARRIES A FIGURE OF TRADE DAY 2023-10-18, THE TEST, IS KEPT OUT of the text built from the graph; it stays in the graph, addressable by its
 id. It is MARKED: one MEMBER_OF link from the claim to the one research file's document node (`ALL_RESEARCH_IN_ONE_PLACE.md`, the Source node), with the
 reason in words. `grounding` still follows a marked claim to its file and line; the text does not write it as a line and says at its foot how many it left out
-of each document. Every other place
-that prints a claim's words asks the mark too (`grounding text`, the synthesis of events, the lists of registered claims and of open conflicts) and names a marked
-claim by its id. Nothing else reads the mark: no piece, rule, option or finding is taken away from what a decider is offered. NO RESULT MARK IS WRITTEN: no
+of each document. The other places
+that print a claim's words to a session or an agent ask the mark too and name a marked claim by its id: the synthesis of events, the lists of registered claims, of
+open conflicts and of falsifiers not checked, the evaluator's brief and the tie list, the name candidates, the quotes found in several places, the refuter,
+`defend`'s briefs, `show` and `undefended`, and the refusals of a check and of a disposition; `decider/falsifier_checks` writes no check lines for a marked claim
+(they would carry its words) and names it. `grounding text` does not search a marked claim at all; `grounding claim` and `node` give a claim asked for by its id.
+The check file's list holds every place in the tools that reads a claim's words or hands on a node whole, with why one that does not ask need not. Nothing else reads the mark: no piece, rule, option or finding is taken away from what a decider is offered. NO RESULT MARK IS WRITTEN: no
 rule on digits decides that a claim's result is held in the one file; a research result stays in a text as well as in the one file.
 
 WHICH CLAIMS, asked of EVERY claim of the graph, whoever said it (his words too) and whatever its kind:

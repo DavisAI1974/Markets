@@ -26,7 +26,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tools.kgraph import defend, outcome, schema, verify
+from tools.kgraph import defend, outcome, research_home, schema, verify
 from tools.kgraph.store import GraphStore
 
 PAPER = "tasks/family-research-20261022/research-union-current/paper-trading-20261123"
@@ -268,7 +268,12 @@ def entry(falsifier: str, key: str, idx: int, run: str, I: list[dict], kept: dic
 OUTCOME = {"signals.jsonl.gz": False, "events.jsonl.gz": True, "afterwards.jsonl.gz": True}
 
 
-def build(store: GraphStore, claim_id: str, run: str, I: list[dict], kept: dict, strict: bool = False, made_by: str = "") -> dict:
+def build(store: GraphStore, claim_id: str, run: str, I: list[dict], kept: dict, strict: bool = False, made_by: str = "",
+          marks: GraphStore | None = None) -> dict:
+    """A claim the mark keeps out of a session's text (asked of `marks`, the graph written to) gets no check lines, because a line carries the
+    falsifier's words: it is named by its id and nothing of it is written."""
+    if claim_id in research_home.kept(marks or store):
+        return {"inputs": [], "checks": [], "kept_out": research_home.KEPT_OUT}
     c = store.node(claim_id)
     key = c["attrs"]["claim_key"].split("/", 1)[1]
     RUN_NAME[0] = run
@@ -317,15 +322,18 @@ def run_all(data, graph_dir, commit, reviewer, made_by, scratch, handover, write
     if change:
         I = change(I)
     specs = [f"markets-data:{k['path']}@{k['commit']}" for n, k in kept.items() if OUTCOME[n]]
-    res = []
+    res, marked = [], research_home.kept(store)
     (Path(scratch) / "check-files").mkdir(parents=True, exist_ok=True)
     for cid in claims_of(cstore):
         if store.node(cid)["rev"] != cstore.node(cid)["rev"]:
             raise schema.Refused(f"{cid}: revision {store.node(cid)['rev']} in the graph written to, {cstore.node(cid)['rev']} at {commit}")
+        if cid in marked:
+            res.append({"claim": cid, "kept_out": research_home.KEPT_OUT})
+            continue
         base = Path(scratch) / "check-files" / cid.split(":", 1)[1]
         files = []
         for strict in (True, False):
-            d = build(cstore, cid, run, I, kept, strict, made_by)
+            d = build(cstore, cid, run, I, kept, strict, made_by, marks=store)
             p = base.with_suffix(".strict.json" if strict else ".json")
             p.write_text(json.dumps(d, indent=1), encoding="utf-8")
             files.append(p)
