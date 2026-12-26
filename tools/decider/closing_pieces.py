@@ -71,7 +71,7 @@ MADE = {
     f"{LINE_20S}.flow": "crypto_ng/tick.py:77-122 (the 20-second line's own reads), handed at the tick by tools/decider/feed_rows.py:277 (kind moment)",
     f"{LINE_20S}.moment_received_ns": "crypto_ng/tick.py:77-122 (the moment of a read), handed at the tick by tools/decider/feed_rows.py:277 (kind moment)",
     "rows.ends_exchange_event": "root/rows.py:56 (the stored row's flag of the last row of its exchange event)",
-    "run.origin_tick": "tools/decider/row_deciders.py:314 (Driver.advance): the last row of the opening tick's own exchange event, by the stored row's `ends_exchange_event`; carried as AtTick.origin_tick (not a stored column)",
+    "run.origin_tick": "tools/decider/row_deciders.py:843 (Driver.advance): the last row of the opening tick's own exchange event, by the stored row's `ends_exchange_event`; carried as AtTick.origin_tick (not a stored column)",
     "journal.signal.rule": "paper_platform/session.py:418 and :1162 (`self.write(\"signal\", ...)`, the journal's signal row), carried to the tick as AtTick.signals_now",
     "journal.signal.action": "paper_platform/session.py:418 and :1162 (the journal's signal row), carried to the tick as AtTick.signals_now",
     "journal.signal.side": "paper_platform/session.py:418 and :1162 (the journal's signal row), carried to the tick as AtTick.signals_now",
