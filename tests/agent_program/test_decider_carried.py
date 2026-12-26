@@ -590,3 +590,26 @@ def test_af_a_close_said_by_the_exit_state_at_or_before_the_origin_is_journaled_
                 taken = i
                 break
         assert taken is not None and taken > o
+
+
+# ======================================================================================================================= B-a
+def test_ba_a_managers_own_ending_closes_its_trade_in_its_close_form(real, kept):
+    from tools.decider import closing_options as co, closing_pieces as cp
+    _, ticks, by = real
+    rules = cp.load_rules(base.PLATFORM)
+    base_row = next(r for r in kept if r["action"] == "suspend additions" and r["position"] in by)
+
+    def says(rule, action):
+        # change: `rule`, `action` and the trade id's last part of the kept run's CX13 row, to another manager's row as the engine journals
+        # it (`<parent's id>/<manager>`); the kept run holds no manager's own ending
+        r = dict(base_row, rule=rule, action=action, trade_id=base_row["trade_id"].rsplit("/", 1)[0] + "/" + rule)
+        t = ticks[by[r["position"]]]
+        st = co.AtTick(question=dict(rule=rule, trade_id=r["trade_id"], side=_side(r)), tick=t, before_tick=None, lines=None, rule_spec=None,
+                       stretch_end_ns=10 ** 30, signals_now=[r], carried_at=dict(signals_now=(t.received_ns, t.position)))
+        return rules[f"rule_{rule}_close"].says(st)[0]
+
+    for rule in ("CX11", "CX12", "CX13", "CX14"):
+        assert says(rule, "exit") == "close", rule
+        assert says(rule, "release warning") == "stay", rule
+    for rule in ("CX05", "CX06"):
+        assert says(rule, "exit") == "no reading", "exit is their firing and their files state no close"

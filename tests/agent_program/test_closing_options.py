@@ -698,7 +698,8 @@ def test_p9_each_rule_entry_says_on_real_ticks_what_the_rules_say_table_holds_fo
                 for side in v.split("+"):
                     now.append(dict(kind="signal", rule=rule, side=side, action=manager[rule] or "open", received=t.received_ns, trade_id="t"))
             if col == "closes" and v:
-                now.append(dict(kind="signal", rule=rule, action="close", received=t.received_ns, trade_id="t", side=None))
+                ending = "exit" if manager[rule] not in (None, "exit") else "close"        # the action the engine journals for this rule's ending
+                now.append(dict(kind="signal", rule=rule, action=ending, received=t.received_ns, trade_id="t", side=None))
         st = _at(co, ticks, i, "long", signals_now=now, carried_at=dict(signals_now=(t.received_ns, t.position)))
         got = {e["name"]: e for e in cp.read_pieces(st, rules=True)}
         for key, v in row.items():

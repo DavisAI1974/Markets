@@ -581,7 +581,15 @@ def _opening_says(rule, kind, file_word, fires):
     return says
 
 
-def _close_says(rule, has_close):
+def _own_ending(platform, rule):
+    """The action the engine journals when the rule's own trade ENDS, from its rule file: a manager whose firing is not itself an exit
+    ends its own trade with `exit` (engine.manage, rulebook.management); every other rule with `close`."""
+    import json
+    spec = json.loads((Path(platform) / "paper_platform" / "rules" / f"{rule}.json").read_text(encoding="utf8"))
+    return "exit" if spec.get("role") == "manager" and spec.get("when_confirmed") != "exit" else "close"
+
+
+def _close_says(rule, has_close, ending):
     def says(state):
         if not has_close:
             return "no reading", f"{rule}'s file states no close condition", dict(rule=rule)
@@ -591,7 +599,7 @@ def _close_says(rule, has_close):
             return "no reading", f"the open trade is a trade of {state.question.get('rule')}, not of {rule}", dict(rule=rule)
         if state.signals_now is None:
             return "no reading", NOT_CARRIED.format(what="the journal's signal rows"), dict(rule=rule)
-        rows = [s for s in _signals(state, rule) if s.get("action") == "close" and s.get("trade_id") == state.question.get("trade_id")]
+        rows = [s for s in _signals(state, rule) if s.get("action") == ending and s.get("trade_id") == state.question.get("trade_id")]
         if rows:
             return "close", f"{rule}'s own written close is in the signal rows this reading holds, for this trade", dict(rule=rule, reason=rows[0].get("reason"))
         return "stay", f"{rule}'s own written close is not in the signal rows this reading holds", dict(rule=rule)
@@ -656,7 +664,9 @@ def register_rules(platform=PLATFORM, into=None):
                     "tools/decider/research_rules_pieces.py:66-93" + ("" if kind else "; not said in its file: the file states no close condition"))
             saying = ("close where the signal rows the reading holds " + HELD + " hold the rule's close for the open trade of this rule, stay where they do not, no reading for a trade of another rule"
                       if kind else "no reading: the rule file states no close condition")
-            says = _close_says(rule, bool(kind))
+            ending = _own_ending(platform, rule)
+            says = _close_says(rule, bool(kind), ending)
+            mech += f" ITS ENDING is a journal signal row of the rule for the trade with the action `{ending}`."
             reads = (sig[0], sig[1], sig[3])
         mech += beside
         register(Option(name=name, label=f"{rule} {what}", reads=reads, mechanism=mech,
