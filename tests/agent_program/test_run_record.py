@@ -519,7 +519,10 @@ def test_the_start_is_the_first_user_lines_stamp_not_a_carried_messages(paper, r
     f = run_record.figures_of(run_record._read_bytes(t))
     assert f["wall_clock_ms"] == CARRIED[run]
     # the file as it stands now starts at the same stamp
-    assert run_record.figures_of(run_record._read_bytes(paper / f"transcripts/run-{run:04d}.jsonl.gz"))["first"] == f["first"]
+    live = run_record._read_bytes(paper / f"transcripts/run-{run:04d}.jsonl.gz")
+    assert run_record.figures_of(live)["first"] == f["first"]
+    # and it holds everything it held then: it may have grown, never been cut or changed
+    assert live.startswith(run_record._read_bytes(t))
     assert run_record._ts(f["first"]) == run_record._ts(_first_user_line(t)["timestamp"])
     assert f["start_taken_from"] == "the first user message"
 

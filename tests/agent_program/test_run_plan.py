@@ -12,6 +12,7 @@ real plan file (25 tool calls), because the record holds no run from 114 on that
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -797,3 +798,5 @@ def test_checks_reading_of_a_transcript_starts_at_the_runs_own_first_message(run
     tr = run_plan._read_transcript(then)
     assert round(tr["wall"] * 1000) == wall_ms
     assert run_plan._read_transcript(root / rel)["first"] == tr["first"]      # the file as it stands now starts there too
+    # and it holds everything it held then: it may have grown, never been cut or changed
+    assert gzip.decompress((root / rel).read_bytes()).startswith(gzip.decompress(r.stdout))
