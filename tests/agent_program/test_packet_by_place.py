@@ -264,3 +264,14 @@ def test_the_packets_own_leak_check_names_a_layer_not_numbered_in_the_order_know
         assert any("not numbered in the order" in x for x in got), got
     finally:
         lay.pos, lay.eligible, lay._tvia = stored_pos, stored_ok, None
+
+
+# ---- 7: no receipt or picture the packet may name carries a number that counts the trade day's events ----------------------------
+@pytest.mark.parametrize("day", DAYS)
+def test_no_name_the_packet_may_hand_holds_three_digits_in_a_row_beyond_the_trade_day(planes, day):
+    """Not the module's own pattern: any run of three digits left in a name once the trade day is taken out of it."""
+    commit, groups, other = sp.plane_catalog(planes, day)
+    names = [p.rsplit("/", 1)[-1] for p in other if not sp.not_for_the_packet(p)]
+    assert names
+    left = [n for n in names if re.search(r"[0-9]{3}", n.replace(day.replace("-", ""), "").replace(day, ""))]
+    assert not left, (len(left), left[:5])

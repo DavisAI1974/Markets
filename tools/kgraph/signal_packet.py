@@ -532,9 +532,10 @@ PLANE_STRETCH_WHY = ("rows of the Sunday start-up and of the 17:00 to 18:00 East
 PLANE_RECEIPTS = (".json", ".log", ".md", ".png")
 # a picture whose name carries the number of an event of the trade day (a dipole, a leg, a trade): the name says the event
 # is there and the last number says how many there are, whether or not it has happened at the tick
-NUMBERED_PICTURE = re.compile(r"(-render-20\d{6}-\d+|-trade\d+)\.png$")
+# a picture numbered by an event of the trade day, and any receipt or picture named by the number of a trade or of a stretch
+NUMBERED_PICTURE = re.compile(r"((-render-20\d{6}-\d+|-trade\d+)\.png|-(trade|stretch)-\d+[^/]*)$")
 AFTERWARDS_DIR = "afterwards/"
-NAMED_ELSEWHERE = ("files of the trade day stored in the daily files' folder of what is known afterwards, and pictures numbered by "
+NAMED_ELSEWHERE = ("files of the trade day stored in the daily files' folder of what is known afterwards, and receipts and pictures numbered by "
                    "the day's events, exist; each is named by its path in the afterwards file, which a decider never reads")
 
 
