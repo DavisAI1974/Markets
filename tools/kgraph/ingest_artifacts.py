@@ -14,7 +14,7 @@ WHO MADE AN ARTIFACT (`authorship`): the first of these four that holds, never g
                      or `commits` (items "repo:sha" or {"repo","sha"})
   outcome text of a builder   exactly one run whose agent is the builder names the commit's first 7
                      characters as a whole token in its `outcome` text, with a repository word directly
-                     before it or before the list it is in. A commit the text only mentions, one named
+                     before it or before the list it is in, or is named for the run in NAMED_CREDITS. A commit the text only mentions, one named
                      in a `task` text, or by a reviewer, scout or auditor, is not authorship.
   the main session's commits  the commit is in markets-data, carries a Claude-Session line of a
                      session of the record, and its committer time lies inside that session's span.
@@ -97,18 +97,19 @@ SESSION_RE = re.compile(r"Claude-Session:\s*\S*?(session_[A-Za-z0-9]+)")
 HEX_RE = re.compile(r"(?<![0-9A-Za-z])([0-9a-f]{7,40})(?![0-9A-Za-z])")
 
 
+def _record_lines(data_root, rev=None) -> list:
+    if rev:
+        return subprocess.run(["git", "-C", str(data_root), "show", f"{rev}:{RUNS_FILE}"],
+                              capture_output=True, text=True, check=True).stdout.splitlines()
+    with (Path(data_root) / RUNS_FILE).open(encoding="utf-8") as f:
+        return f.read().splitlines()
+
+
 def run_lines(data_root, rev=None) -> dict:
     """run number -> (line number, the run's NEWEST line). The newest line of a run stands.
     With `rev`, the record as markets-data held it at that commit, read with git."""
     out = {}
-    if rev:
-        text = subprocess.run(["git", "-C", str(data_root), "show", f"{rev}:{RUNS_FILE}"],
-                              capture_output=True, text=True, check=True).stdout
-        lines = text.splitlines()
-    else:
-        with (Path(data_root) / RUNS_FILE).open(encoding="utf-8") as f:
-            lines = f.read().splitlines()
-    for n, raw in enumerate(lines, 1):
+    for n, raw in enumerate(_record_lines(data_root, rev), 1):
         if raw.strip():
             d = json.loads(raw)
             out[d["run"]] = (n, d)
@@ -169,6 +170,89 @@ def _claimed_tokens(text: str) -> set:
     return out
 
 
+# Credits the text rule above does not reach and that are the run's own, read from the record once and named here: the run,
+# the commit, the number of the record's line, the words of that line around the commit, and why it is the run's own. A
+# merge is here only where its committer time lies inside the run's own start and end and its line says the run merged.
+# The load refuses a credit whose line no longer holds those words (check_named_credits).
+NAMED_CREDITS = (
+    (77, "9637393", 80, "age. Committed before the stop: 9637393 ",
+     "the line reports it as committed by the run before it was stopped"),
+    (80, "53d46c9", 92, "ets a5b0242, the manual commit, 53d46c9.",
+     "the last of the run's own listed Markets commits, behind the words 'the manual commit'"),
+    (114, "ef55c31", 256, "OSED, not read by the reviewer; ef55c31 ",
+     "a commit of the run's on the way to the one it named"),
+    (194, "f9b1920", 243, "038 for points a to e together, f9b1920 ",
+     "one of the run's three commits, the one for point f"),
+    (194, "8715471", 243, "5d6 for g and h together; merge 8715471)",
+     "the run's merge: made inside its start and end"),
+    (195, "0abcb7d", 242, "9b301c1, marked PROPOSED; merge 0abcb7d)",
+     "the run's merge: made inside its start and end"),
+    (212, "3336512", 273, "he graph names placed or named (3336512)",
+     "the commit of one of the run's points"),
+    (212, "6d8a1d9", 273, "pts and pictures named by path (6d8a1d9)",
+     "the commit of one of the run's points"),
+    (213, "d2715be", 276, " takes only the read own pairs (d2715be)",
+     "the commit of the run's point 2"),
+    (221, "a6a4213", 381, "es), and the commit under merge a6a4213 ",
+     "the run's merge: made inside its start and end"),
+    (242, "9313f7f", 319, "m's branch ccr-90468471-cjaqem (9313f7f,",
+     "one of the seven commits the run pushed to the platform"),
+    (242, "db94e6f", 319, "h ccr-90468471-cjaqem (9313f7f, db94e6f,",
+     "one of the seven commits the run pushed to the platform"),
+    (242, "7a0230c", 319, "68471-cjaqem (9313f7f, db94e6f, 7a0230c,",
+     "one of the seven commits the run pushed to the platform"),
+    (242, "7abbc2e", 319, "qem (9313f7f, db94e6f, 7a0230c, 7abbc2e,",
+     "one of the seven commits the run pushed to the platform"),
+    (242, "dcbf7dd", 319, "f7f, db94e6f, 7a0230c, 7abbc2e, dcbf7dd,",
+     "one of the seven commits the run pushed to the platform"),
+    (242, "dca205b", 319, "7a0230c, 7abbc2e, dcbf7dd, then dca205b ",
+     "one of the seven commits the run pushed to the platform"),
+    (287, "23444fd", 457, "ad the graph at a named commit (23444fd)",
+     "the commit of the run's fix"),
+    (294, "fbe40a3", 433, "hree points pushed, Markets tip fbe40a3;",
+     "the tip the run's three pushed points end on"),
+    (321, "9ac0ea5", 473, "ts 9add5dd, pushed inside merge 9ac0ea5)",
+     "the run's merge: made inside its start and end"),
+    (327, "a20374e", 508, " record is known by what it is (a20374e)",
+     "the commit of one of the run's points"),
+    (327, "c19f5b3", 508, "); ticket 09 points [1] to [7] (c19f5b3,",
+     "the commit of one of the run's points"),
+    (327, "9e56eca", 508, " 09 points [1] to [7] (c19f5b3, 9e56eca,",
+     "the commit of one of the run's points"),
+    (327, "3947029", 508, "s [1] to [7] (c19f5b3, 9e56eca, 3947029,",
+     "the commit of one of the run's points"),
+    (327, "7484932", 508, "[7] (c19f5b3, 9e56eca, 3947029, 7484932,",
+     "the commit of one of the run's points"),
+    (327, "2e522b3", 508, "5b3, 9e56eca, 3947029, 7484932, 2e522b3,",
+     "the commit of one of the run's points"),
+    (327, "e2910a0", 508, "eca, 3947029, 7484932, 2e522b3, e2910a0,",
+     "the commit of one of the run's points"),
+    (468, "c5cab97", 773, "essage): Markets 2d5776c, merge c5cab97 ",
+     "the run's merge: made inside its start and end"),
+    (491, "bdb2c55", 1020, "ed, nothing cut; merge 8920669; bdb2c55:",
+     "a commit the run had pushed"),
+    (491, "8920669", 1020, "and ignored, nothing cut; merge 8920669;",
+     "the run's merge: made inside its start and end"),
+    (560, "6549e44", 1019, " edit), 98dadce (manual), merge 6549e44;",
+     "the run's merge: made inside its start and end"),
+    (916, "1a96302", 1082, "ommitted in its working copy on 1a96302,",
+     "the commit the run made in its working copy and did not push"),
+    (918, "11cb895", 1034, "d-backs: N1 to N11 pushed; N12 (11cb895)",
+     "the commit of the run's N12"),
+)
+
+
+def check_named_credits(lines: list) -> None:
+    """Refuse the load where a line of NAMED_CREDITS no longer holds its commit. A record that has not reached the line
+    yet (an older commit of markets-data, a short copy) holds no such credit, and none is given from it."""
+    for run, commit, line, words, _ in NAMED_CREDITS:
+        if line > len(lines):
+            continue
+        d = json.loads(lines[line - 1]) if lines[line - 1].strip() else {}
+        if d.get("run") != run or words not in str(d.get("outcome") or "") or commit not in words:
+            raise ValueError(f"NAMED_CREDITS: run {run}, record line {line} no longer holds the commit {commit}")
+
+
 def _is_builder(d: dict) -> bool:
     agent = d.get("agent_type") or re.sub(r"[^A-Za-z0-9]", "", str(d.get("role") or "").split(" ")[0].split(",")[0])
     return str(agent).lower() == "builder"
@@ -195,8 +279,10 @@ def authorship(repo: str, sha: str, runs: dict, info: dict, sessions: dict) -> d
     if len(named) > 1:
         return _two(named, sha)
     # (b) the outcome text of a builder
-    named = [run_id(n) for n, (_, d) in sorted(runs.items())
-             if _is_builder(d) and any(sha.startswith(t) for t in _claimed_tokens(str(d.get("outcome") or "")))]
+    named = [run_id(n) for n, (at, d) in sorted(runs.items())
+             if _is_builder(d) and any(sha.startswith(t) for t in
+                                       _claimed_tokens(str(d.get("outcome") or ""))
+                                       | {c for run, c, line, _, _ in NAMED_CREDITS if run == n and at >= line})]
     if len(named) == 1:
         return {"authoring_run": named[0], "authoring_basis": "outcome text of a builder: read from the run's "
                                                                "outcome text, not from a field"}
@@ -227,6 +313,7 @@ def read_snapshot(data_root, dirs: dict, data_rev=None) -> dict:
     files' last commits and the commits' details. `ingest` writes from this and from nothing else.
     With `data_rev` (a markets-data commit) the run record and the commit messages the sessions are
     found from are those at that commit, read with git, so the result does not move as lines are added."""
+    check_named_credits(_record_lines(data_root, data_rev))
     runs = run_lines(data_root, data_rev)
     snap = {"read_at": now(), "runs": runs, "files": [], "heads": [], "skipped": [], "info": {}, "commits": {}}
     mdlog = {}
