@@ -1568,6 +1568,41 @@ def render(pk: dict) -> str:
 
 # ---- the check ------------------------------------------------------------------------------------------
 
+def late_cells(row, moment, position=None):
+    """(columns holding an instant after the moment, columns holding a place on the tape after the signal's tick), read through
+    lists and structs to every cell. A place is a number under a name that says position (not a count of them or what was kept);
+    with no position given no place is judged."""
+    instants, places = [], []
+
+    def walk(name, v, place):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                walk(name, x, place or _is_place(str(k)))
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                walk(name, x, place)
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            if EPOCH_LO <= v < EPOCH_HI:
+                if v > moment:
+                    instants.append(name)
+            elif place and position is not None and v > position:
+                places.append(name)
+
+    for c, v in row.items():
+        walk(c, v, _is_place(c))
+    return sorted(set(instants)), sorted(set(places))
+
+
+def _is_place(name):
+    return "position" in name and not re.search("count|kept", name)
+
+
+def _late_words(who, row, moment, position) -> list[str]:
+    instants, places = late_cells(row, moment, position)
+    return ([f"{who}: holds an instant after the moment in {', '.join(instants)}"] if instants else []) + (
+        [f"{who}: holds a place on the tape after the signal's tick in {', '.join(places)}"] if places else [])
+
+
 def plane_leak(pk, src) -> list[str]:
     """Breaches in the planes of a packet, read again from the stored files: every plane line is one placed row, its
     text is that row's, no instant the row holds is after the moment, and the layer's count is the number of its rows at or
@@ -1597,9 +1632,7 @@ def plane_leak(pk, src) -> list[str]:
             out.append(f"{ln['source']}: row {n} of {key} is known at {int(lay.known[n]) if 0 <= n < lay.n else None}, not at or "
                        f"before the signal's own tick ({moment}, position {position})")
             continue
-        late = [c for c, v in lay.row(n).items() if isinstance(v, (int, float)) and EPOCH_LO <= v < EPOCH_HI and v > moment]
-        if late:
-            out.append(f"{ln['source']}: holds an instant after the moment in {', '.join(late)}")
+        out += _late_words(ln["source"], lay.row(n), moment, position)
         if plane_row_text(lay, key, n).split(" | ", 1)[1] not in ln["text"]:
             out.append(f"{ln['source']}: the line is not that stored row")
         if ln["known_at_ns"] != int(lay.known[n]):
@@ -1640,10 +1673,7 @@ def plane_since_rows_check(key, rows, doc, moment, src=None, source=None, masks=
         if prev is not None and r.get("known_at_ns") is not None and (
                 r["known_at_ns"] < prev or (r["known_at_ns"] == prev and doc.get("since_position") is None)):
             out.append(f"{who}: known at {r['known_at_ns']}, not after the previous question's moment {prev}")
-        late = [c for c, v in (r.get("row") or {}).items()
-                if isinstance(v, (int, float)) and EPOCH_LO <= v < EPOCH_HI and v > moment]
-        if late:
-            out.append(f"{who}: holds an instant after the moment in {', '.join(late)}")
+        out += _late_words(who, r.get("row") or {}, moment, position)
         m = re.fullmatch(r"plane:(.+):(\d+)", str(who))
         if not m or m.group(1) != key:
             out.append(f"{who}: not an id of layer {key}")

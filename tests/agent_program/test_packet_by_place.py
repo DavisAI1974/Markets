@@ -275,3 +275,66 @@ def test_no_name_the_packet_may_hand_holds_three_digits_in_a_row_beyond_the_trad
     assert names
     left = [n for n in names if re.search(r"[0-9]{3}", n.replace(day.replace("-", ""), "").replace(day, ""))]
     assert not left, (len(left), left[:5])
+
+
+# ---- 8: the leak checks read lists and places on the tape, not only single instants ----------------------------------------------
+def _since(planes, day, key, rows, moment, position):
+    return sp.plane_since_rows_check(key, rows, {"moment_position": position}, moment)
+
+
+def test_the_since_check_names_a_place_on_the_tape_after_the_signals_tick_and_an_instant_inside_a_list(planes):
+    lay, _, _ = _lay(planes, "2023-10-02", "peak-lives")
+    row = lay.row(0)
+    later = max(("known_position", "end_position"), key=lambda c: row[c])
+    end = int(row[later])
+    who = {"id": "plane:peak-lives:0", "known_at_ns": int(lay.known[0]), "row": row}
+    at = int(lay.known[0])
+    assert _since(planes, "2023-10-02", "peak-lives", [who], at, end) == []
+    got = _since(planes, "2023-10-02", "peak-lives", [who], at, end - 1)
+    assert any("place on the tape after" in x and later in x for x in got), got
+    lay, _, _ = _lay(planes, "2023-10-02", "native-episodes")
+    for i in range(int(lay.placed_mask(*_last(planes, "2023-10-02")[:2]).sum())):
+        nested = [(c, v) for c, v in _instants_inside(lay.row(i))]
+        if nested:
+            break
+    column, latest = max(nested, key=lambda x: x[1])
+    who = {"id": f"plane:native-episodes:{i}", "known_at_ns": 0, "row": {column.split(".")[0]: lay.row(i)[column.split(".")[0]]}}
+    assert _since(planes, "2023-10-02", "native-episodes", [who], latest, None) == []
+    got = _since(planes, "2023-10-02", "native-episodes", [who], latest - 1, None)
+    assert any("instant after the moment" in x for x in got), got
+
+
+def _instants_inside(row):
+    """(column, instant) for every instant held inside a list or a struct of the row."""
+    def walk(v, inside):
+        if isinstance(v, dict):
+            for x in v.values():
+                yield from walk(x, True)
+        elif isinstance(v, list):
+            for x in v:
+                yield from walk(x, True)
+        elif inside and isinstance(v, int) and sp.EPOCH_LO <= v < sp.EPOCH_HI:
+            yield v
+    for c, v in row.items():
+        for t in walk(v, False):
+            yield c, t
+
+
+@pytest.mark.parametrize("day", DAYS)
+def test_the_newest_row_of_every_layer_passes_the_check_at_real_ticks(planes, day):
+    """No false alarm and no breach: at the first, a third, the middle and the last tick of the trade day."""
+    import numpy as np
+    recv, pos, rp = _last(planes, day)
+    ds = np.flatnonzero(rp.in_day)
+    commit, groups, _ = sp.plane_catalog(planes, day)
+    wrong = []
+    for k in (ds[0], ds[len(ds) // 3], ds[len(ds) // 2], ds[-1]):
+        m, p = int(rp.recv[k]), int(rp.pos[k])
+        ps = sp.plane_state(planes, day, m, p)
+        for key, info in ps["layers"].items():
+            if info["count"]:
+                lay = sp.plane_layer(planes, commit, key, groups[key])
+                late = sp.late_cells(lay.row(info["newest"]), m, p)
+                if late[0] or late[1]:
+                    wrong.append((key, m, p, late))
+    assert not wrong, (len(wrong), wrong[:4])
