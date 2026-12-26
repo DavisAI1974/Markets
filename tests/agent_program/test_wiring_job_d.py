@@ -394,3 +394,13 @@ def test_fc_the_header_says_where_the_sessions_ideas_begin_and_counts_the_rule_s
     assert laid and notes["rule_starts_laid_in_this_run_by_kind"] == dict(laid)
     said = notes["ideas_begin_at_the_stretch"]
     assert "ideas begin at the stretch" in said and "CL01 and CL02 are armed by the platform session and send orders in a paper run" in said
+
+
+def test_fd_the_header_says_how_many_opening_records_are_kept_and_their_bytes(noskip_run):
+    held = noskip_run["header"]["deciders"]["opening_records"]
+    opened = {(r["rule"], r["trade_id"]) for r in noskip_run["rows"] if r["kind"] == "signal" and r["action"] == "open"}
+    # one record for every journaled opening, and one for each manager's trade asked about, sharing its parent's opening
+    managers = held["of_them_managers_sharing_their_parents_opening"]
+    asked = {(c["rule"], c["trade_id"]) for c in noskip_run["rows"] if c["kind"] == "hold call" and "/" in c["trade_id"]}
+    assert opened and held["kept"] - managers == len(opened) and managers == len(asked) > 0
+    assert 0 < held["ticks_they_keep"] <= 2 * len(opened) and held["bytes"] > 0

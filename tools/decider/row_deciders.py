@@ -36,6 +36,7 @@ import bisect
 import gzip
 import hashlib
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -176,6 +177,19 @@ def read_events(folder):
             if (row.get("question") or {}).get("offered"):
                 row["question"]["offered"] = [join_entry(e, texts) for e in row["question"]["offered"]]
     return rows
+
+
+def held_bytes(value, seen):
+    """The bytes a value holds in memory, each object counted once (`sys.getsizeof` through its mappings, sequences and attributes)."""
+    if id(value) in seen:
+        return 0
+    seen.add(id(value))
+    total = sys.getsizeof(value)
+    if isinstance(value, dict):
+        return total + sum(held_bytes(k, seen) + held_bytes(v, seen) for k, v in value.items())
+    if isinstance(value, (list, tuple, set)):
+        return total + sum(held_bytes(v, seen) for v in value)
+    return total + (held_bytes(vars(value), seen) if hasattr(value, "__dict__") else 0)
 
 
 class AlignmentError(RuntimeError):
@@ -716,6 +730,17 @@ class Driver:
         self.line_compared = self.line_differences = self.differences = 0
         self.timings = dict(max_wall_ns=0, total_wall_ns=0, not_kept_up=0)
 
+    def opening_records(self):
+        """JOB A's OPENING RECORDS as they stand at the end of the run: how many are kept, the ticks they keep and their bytes in memory.
+        A figure written, not a release: a manager's trade can read its parent's opening after the parent's own trade is closed."""
+        records = [r for r in self.trades.values() if r["opening"] is not None]
+        held = [r["opening"] for r in records]
+        ticks = {t.position for o in held for t in (o["tick"], o["before"]) if t is not None}
+        seen: set = set()
+        return dict(kept=len(held), of_them_managers_sharing_their_parents_opening=sum(1 for r in records if r["parent"] is not None),
+                    ticks_they_keep=len(ticks),
+                    bytes=sum(held_bytes(t, seen) for o in held for t in (o["tick"], o["before"]) if t is not None))
+
     def differ(self, **difference):
         """A row-for-row difference (the feed's quote, or one of the two lines): counted and written whole as it is made, none dropped."""
         self.differences += 1
@@ -1181,5 +1206,6 @@ class Driver:
             tick_timing_ns=self.timings, question_bytes_each_in_signals_jsonl=True,
             largest_question_bytes=max((s["question_bytes"] for s in self.signals), default=0),
             not_handed=self.walk.not_handed, kept_back=self.walk.kept_back, handed=self.walk.handed,
+            opening_records=self.opening_records(),
             laid=dict(self.laid.counts, starts_by_kind=dict(sorted(self.laid.by_kind.items())), not_laid=PROGRAM_NOT_LAID, results="price steps at the quote from the origin, the best bid's and the "
                       "best ask's each its own, plus = with the trade; gross"))
