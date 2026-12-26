@@ -23,7 +23,8 @@ short, and buyers. Price is the trade prints, in whole price steps; steps "from 
           not come over to the buyers (it is not above zero: below, at zero or empty). The state is read AT EVERY PLACE
           ON THE TAPE: at every print (with the read that print made) and at every moment trades leave a line's span
           between two prints, in the order `root.swing_turns.by_tape_place` gives. So it can fire at bail 1's own print,
-          or later while price is still under the low; it cannot fire while the print standing is at or above the low.
+          or later: in the first stay below the low, or in a LATER stay after price had been back at or above the low
+          (`bail2_in_the_first_stay` tells which); it cannot fire while the print standing is at or above the low.
   BAIL 3  a second lower low: after bail 1 price BOUNCED (a print above the lowest print so far since the break; no
           least size, the bounce's own size is carried) and then printed below that lowest print. THE NEW LOW is the
           lowest print before the bounce.
@@ -39,6 +40,9 @@ nothing of the tape later than the place where the bail fires (the check cuts th
 again). That a bail did NOT fire is known only at the trade day's end. The whole table lies in `afterwards/` and is
 never handed to a decider as it is. THE ROW OF A TRADE SHOWS THE BOOK BEFORE THE TRADE TOOK FROM IT (step 3's head):
 the best bid and ask at a bail are those on the stored row of the bail's own tick, held from the last row that had one.
+EVERY `steps` COLUMN IS FROM PRINT TO PRINT. Beside them, at the quote: the best bid and ask that stood at the entry and
+at each bail, and THE BID'S CHANGE AND THE ASK'S CHANGE from the entry to the bail, each its own column, the trade's way
+counted up. No fill is assumed: which side a trade would be opened or closed at is not said here.
 
 The dipole is the stored 60-second line and the exhaustion the stored 20-second line; no line is made here. Each trade
 day its own. Gross: no order, fill, fee or cost. Trade day 2023-10-18 is refused before anything of it is read.
@@ -72,7 +76,11 @@ STANDS = {1: "with the trade", -1: "against the trade", 0: "at zero or empty"}
 CLOSED_BY = ("bail 2", "bail 3", "bail 2 and bail 3 at the same print", "neither by the trade day's end")
 AT_THE_ENTRY = "at the entry: nothing of the tape later than the candidate is in it"
 AT_THE_BAIL = ("at the bail's own tick: nothing of the tape later than the place where the bail fires is in it (that the bail did "
-               "NOT fire is known only at the trade day's end; an empty cell says it did not fire)")
+               "NOT fire is known only at the trade day's end; ONLY `bail<n>_fired` says whether it fired: a cell can be empty "
+               "though the bail fired, where no print stands between, a line had no read yet or no row had a quote yet)")
+A_KEY = ("only when the trade day is over: every 'a new price' of the whole trade day is numbered before the first 'a line came "
+         "over'. It is a key to step 3's table, never a reading")
+BOOK_BEFORE = "THE ROW OF A TRADE SHOWS THE BOOK BEFORE THAT TRADE TOOK FROM IT"
 AT_THE_LATER_BAIL = ("at this bail's own tick where it fired; where it did not fire, only at the trade day's end (empty where bail 1 "
                      "did not fire)")
 WHEN_THE_STAY_ENDS = "when price has printed back at or above the low, or the trade day has ended (empty where bail 1 did not fire)"
@@ -80,11 +88,33 @@ AFTERWARDS = "only afterwards"
 GROUPS = ((0, 0, "0"), (1, 1, "1"), (2, 4, "2 to 4"), (5, 9, "5 to 9"), (10, 19, "10 to 19"), (20, None, "20 or more"))
 NOT_BACK = "not back to the entry"
 NONE_BETWEEN, BELOW_THE_ENTRY = "no print between", "never above the entry"
+NO_PRINT_AFTER = "no print after the entry"
+HOW_THE_COUNTS_ARE_NAMED = {
+    "the cells": "each kind of candidate, line and way its own ('a new price | - | up'); nothing is summed across cells, averaged or ranked",
+    "the step groups": "0, 1, 2 to 4, 5 to 9, 10 to 19, 20 or more: GROUPED ONLY TO BE READ; every amount is in the table, and no group is a "
+                       "line drawn for a trade",
+    "the_low_never_broke": "no print below the low before the trade day ended: no bail could fire. by_best_steps_to_the_end: the highest "
+                           "print after the entry, in price steps from the entry; '" + NO_PRINT_AFTER + "': the entry stands at the trade "
+                           "day's last print",
+    "the_low_broke": "bail 1 fired. THE LOW BREAKS AT ANY TIME BEFORE THE TRADE DAY ENDS, often long after price had gone the trade's way",
+    "distinct_first_breaks": "the distinct bail 1 prints the cell's lines stand on: MANY LINES SHARE ONE BREAK, so a count of lines is not "
+                             "a count of separate moments",
+    "by_how_far_price_then_went_on": "from the deepest print of the first stay below the low: the highest print before price printed below "
+                                     "that deepest print, in price steps from the entry; '" + NOT_BACK + "': it stayed below the entry",
+    "bail2_before_it_went_on / bail3_before_it_went_on": "the bail fired at or before that highest print",
+    "closed_before_it_went_on": "bail 2 or bail 3 had fired at or before that highest print (in the group '" + NOT_BACK + "' price never "
+                                "came back to the entry after it)",
+    "not_closed_by_the_print_it_went_on_to": "neither bail 2 nor bail 3 had fired by that highest print. IT DOES NOT SAY THE TRADE WAS NEVER "
+                                             "CLOSED: most of these lines are closed later, at a print below the low",
+    "by_how_far_price_had_gone_before_the_low_broke": "the highest print between the entry and bail 1, in price steps from the entry; '"
+                                                      + NONE_BETWEEN + "': bail 1 is the next print after the entry; '" + BELOW_THE_ENTRY
+                                                      + "': every print between stood below the entry",
+}
 
 OWN = [   # (name, what, known)
     ("trade_day", "the trade day", AT_THE_ENTRY),
     ("candidate_line", "the line's number in step 3's table (afterwards/swing-candidates/), from 0: this table is that table line for "
-                       "line, so EVERYTHING THAT STOOD AT THE ENTRY is that line's columns, not copied here", AT_THE_ENTRY),
+                       "line, so EVERYTHING THAT STOOD AT THE ENTRY is that line's columns, not copied here", A_KEY),
     ("candidate", "the kind of candidate: 'a new price' or 'a line came over'", AT_THE_ENTRY),
     ("direction", "up: bought at a low; down: sold at a high (the same trade turned over)", AT_THE_ENTRY),
     ("line", "for 'a line came over': which line (line20 the 20-second exhaustion line, line60 the 60-second dipole line)", AT_THE_ENTRY),
@@ -96,6 +126,9 @@ OWN = [   # (name, what, known)
     ("low_price", "THE LOW WE BOUGHT: for 'a new price' the entry itself; for 'a line came over' the low the line came out of", AT_THE_ENTRY),
     ("low_position_on_tape", "the last print at that low up to the entry", AT_THE_ENTRY),
     ("steps_from_the_low", "price steps from that low to the entry (0 for 'a new price')", AT_THE_ENTRY),
+    ("entry_best_bid", "the best bid on the stored row that stood at the entry (the row of the entry's print; for trades leaving the "
+                       "last row received by that moment), held from the last row that had one, dollars. " + BOOK_BEFORE, AT_THE_ENTRY),
+    ("entry_best_ask", "the best ask at the entry, read the same way", AT_THE_ENTRY),
 ]
 PER_BAIL = [  # (name, what, known); the same for each of the three bails
     ("fired", "true where the bail fired before the trade day ended", "true: " + AT_THE_BAIL),
@@ -104,9 +137,13 @@ PER_BAIL = [  # (name, what, known); the same for each of the three bails
     ("print_position_on_tape", "the print standing where it fired: the print itself, or the last print before trades leaving", AT_THE_BAIL),
     ("print_price", "that print's price", AT_THE_BAIL),
     ("best_bid", "the best bid on the stored row that stood (the row of that print's tick; for trades leaving the last row received "
-                 "by that moment), held from the last row that had one, dollars", AT_THE_BAIL),
+                 "by that moment), held from the last row that had one, dollars. " + BOOK_BEFORE, AT_THE_BAIL),
     ("best_ask", "the best ask, read the same way", AT_THE_BAIL),
-    ("steps_from_the_entry", "price steps from the entry to that print, the trade's way counted up (below zero: against the trade)", AT_THE_BAIL),
+    ("bid_steps_from_the_entry", "AT THE QUOTE: THE BID'S CHANGE, in price steps, from the row that stood at the entry to the row that "
+                                 "stood at the bail, the trade's way counted up (empty where either had no bid yet). No fill is assumed", AT_THE_BAIL),
+    ("ask_steps_from_the_entry", "AT THE QUOTE: THE ASK'S CHANGE, its own column, read the same way", AT_THE_BAIL),
+    ("steps_from_the_entry", "FROM PRINT TO PRINT: price steps from the entry's print to that print, the trade's way counted up (below "
+                             "zero: against the trade)", AT_THE_BAIL),
     ("steps_below_the_low", "price steps that print stands below the low we bought", AT_THE_BAIL),
     ("seconds_from_the_entry", "seconds from the entry to the bail", AT_THE_BAIL),
     ("tape_trades_from_the_entry", "prints from the entry's print to the print standing at the bail", AT_THE_BAIL),
@@ -120,7 +157,10 @@ PER_BAIL = [  # (name, what, known); the same for each of the three bails
     ("steps_came_back", "WHAT CAME AFTER IT: price steps price went the trade's way from the print standing at the bail before it "
                         "printed below that print (or by the trade day's end). FURTHER IS BETTER", AFTERWARDS),
 ]
-LATER_BAIL = [  # for bails 2 and 3: what waiting past bail 1 cost or gave
+LATER_BAIL = [  # for bails 2 and 3: what waiting past bail 1 came to
+    ("in_the_first_stay", "true where this bail fired in THE FIRST STAY BELOW THE LOW (before price first printed back at or above the low "
+                          "after bail 1); false where price had been back at or above the low and this bail fired in a LATER stay "
+                          "below it: then it is no longer about the first break", AT_THE_BAIL),
     ("seconds_after_bail1", "seconds from bail 1 to this bail (0: at bail 1's own print, or at a later print received in the same "
                             "nanosecond; the print's place on the tape tells which)", AT_THE_BAIL),
     ("steps_past_bail1", "WHAT WAITING PAST BAIL 1 COST OR GAVE: price steps from bail 1's print to the print standing at this bail, "
@@ -131,7 +171,9 @@ LATER_BAIL = [  # for bails 2 and 3: what waiting past bail 1 cost or gave
     ("worst_steps_since_bail1", "the worst of those prints, in price steps from the entry", AT_THE_LATER_BAIL),
     ("before_it_went_on", "true where this bail fired at or before the print price went on to after the first stay below the low "
                           "(`went_on_position_on_tape`): the bail let the trade go before it went on; false where it fired after that "
-                          "print or did not fire", AFTERWARDS),
+                          "print or did not fire. Where no print rose above the stay's deepest print, that deepest print "
+                          "is itself the print price went on to, and `went_on_steps_from_the_entry` says how far that is (it can "
+                          "be below zero: price never went on)", AFTERWARDS),
 ]
 BAIL_3 = [
     ("bail3_new_low_price", "THE NEW LOW bail 3 broke: the lowest print since bail 1 before the bounce", AT_THE_BAIL),
@@ -274,6 +316,11 @@ def bails(day: str, s: dict, made: list, quotes: dict) -> list:
                  print_position_on_tape=int(position[k]), entry_price=float(price[k]), low_price=float(price[c["low"]]),
                  low_position_on_tape=int(position[c["low"]]), steps_from_the_low=entry - low)
 
+        by0 = ("received", c["began"]) if c["leaving"] else ("position", int(position[k]))
+        bid0, ask0 = standing("bid", *by0), standing("ask", *by0)
+        r.update(entry_best_bid=bid0, entry_best_ask=ask0)
+        in_steps = lambda dollars: None if dollars is None else int(round(dollars * PS.STEPS_PER_DOLLAR))
+
         def at_place(b, p):                                # everything of a bail that is known at its own tick
             t, away = int(places["print"][p]), bool(places["leaving"][p])
             moment = int(places["moment"][p])
@@ -281,6 +328,7 @@ def bails(day: str, s: dict, made: list, quotes: dict) -> list:
             before = q[k + 1:t + 1 if away else t]         # the prints after the entry standing before the bail's place
             f = dict(fired=True, by="trades leaving" if away else "a trade", received_ns=moment, print_position_on_tape=int(position[t]),
                      print_price=float(price[t]), best_bid=standing("bid", *by), best_ask=standing("ask", *by),
+                     bid_steps_from_the_entry=None, ask_steps_from_the_entry=None,
                      steps_from_the_entry=int(q[t]) - entry, steps_below_the_low=low - int(q[t]),
                      seconds_from_the_entry=(moment - c["began"]) / NS_PER_SECOND, tape_trades_from_the_entry=t - k,
                      best_steps_before=int(before.max()) - entry if len(before) else None,
@@ -289,6 +337,9 @@ def bails(day: str, s: dict, made: list, quotes: dict) -> list:
                 i = int(places["last_read"][line][p])
                 f[f"{line}_value"] = SC._f(values[line][i]) if i >= 0 else None
                 f[f"{line}_stands"] = STANDS[int(places["side"][line][p]) * sd]
+            for side, was in (("bid", bid0), ("ask", ask0)):
+                if was is not None and f[f"best_{side}"] is not None:
+                    f[f"{side}_steps_from_the_entry"] = sd * (in_steps(f[f"best_{side}"]) - in_steps(was))
             f["steps_came_back"] = int(q[t:after[t]].max() - q[t])
             r.update({f"bail{b}_{name}": value for name, value in f.items()})
             return t
@@ -308,6 +359,8 @@ def bails(day: str, s: dict, made: list, quotes: dict) -> list:
         p1 = int(places["of_print"][j1])
         at_place(1, p1)
         fired = {1: p1}
+        back = _first(q, j1 + 1, lambda v: v >= low)          # THE FIRST STAY BELOW THE LOW: from bail 1's print to the print back
+        back_place = int(places["of_print"][back]) if back < n else P
         i = _first(w["back_q"], int(np.searchsorted(w["back"], p1, "left")), lambda v: v < low)
         if i < len(w["back"]):                              # BAIL 2: below the low while the sellers are back
             fired[2] = int(w["back"][i])
@@ -323,7 +376,6 @@ def bails(day: str, s: dict, made: list, quotes: dict) -> list:
                 r.update(bail3_new_low_price=float(price[new_low]), bail3_new_low_position_on_tape=int(position[new_low]),
                          bail3_new_low_steps_below_the_low=low - int(q[new_low]), bail3_bounce_steps=bounce - int(q[new_low]),
                          bail3_bounce_reached_the_low=bool(bounce >= low))
-        back = _first(q, j1 + 1, lambda v: v >= low)          # THE FIRST STAY BELOW THE LOW: from bail 1's print to the print back
         deepest = j1 + int(np.argmin(q[j1:back]))
         lower = int(after[deepest])
         top = deepest + int(np.argmax(q[deepest:lower]))
@@ -345,6 +397,7 @@ def bails(day: str, s: dict, made: list, quotes: dict) -> list:
                 between = q[j1 + 1:t + 1 if away else t]
                 r[f"bail{b}_seconds_after_bail1"] = (int(places["moment"][fired[b]]) - int(at[j1])) / NS_PER_SECOND
                 r[f"bail{b}_steps_past_bail1"] = int(q[t]) - int(q[j1])
+                r[f"bail{b}_in_the_first_stay"] = bool(fired[b] < back_place)
             else:
                 between = q[j1 + 1:]
             r[f"bail{b}_best_steps_since_bail1"] = int(between.max()) - entry if len(between) else None
@@ -366,7 +419,7 @@ def _group(steps) -> str:
 
 
 def counts_of(lines: list) -> dict:
-    """THE COUNT THAT SETTLES IT, each kind of candidate, line and way its own, nothing averaged: the trades whose low never
+    """THE COUNTS, each kind of candidate, line and way its own, nothing averaged: the trades whose low never
     broke (no bail could fire), and the trades whose low broke BY HOW FAR PRICE THEN WENT ON from the first stay below the
     low (in price steps from the entry; grouped only to be read, every amount is in the table): how many of them each bail
     fired on before price went on, and how many the close by his rule let go before it or kept through it. THE LOW BREAKS
@@ -378,23 +431,29 @@ def counts_of(lines: list) -> dict:
     out = {}
     for r in lines:
         cell = out.setdefault(" | ".join(str(v) for v in (r["candidate"], r["line"] or "-", r["direction"])), dict(
-            candidates=0, the_low_never_broke=dict(candidates=0, by_best_steps_to_the_end={g: 0 for _, _, g in GROUPS}),
-            the_low_broke=dict(candidates=0, bail2_at_bail1s_own_print=0, bail2_fired=0, bail3_fired=0,
+            candidates=0, the_low_never_broke=dict(candidates=0, by_best_steps_to_the_end={g: 0 for g in [NO_PRINT_AFTER] + names}),
+            the_low_broke=dict(candidates=0, distinct_first_breaks=set(), bail2_at_bail1s_own_print=0, bail2_fired=0,
+                               bail2_fired_in_the_first_stay=0, bail2_fired_in_a_later_stay=0, bail3_fired=0,
+                               bail3_fired_in_the_first_stay=0, bail3_fired_in_a_later_stay=0,
                                closed_by={w: 0 for w in CLOSED_BY},
                                by_how_far_price_then_went_on={g: dict(candidates=0, bail2_before_it_went_on=0, bail3_before_it_went_on=0,
-                                                                      closed_before_it_went_on=0, kept_through=0) for g in names},
+                                                                      closed_before_it_went_on=0, not_closed_by_the_print_it_went_on_to=0) for g in names},
                                by_how_far_price_had_gone_before_the_low_broke={
-                                   h: dict(candidates=0, then_went_on={g: dict(candidates=0, closed_before_it_went_on=0, kept_through=0)
+                                   h: dict(candidates=0, then_went_on={g: dict(candidates=0, closed_before_it_went_on=0, not_closed_by_the_print_it_went_on_to=0)
                                                                        for g in names}) for h in before})))
         cell["candidates"] += 1
         if not r["bail1_fired"]:
             never = cell["the_low_never_broke"]
             never["candidates"] += 1
-            if r["best_steps_to_the_end"] is not None:
-                never["by_best_steps_to_the_end"][_group(r["best_steps_to_the_end"])] += 1
+            best = r["best_steps_to_the_end"]
+            never["by_best_steps_to_the_end"][NO_PRINT_AFTER if best is None else _group(best)] += 1
             continue
         broke = cell["the_low_broke"]
         broke["candidates"] += 1
+        broke["distinct_first_breaks"].add(r["bail1_print_position_on_tape"])
+        for b in (2, 3):
+            if r[f"bail{b}_fired"]:
+                broke[f"bail{b}_fired_in_the_first_stay" if r[f"bail{b}_in_the_first_stay"] else f"bail{b}_fired_in_a_later_stay"] += 1
         broke["bail2_at_bail1s_own_print"] += bool(r["bail2_fired"] and r["bail2_by"] == "a trade"       # the same print, not only the same nanosecond
                                                    and r["bail2_print_position_on_tape"] == r["bail1_print_position_on_tape"])
         broke["bail2_fired"] += r["bail2_fired"]
@@ -406,14 +465,16 @@ def counts_of(lines: list) -> dict:
         g["bail2_before_it_went_on"] += r["bail2_before_it_went_on"]
         g["bail3_before_it_went_on"] += r["bail3_before_it_went_on"]
         g["closed_before_it_went_on"] += either
-        g["kept_through"] += not either
+        g["not_closed_by_the_print_it_went_on_to"] += not either
         had = r["bail1_best_steps_before"]
         h = broke["by_how_far_price_had_gone_before_the_low_broke"][NONE_BETWEEN if had is None else BELOW_THE_ENTRY if had < 0 else _group(had)]
         h["candidates"] += 1
         g = h["then_went_on"][_group(r["went_on_steps_from_the_entry"])]
         g["candidates"] += 1
         g["closed_before_it_went_on"] += either
-        g["kept_through"] += not either
+        g["not_closed_by_the_print_it_went_on_to"] += not either
+    for cell in out.values():
+        cell["the_low_broke"]["distinct_first_breaks"] = len(cell["the_low_broke"]["distinct_first_breaks"])
     return out
 
 
@@ -435,6 +496,9 @@ def run(day, rows_folder, out) -> dict:
     s = LR.stored(rows_folder, day)
     opens, closes = trade_day_bounds(trade_day)
     checks.need(opens <= int(s["time"][0]) and int(s["time"][-1]) < closes, "a stored trade is outside the trade day")
+    for name in ST.LINES.values():                         # no read of a line lies in the halt or after the trade day
+        checks.need(len(s[name + "_at"]) == 0 or (opens <= int(s[name + "_at"][0]) and int(s[name + "_at"][-1]) < closes),
+                    f"a stored read of the {name} line is outside the trade day")
     s["by_tape_place"] = ST.by_tape_place(rows_folder, day, s)
     lines = make(day, s, ST.quote_rows(rows_folder, trade_day))
     out.mkdir(parents=True, exist_ok=True)
@@ -466,6 +530,17 @@ def run(day, rows_folder, out) -> dict:
         the_candidates_are_not_separate_trades="many candidates stand on one low and share what came after it (a hump's line and the new "
                                                "price it came out of; the small swings inside the big ones): a count of lines is not a "
                                                "count of separate moments",
+        the_quote_at_a_bail=BOOK_BEFORE + ": the best bid and ask at the entry and at a bail are those on the stored row of that tick, held "
+                            "from the last row that had one (for trades leaving, the last row received by that moment). A print can stand "
+                            "beyond or inside that quote",
+        steps_are_from_print_to_print="every `steps` column is counted from print to print. AT THE QUOTE there are, each its own column, "
+                                      "the bid's change and the ask's change from the entry to each bail (`bail<n>_bid_steps_from_the_entry`, "
+                                      "`bail<n>_ask_steps_from_the_entry`). No fill is assumed and none is in any figure",
+        bail_2_and_3_in_a_later_stay="bail 2 (and bail 3) can fire after price had been back at or above the low, in a LATER stay below it: "
+                                     "`bail<n>_in_the_first_stay` is false there, and the bail is then no longer about the first break",
+        how_the_counts_are_named=HOW_THE_COUNTS_ARE_NAMED,
+        lines_whose_low_broke=sum(1 for r in lines if r["bail1_fired"]),
+        distinct_first_breaks_each_way=len({(r["direction"], r["bail1_print_position_on_tape"]) for r in lines if r["bail1_fired"]}),
         counts=counts_of(lines), seconds=round(time.time() - began, 1))
     (out / f"SWING-BAILS-{day}.json").write_text(json.dumps(receipt, indent=1) + "\n")
     return receipt
@@ -478,7 +553,10 @@ def main():
     parser.add_argument("--out", required=True, help="a folder outside the daily files")
     args = parser.parse_args()
     receipt = run(args.trade_day, args.rows, args.out)
-    print(json.dumps(dict(files=receipt["files"], counts=receipt["counts"], seconds=receipt["seconds"]), indent=1))
+    print(json.dumps(dict(files=receipt["files"], the_candidates_are_not_separate_trades=receipt["the_candidates_are_not_separate_trades"],
+                          lines_whose_low_broke=receipt["lines_whose_low_broke"],
+                          distinct_first_breaks_each_way=receipt["distinct_first_breaks_each_way"], counts=receipt["counts"],
+                          seconds=receipt["seconds"]), indent=1))
 
 
 if __name__ == "__main__":

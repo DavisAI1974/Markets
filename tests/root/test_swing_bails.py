@@ -146,7 +146,7 @@ def test_the_three_bails_by_a_plain_walk_from_each_entry(made):
         began = c["began_received_ns"][n]
         assert (began == at[k]) if c["began_by"][n] == "a trade" else (at[k] < began and (k + 1 == total or began < at[k + 1]))
         found, hi, lo, since_hi, since_lo = {}, None, None, None, None
-        new_low, new_low_at, bounced, bounce_hi = None, None, False, None
+        new_low, new_low_at, bounced, bounce_hi, been_back = None, None, False, None, False
 
         def fire(b, j, idx):                                # what the walk knows where a bail fires: nothing later than that place
             moment, v20, v60, away = p["places"][j][idx]
@@ -158,7 +158,7 @@ def test_the_three_bails_by_a_plain_walk_from_each_entry(made):
                     best_since = here if best_since is None else max(best_since, here)
                     worst_since = here if worst_since is None else min(worst_since, here)
             found[b] = dict(j=j, idx=idx, moment=moment, away=away, v20=v20, v60=v60, best=best, worst=worst,
-                            best_since=best_since, worst_since=worst_since)
+                            best_since=best_since, worst_since=worst_since, first_stay=not been_back)
 
         j = k + 1
         while j < total:
@@ -167,6 +167,8 @@ def test_the_three_bails_by_a_plain_walk_from_each_entry(made):
             if 1 in found and (2 in found or lowest_from[j] >= low) and (3 in found or lowest_from[j] >= new_low):
                 break
             here = sd * steps[j]
+            if 1 in found and here >= low:
+                been_back = True                            # price printed back at or above the low: the first stay is over
             if 1 not in found:
                 if here < low:                              # BAIL 1: the first print below the low
                     fire(1, j, 0)
@@ -222,7 +224,8 @@ def test_the_three_bails_by_a_plain_walk_from_each_entry(made):
         if 1 not in found:
             assert c["closed_by"][n] == "neither by the trade day's end" and empty(c["closed_steps_from_the_entry"][n])
             for b in (2, 3):
-                for column in ("seconds_after_bail1", "steps_past_bail1", "best_steps_since_bail1", "worst_steps_since_bail1", "before_it_went_on"):
+                for column in ("seconds_after_bail1", "steps_past_bail1", "best_steps_since_bail1", "worst_steps_since_bail1", "before_it_went_on",
+                               "in_the_first_stay"):
                     assert empty(c[f"bail{b}_{column}"][n]), (n, b, column)
             seen["never"] += 1
             continue
@@ -234,9 +237,11 @@ def test_the_three_bails_by_a_plain_walk_from_each_entry(made):
                 f = found[b]
                 assert f["j"] >= j1 and name("seconds_after_bail1") == (f["moment"] - at[j1]) / NS >= 0, (n, b)
                 assert name("steps_past_bail1") == sd * (steps[f["j"]] - steps[j1]), (n, b)
+                assert name("in_the_first_stay") is f["first_stay"], (n, b)
+                seen[("later stay", b)] = seen.get(("later stay", b), 0) + (not f["first_stay"])
                 best, worst = f["best_since"], f["worst_since"]
             else:
-                assert empty(name("seconds_after_bail1")) and empty(name("steps_past_bail1")), (n, b)
+                assert empty(name("seconds_after_bail1")) and empty(name("steps_past_bail1")) and empty(name("in_the_first_stay")), (n, b)
                 best = highest_from[j1 + 1] if j1 + 1 < total else None       # to the trade day's end, from the walk backward
                 worst = lowest_from[j1 + 1] if j1 + 1 < total else None
             assert same(name("best_steps_since_bail1"), None if best is None else best - entry), (n, b)
@@ -268,6 +273,7 @@ def test_the_three_bails_by_a_plain_walk_from_each_entry(made):
         assert same(c["closed_steps_from_the_entry"][n], None if closing is None else sd * steps[found[closing]["j"]] - entry), n
     assert seen[1] > 5000 and seen[2] > 5000 and seen[3] > 5000 and seen["leaving"] > 0 and seen["bail 2 after bail 1"] > 100
     assert seen["never"] > 0 and seen[1] + seen["never"] == made["table"].num_rows
+    assert seen[("later stay", 2)] > 1000 and seen[("later stay", 3)] > 1000
 
 
 @there
@@ -329,7 +335,6 @@ def test_the_first_stay_below_the_low_and_how_far_price_then_went_on_by_a_plain_
             t = p["place"][c[f"bail{b}_print_position_on_tape"][n]] if fired else None
             by_then = fired and (t < top_at or (t == top_at and c[f"bail{b}_by"][n] == "a trade"))
             assert c[f"bail{b}_before_it_went_on"][n] == by_then, (n, b)
-        last = total - 1                                    # where the trade stood at the trade day's end
     for n in range(made["table"].num_rows):
         sd, k, entry, low = entry_of(c, p, n)
         last = total - 1
@@ -347,6 +352,11 @@ def test_the_quote_at_each_bail_is_the_gates_row_that_stood(made):
     p, c = made["plain"], made["columns"]
     trade_day = PS.parse_trade_day(DAY)
     at_print, moments = {}, set()
+    for n in range(made["table"].num_rows):                 # the entry's own row
+        if c["began_by"][n] == "a trade":
+            at_print[c["print_position_on_tape"][n]] = None
+        else:
+            moments.add(c["began_received_ns"][n])
     for b in (1, 2, 3):
         for n in range(made["table"].num_rows):
             if c[f"bail{b}_fired"][n]:
@@ -366,16 +376,29 @@ def test_the_quote_at_each_bail_is_the_gates_row_that_stood(made):
     for m in moments[due:]:
         at_moment[m] = (bid, ask)
     dollars = lambda v: None if v is None else v / 10 ** 9
-    checked = 0
+    thousandths = lambda v: None if v is None else int(round(v / 10 ** 6))      # the gate's billionths of a dollar, in price steps
+    checked = changes = 0
+    entry = []
+    for n in range(made["table"].num_rows):
+        held = at_print[c["print_position_on_tape"][n]] if c["began_by"][n] == "a trade" else at_moment[c["began_received_ns"][n]]
+        assert held is not None, n
+        assert same(c["entry_best_bid"][n], dollars(held[0])) and same(c["entry_best_ask"][n], dollars(held[1])), n
+        entry.append(held)
     for b in (1, 2, 3):
         for n in range(made["table"].num_rows):
             if not c[f"bail{b}_fired"][n]:
+                assert empty(c[f"bail{b}_bid_steps_from_the_entry"][n]) and empty(c[f"bail{b}_ask_steps_from_the_entry"][n]), (n, b)
                 continue
             held = at_print[c[f"bail{b}_print_position_on_tape"][n]] if c[f"bail{b}_by"][n] == "a trade" else at_moment[c[f"bail{b}_received_ns"][n]]
             assert held is not None, (n, b)                 # the bail's print has a stored row of its own tick
             assert same(c[f"bail{b}_best_bid"][n], dollars(held[0])) and same(c[f"bail{b}_best_ask"][n], dollars(held[1])), (n, b)
+            sd = SIGN[c["direction"][n]]
+            for side, was, now in (("bid", entry[n][0], held[0]), ("ask", entry[n][1], held[1])):      # each its own, the trade's way up
+                change = None if was is None or now is None else sd * (thousandths(now) - thousandths(was))
+                assert same(c[f"bail{b}_{side}_steps_from_the_entry"][n], change), (n, b, side)
+                changes += change is not None
             checked += 1
-    assert checked > 15000 and len(moments) > 0
+    assert checked > 15000 and changes > 30000 and len(moments) > 0
 
 
 @there
@@ -389,6 +412,13 @@ def test_every_column_says_when_it_is_known_and_the_counts_are_the_tables_own(ma
     assert {"bail1_steps_came_back", "bail2_steps_came_back", "bail3_steps_came_back", "went_on_steps_from_the_entry",
             "end_steps_from_the_entry", "bail2_before_it_went_on", "bail3_before_it_went_on"} <= afterwards
     assert not afterwards & {name for b in SB.BAILS for name in SB.AT_THE_BAIL_COLUMNS[b]}
+    known = {col["name"]: col["known"] for col in receipt["columns"]}
+    assert known["candidate_line"] == SB.A_KEY != SB.AT_THE_ENTRY and "only when the trade day is over" in SB.A_KEY
+    assert "ONLY `bail<n>_fired` says whether it fired" in SB.AT_THE_BAIL
+    assert receipt["how_the_counts_are_named"] and "BEFORE THAT TRADE TOOK FROM IT" in receipt["the_quote_at_a_bail"]
+    broke_lines = [n for n in range(made["table"].num_rows) if c["bail1_fired"][n]]
+    assert receipt["lines_whose_low_broke"] == len(broke_lines)
+    assert receipt["distinct_first_breaks_each_way"] == len({(c["direction"][n], c["bail1_print_position_on_tape"][n]) for n in broke_lines})
     assert receipt["place"] == "afterwards/swing-bails/" and receipt["provisional_and_gross"] is True
     groups = lambda v: "not back to the entry" if v < 0 else "0" if v == 0 else "1" if v == 1 else "2 to 4" if v <= 4 else \
         "5 to 9" if v <= 9 else "10 to 19" if v <= 19 else "20 or more"
@@ -399,26 +429,27 @@ def test_every_column_says_when_it_is_known_and_the_counts_are_the_tables_own(ma
         add("candidates")
         if not c["bail1_fired"][n]:
             add("never")
-            if c["best_steps_to_the_end"][n] is not None:
-                add("never", groups(c["best_steps_to_the_end"][n]))
+            add("never", "no print after the entry" if c["best_steps_to_the_end"][n] is None else groups(c["best_steps_to_the_end"][n]))
             continue
         add("broke")
+        cell.setdefault("breaks", set()).add(c["bail1_print_position_on_tape"][n])
         add("closed_by", c["closed_by"][n])
         g = groups(c["went_on_steps_from_the_entry"][n])
         add("went", g, "candidates")
         for b in (2, 3):
             if c[f"bail{b}_fired"][n]:
                 add(f"bail{b}_fired")
+                add(f"bail{b}_fired_in_the_first_stay" if c[f"bail{b}_in_the_first_stay"][n] else f"bail{b}_fired_in_a_later_stay")
             if c[f"bail{b}_before_it_went_on"][n]:
                 add("went", g, f"bail{b}_before_it_went_on")
         if c["bail2_fired"][n] and c["bail2_print_position_on_tape"][n] == c["bail1_print_position_on_tape"][n] and c["bail2_by"][n] == "a trade":
             add("bail2_at_bail1s_own_print")
-        add("went", g, "closed_before_it_went_on" if (c["bail2_before_it_went_on"][n] or c["bail3_before_it_went_on"][n]) else "kept_through")
+        add("went", g, "closed_before_it_went_on" if (c["bail2_before_it_went_on"][n] or c["bail3_before_it_went_on"][n]) else "not_closed_by_the_print_it_went_on_to")
         had = c["bail1_best_steps_before"][n]
         h = "no print between" if had is None else "never above the entry" if had < 0 else groups(had)
         add("had", h, "candidates")
         add("had", h, g, "candidates")
-        add("had", h, g, "closed_before_it_went_on" if (c["bail2_before_it_went_on"][n] or c["bail3_before_it_went_on"][n]) else "kept_through")
+        add("had", h, g, "closed_before_it_went_on" if (c["bail2_before_it_went_on"][n] or c["bail3_before_it_went_on"][n]) else "not_closed_by_the_print_it_went_on_to")
     assert set(tally) == set(receipt["counts"]) and len(tally) == 6
     for name, cell in tally.items():
         r = receipt["counts"][name]
@@ -426,16 +457,22 @@ def test_every_column_says_when_it_is_known_and_the_counts_are_the_tables_own(ma
         assert r["the_low_never_broke"]["candidates"] == cell.get(("never",), 0)
         for g, count in r["the_low_never_broke"]["by_best_steps_to_the_end"].items():
             assert count == cell.get(("never", g), 0), (name, g)
+        assert sum(r["the_low_never_broke"]["by_best_steps_to_the_end"].values()) == r["the_low_never_broke"]["candidates"]      # none falls out
         broke = r["the_low_broke"]
         assert broke["candidates"] == cell.get(("broke",), 0) == r["candidates"] - r["the_low_never_broke"]["candidates"]
         assert broke["bail2_fired"] == cell.get(("bail2_fired",), 0) and broke["bail3_fired"] == cell.get(("bail3_fired",), 0)
+        assert broke["distinct_first_breaks"] == len(cell.get("breaks", ()))
+        for b in (2, 3):
+            for where in ("in_the_first_stay", "in_a_later_stay"):
+                assert broke[f"bail{b}_fired_{where}"] == cell.get((f"bail{b}_fired_{where}",), 0), (name, b, where)
+            assert broke[f"bail{b}_fired_in_the_first_stay"] + broke[f"bail{b}_fired_in_a_later_stay"] == broke[f"bail{b}_fired"]
         assert broke["bail2_at_bail1s_own_print"] == cell.get(("bail2_at_bail1s_own_print",), 0)
         assert sum(broke["closed_by"].values()) == broke["candidates"]
         for word, count in broke["closed_by"].items():
             assert count == cell.get(("closed_by", word), 0), (name, word)
         assert sum(g["candidates"] for g in broke["by_how_far_price_then_went_on"].values()) == broke["candidates"]
         for g, counts in broke["by_how_far_price_then_went_on"].items():
-            assert counts["closed_before_it_went_on"] + counts["kept_through"] == counts["candidates"]
+            assert counts["closed_before_it_went_on"] + counts["not_closed_by_the_print_it_went_on_to"] == counts["candidates"]
             for column, count in counts.items():
                 assert count == cell.get(("went", g, column), 0), (name, g, column)
         assert sum(h["candidates"] for h in broke["by_how_far_price_had_gone_before_the_low_broke"].values()) == broke["candidates"]
@@ -467,8 +504,9 @@ def test_with_the_tape_cut_at_a_bail_everything_of_the_bails_up_to_the_cut_is_th
     assert len(line_of) == total
     twos = sorted({x for x in bail_at[2] if x is not None})
     leaving = [x for x in twos if x[1]]
-    cuts = [twos[len(twos) * i // 10] for i in (1, 3, 5, 7, 9)] + [leaving[len(leaving) // 2]]
-    assert len(set(cuts)) == 6 and any(x[1] for x in cuts) and any(not x[1] for x in cuts)
+    ones, threes = sorted({x for x in bail_at[1] if x is not None}), sorted({x for x in bail_at[3] if x is not None})
+    cuts = [twos[len(twos) * i // 10] for i in (1, 3, 5, 7, 9)] + [leaving[len(leaving) // 2], ones[len(ones) * 2 // 5], threes[len(threes) * 3 // 5]]
+    assert len(set(cuts)) == 8 and any(x[1] for x in cuts) and any(not x[1] for x in cuts)
     own = [name for name, _, _ in SB.OWN if name != "candidate_line"]       # a line's number is its place in the WHOLE table
     by_the_cut = after_the_cut = 0
     for cut in cuts:
