@@ -146,15 +146,45 @@ def test_a_row_under_a_head_that_names_the_day_is_kept_out_with_or_without_a_fig
 IN_WORDS = _ids("e1f9d339ff83 f5d0936a1792 279bf1bed1f4 e739ef470ad3")          # reviewer run 1016: a reading or a count of the test day in words
 FOUR_REASON = ("four figures in the order of the four trade days, the fourth the test day's; named by reviewer run 1016 from the wording, not yet held against "
                "its source")
+R1026 = "named by reviewer 1026 from the wording, not yet held against its source; found as "
+TOTAL_REASON = "a total over the four trade days: the test day's figure is in it"
+SPAN_REASON = "a figure taken across the four trade days: the test day's is in it"
+# the ids of reviewer run 1026 by the shape each was found by, and builder 1008's own scan, written here so that the program cannot drop one unseen
+BY_REASON = {
+    R1026 + "four figures in the order of the four trade days": _ids(
+        "c770d1485cbb fd231b4b4874 f0e75c0f302e 3d72c66cb6d2 67b2c258c3e6 b37ea43dd96c e2af1e94dad4 7abb2e9f335d 4c7251d08d33 "
+        "1f1243fb50ab eed6e2d04a4a f7e92c04df5c d1e681e03218 e6b7541cb427 ef3e7c89aa5e 097f360cd632 1f5fe97c5fdd 6c7ebbaf2085 "
+        "0ba3af7d24a6 8574b7bcf948 b8b79fd2673d 101b173d7fbd fe2badb9b871 4a64b411b50b 88c1216b1aaf c179332984e6 25cbbfc0b216 "
+        "ecee4d6c6ac8 1efba45e9bcc f077453dd8ed 8929540ab409 f56559d26b9b 6a082ec8f3af 49f91c7a8e4d 88782c97028f a114345a495d "
+        "f7dec0221d95 026a335bddc7 d2577527e531 877656d85f44 e52493cbe535 "),
+    R1026 + "the test day's figure alone or in a shorter run": _ids(
+        "b75641277182 b61926bd7c20 b33707223fdb b4982b5078e8 3533f3ceb9a3 cdbd72708050 "),
+    R1026 + "the test day's figure in the quote only": _ids(
+        "ebcfc18b5e34 ddc28ea31f77 fdcbf1e7cc42 71a26b7c1dfc "),
+    TOTAL_REASON: _ids(
+        "524daf83bed9 6ca06e33202e c2bc2e399831 208db3ccfd34 c24f523480ba 877247cf5d10 8fa41197da4e f17d3514a941 7e3668cc6a72 "
+        "65695537aaef 03efa64bd1eb 8e1ed98d4eb7 ce4eec173341 9d2bf41e2017 1b367c52e685 34af92fd66fc 17c973a8214a c35dc26e8eba "
+        "a2f10cc4ac03 c27efe771ecd 94ee8432fa8c 5392bb1742cb c253af73d1f1 579c332fd9ec 56bcd91e0cc3 48d47c78eab6 3d91311642db "
+        "9b9f5ecff055 4131dae10a2d 94f46e1d7d83 7e7547c7f5ca cb4fbb4ef718 f68b506307af 36effb27cf01 a9d4b4c43945 2e0ccfc6cde1 "
+        "77da7e21e788 e1134eddd2a2 600a01c7b1a8 59ea96811ece 8511216411ba dac25e580bcd c7e3c46ca49b 1ba405d42dee a050e6661a34 "
+        "a4c690a05262 78ae91a53bf5 f168f973ad3c 23d00e882e82 ec78bd67de82 275a47263876 6950ed0edf37 2457d7a20da4 eaef2c66280b "
+        "8ad7b83e8995 "),
+    SPAN_REASON: _ids(
+        "4828a49d1c12 a90d03f915e7 5cf7ee057122 a4a5fb6ee69d bd7c26ec3ffc c480dd05acdf 793c9b68b911 26a8731e4cae 77a8c04f0905 "
+        "5819c6a67673 c885355459e9 885a46d774eb b466da464420 a6513142889c 9043c4138656 0a60f48cfb13 b5cc458a08af 7dc83a48b9aa "
+        "b03866ea66bd b7e91d5593f0 3bb0bf311f3b "),
+}
 
 
 def test_the_claims_listed_by_id_are_kept_out_each_with_its_reason_and_every_listed_id_is_in_the_graph(live):
-    """The 157: the four that state a reading in words, and reviewer run 1016's 153 (the main session's decision) that give four figures in the order of the four
-    trade days, whether or not they name the day. An id that leaves the graph fails here."""
+    """The 284: the four that state a reading in words; reviewer run 1016's 153 that give four figures in the order of the four trade days; reviewer run 1026's 51;
+    and the 76 totals, ranges and bounds over the four trade days (the main session's decision: a total holds the test day's figure). Whether or not they name the
+    day. An id that leaves the graph fails here."""
     store, dirs, root = live
     claims = {c["id"]: c["attrs"] for c in store.nodes("Claim")}
     listed = research_home.LISTED
-    assert (len(listed), sum(why == FOUR_REASON for why in listed.values())) == (157, 153)
+    assert (len(listed), sum(why == FOUR_REASON for why in listed.values())) == (284, 153)
+    assert [r for r, ids in BY_REASON.items() if sorted(ids) != sorted(c for c, why in listed.items() if why == r)] == []
     assert [c for c in listed if c not in claims] == []
     assert [c for c in IN_WORDS if "in words" not in listed.get(c, "")] == []
     assert [c for c in _ids("44aad13a97d2 38ec94de5d1f 535d1d33a9b6 9695c1f9625e") if listed.get(c) != FOUR_REASON] == []
@@ -163,7 +193,7 @@ def test_the_claims_listed_by_id_are_kept_out_each_with_its_reason_and_every_lis
     assert len(marks) == len(d["marks"]) and d["listed_not_in_graph"] == []
     assert [c for c in listed if c not in marks] == [] and not set(listed) & {x["claim"] for x in d["stays"]}
     by_list = [m for m in d["marks"] if m["kept_for"] == "test_day_listed"]
-    assert {m["claim"] for m in by_list} <= set(listed) and len(by_list) >= 157 - len([c for c in listed if CHECK_FORMS.search(_words(claims[c]))])
+    assert {m["claim"] for m in by_list} == set(listed) and len(by_list) == 284
     assert [m["claim"] for m in by_list if m["kept_why"] != listed[m["claim"]] + "; reachable by its id"] == []
     assert {"claim:19f40b9664f7", "claim:9988ea2c1cb3"} <= {x["claim"] for x in d["stays"]}          # the main session: these two stay, neither gives a reading
 

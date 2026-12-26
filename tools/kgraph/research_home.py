@@ -22,7 +22,7 @@ WHICH CLAIMS, asked of EVERY claim of the graph, whoever said it (his words too)
       and claim ids (7 or more hex digits with a letter and a digit); names that hold digits (CL07, D-01, names that mix letters and digits). A number written
       in words is not a figure.
   AND A LIST BY ID (`LISTED`), each with its reason: claims that state a reading or a count of the day in words, and claims that give four figures in the order of the
-  four trade days, whether or not they name the day.
+  four trade days, whether or not they name the day; and claims that give a total, a range or a bound over the four trade days, which holds the day's.
   A claim that names the day, holds no figure and is no row under such a head stays in a text; so does every claim that does not name it.
 
   python3 -m tools.kgraph.research_home [--data D] [--graph-dir G] mark [--list FOLDER]
@@ -117,7 +117,7 @@ UNDER_WHY = NAMED_BY["table head"] + ": kept out with or without a figure"
 
 
 # CLAIMS KEPT OUT BY ID, whatever their words: what no rule of the words can tell. An id is taken off the list, with its reason, by a later commit (`withdraw` then
-# takes its mark). Reviewer run 1016 named them all.
+# takes its mark). Reviewer runs 1016 and 1026 named them; the totals and ranges over the four trade days are builder 1008's scan.
 IN_WORDS_WHY = "it states a reading or a count of the test day in words, with no figure; named by reviewer run 1016"
 FOUR_WHY = ("four figures in the order of the four trade days, the fourth the test day's; named by reviewer run 1016 from the wording, not yet held against its "
             "source")
@@ -142,7 +142,54 @@ _FOUR = (
     "0e7cb8848dfc 57dceb38cffd 5acc52c3f297 336de5b3763c 7c3ed837ef6e 56da2c141282 2766936dbc20 7732c4c118a6 466c776755ac "
     "e597948b4df5 e74f2941f5f3 e362bb3f2335 11afec360e87 5fed1dce2df0 ae4c5b300f3e 9695c1f9625e "
 )
-LISTED = {**{"claim:" + i: IN_WORDS_WHY for i in _IN_WORDS.split()}, **{"claim:" + i: FOUR_WHY for i in _FOUR.split()}}
+R1026 = "named by reviewer 1026 from the wording, not yet held against its source; found as "
+TOTAL_WHY = "a total over the four trade days: the test day's figure is in it"
+SPAN_WHY = "a figure taken across the four trade days: the test day's is in it"
+_FOUR_1026 = (
+    "c770d1485cbb fd231b4b4874 f0e75c0f302e 3d72c66cb6d2 67b2c258c3e6 b37ea43dd96c e2af1e94dad4 7abb2e9f335d 4c7251d08d33 "
+    "1f1243fb50ab eed6e2d04a4a f7e92c04df5c d1e681e03218 e6b7541cb427 ef3e7c89aa5e 097f360cd632 1f5fe97c5fdd 6c7ebbaf2085 "
+    "0ba3af7d24a6 8574b7bcf948 b8b79fd2673d 101b173d7fbd fe2badb9b871 4a64b411b50b 88c1216b1aaf c179332984e6 25cbbfc0b216 "
+    "ecee4d6c6ac8 1efba45e9bcc f077453dd8ed 8929540ab409 f56559d26b9b 6a082ec8f3af 49f91c7a8e4d 88782c97028f a114345a495d "
+    "f7dec0221d95 026a335bddc7 d2577527e531 877656d85f44 e52493cbe535 "
+)
+_ALONE_1026 = (
+    "b75641277182 b61926bd7c20 b33707223fdb b4982b5078e8 3533f3ceb9a3 cdbd72708050 "
+)
+_QUOTE_1026 = (
+    "ebcfc18b5e34 ddc28ea31f77 fdcbf1e7cc42 71a26b7c1dfc "
+)
+# totals: the wordings each was found by (builder 1008's scan; the last two groups it was unsure of)
+_TOTAL = (
+    # found by: a count said to be over the four trade days
+    "524daf83bed9 6ca06e33202e c2bc2e399831 208db3ccfd34 c24f523480ba 877247cf5d10 8fa41197da4e f17d3514a941 7e3668cc6a72 "
+    "65695537aaef 03efa64bd1eb 8e1ed98d4eb7 ce4eec173341 9d2bf41e2017 "
+    # found by: 'in all', a total
+    "1b367c52e685 34af92fd66fc 17c973a8214a c35dc26e8eba a2f10cc4ac03 c27efe771ecd "
+    # found by: 'all' or 'every one of' a count made over the four trade days
+    "94ee8432fa8c 5392bb1742cb c253af73d1f1 579c332fd9ec 56bcd91e0cc3 48d47c78eab6 3d91311642db 9b9f5ecff055 4131dae10a2d "
+    "94f46e1d7d83 "
+    # found by: a count with no span said, from work on the four trade days
+    "7e7547c7f5ca cb4fbb4ef718 f68b506307af 36effb27cf01 a9d4b4c43945 2e0ccfc6cde1 77da7e21e788 e1134eddd2a2 600a01c7b1a8 "
+    "59ea96811ece "
+    # found by: a size or storage total over the four trade days
+    "8511216411ba dac25e580bcd c7e3c46ca49b 1ba405d42dee a050e6661a34 a4c690a05262 78ae91a53bf5 f168f973ad3c "
+    # found by: a count over selected ticks of the four trade days, or one whose dates cannot be told
+    "23d00e882e82 ec78bd67de82 275a47263876 6950ed0edf37 2457d7a20da4 eaef2c66280b 8ad7b83e8995 "
+)
+# ranges, bounds and estimates over every trade day: not said to be totals, unsure, listed for the main session to decide
+_SPAN = (
+    # found by: a range or an extreme across the four trade days
+    "4828a49d1c12 a90d03f915e7 5cf7ee057122 a4a5fb6ee69d bd7c26ec3ffc c480dd05acdf 793c9b68b911 26a8731e4cae 77a8c04f0905 "
+    "5819c6a67673 c885355459e9 "
+    # found by: a bound or an estimate for every trade day
+    "885a46d774eb b466da464420 a6513142889c 9043c4138656 0a60f48cfb13 b5cc458a08af 7dc83a48b9aa b03866ea66bd b7e91d5593f0 "
+    "3bb0bf311f3b "
+)
+LISTED = {"claim:" + i: why for why, ids in ((IN_WORDS_WHY, _IN_WORDS), (FOUR_WHY, _FOUR),
+                                              (R1026 + "four figures in the order of the four trade days", _FOUR_1026),
+                                              (R1026 + "the test day's figure alone or in a shorter run", _ALONE_1026),
+                                              (R1026 + "the test day's figure in the quote only", _QUOTE_1026),
+                                              (TOTAL_WHY, _TOTAL), (SPAN_WHY, _SPAN)) for i in ids.split()}
 
 
 def _table_head(a: dict, dirs: dict, seen: dict) -> str | None:
