@@ -75,7 +75,8 @@ def run(folder):
         pytest.skip(f"no decider-call plan at {platform}")
     SCRATCH.mkdir(parents=True, exist_ok=True)
     data = base._scratch_data(Path(tempfile.mkdtemp(dir=SCRATCH)) / "data")
-    r = base._run(base._command(folder, data, platform, "--first", str(base.FIRST), "--plan", CALL_PLAN))
+    go = base._check_go(data.parent, given_by="a check of test_closing_options.py")
+    r = base._run(base._command(folder, data, platform, "--first", str(base.FIRST), "--plan", CALL_PLAN, "--go", str(go)))
     assert r.returncode == 0, r.stderr[-2000:]
     (folder_run,) = list((data / "paper-trading").iterdir())
     rows = [json.loads(l) for l in (folder_run / "events.jsonl").read_text().splitlines()]

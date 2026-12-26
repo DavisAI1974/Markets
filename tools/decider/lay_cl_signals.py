@@ -57,6 +57,7 @@ def _norm(x):
 
 
 def lay(rows, platform, trade_day, from_ns, to_ns, journal, out, first=None):
+    fr.refuse_the_test_day(trade_day)
     fr.load_engine(platform)
     from paper_platform.cl_rules_from_files import FileRules
     from paper_platform.engine import Engine

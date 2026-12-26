@@ -1,4 +1,4 @@
-"""Ticket 38, part E1: every column of every one of the 63 stored layers of trade day 2023-10-02 is in exactly one of the three
+"""Ticket 38, part E1 (and ticket 44, 2026-12-25: the 394 layers of the trade day that had no entry, and the other two research trade days): every column of every stored layer of trade day 2023-10-02 is in exactly one of the three
 places (the packet at the moment, the afterwards layer, the program's own trades), read from the STORED FOOTERS of the record
 branch root-rows-20231002 and the table in tools/kgraph/known_at.py. A column added to a stored layer fails the check until an
 entry names it. Real records only: the footers are the branch's own; markets-data is only read.
@@ -65,12 +65,12 @@ def _columns(src, commit, p, pq):
         doc = json.loads(gzip.decompress(src.blob(commit, p)))
         assert isinstance(doc, dict), f"{p}: a JSON document that is not one object"
         return sorted(doc)
-    if p.endswith(".txt"):
+    if p.endswith((".txt", ".sh", ".sha256", ".py")):   # a note, a script or a list of hashes: no columns
         return []
     raise AssertionError(f"{p}: a kind of file this check does not read")
 
 
-# (in the packet, in the afterwards layer, the program's own) columns of each of the 63 layers: each figure is the count of that
+# (in the packet, in the afterwards layer, out: made with the program's fill rule or its fees) columns of each of the 63 layers: each figure is the count of that
 # layer's footer columns the table puts in that place. Command (from the repository root, with MARKETS_PLANES_GIT set):
 #   python3 -c "import io,gzip,json;from tools.kgraph import known_at as k,signal_packet as sp;import pyarrow.parquet as pq;
 #   src=sp.PlaneSource(PLANES_GIT);c,g,o=sp.plane_catalog(src,'2023-10-02');
@@ -121,10 +121,10 @@ SPLIT = {
     'crypto-ng-tick-humps': (19, 0, 0),
     'crypto-ng-tick-lean-60s': (9, 0, 0),
     'crypto-ng-tick-line-20s': (9, 0, 0),
-    'crypto-ng-tick-program-trades': (0, 0, 21),
-    'crypto-ng-tick-tape-trades': (8, 0, 3),
-    'crypto-ng-tick-turns': (9, 1, 1),
-    'dipole-peaks': (2, 3, 0),
+    'crypto-ng-tick-program-trades': (10, 6, 5),
+    'crypto-ng-tick-tape-trades': (10, 1, 0),
+    'crypto-ng-tick-turns': (9, 2, 0),
+    'dipole-peaks': (1, 4, 0),
     'dipole-peaks-facts': (23, 7, 0),
     'dipoles-pinned': (0, 24, 0),
     'info-measure': (56, 0, 0),
@@ -141,11 +141,210 @@ SPLIT = {
     'trade-renders-index': (0, 0, 12),
     'vendor-restatements': (12, 0, 0),
 }
-TOTALS = (1183, 439, 37)         # the sums of the three columns above: 1,659 layer-columns of the 63 layers (one for each layer a name is in)
+# THE LAYERS OF 2026-12-25 (builder run 1010, ticket 44): the 559 layers of trade day 2023-10-02 that had no entry, all under afterwards/. The figures are the
+# header counts of the branch. First those the table puts in the packet in part or whole, (in the packet, afterwards, 0); then the layers kept
+# afterwards whole, each with its count of columns (0: a text, script or hash file).
+SPLIT.update({
+    'calc-rules_say': (114, 0, 0),
+    'research-cases-price.csv': (10, 133, 0),
+    'research-cases-starts-hump-start': (11, 81, 0),
+    'research-cases-starts-move-first-step': (12, 85, 0),
+    'research-cases-starts-move-second-step': (12, 85, 0),
+    'research-cases-starts-rule-opening': (12, 81, 0),
+    'research-cases.csv': (11, 41, 0),
+    'research-steps': (1270, 386, 0),
+})
+_AFTERWARDS_COLUMNS = {
+    'READ-FIRST.txt': 0, 'RESEARCH-STEPS.json.gz': 25, 'RESEARCH_READ_DISPOSITIONS_20231002_WHOLE_TRADE_DAY.csv': 6, 'RESEARCH_READ_LAID_20231002_WHOLE_TRADE_DAY.csv.gz': 9,
+    'RESEARCH_READ_LINES_20231002_WHOLE_TRADE_DAY.csv.gz': 318, 'after-ticks': 14, 'after-ticks-research': 5, 'after-ticks-research-own-choice': 29,
+    'calc-research_together-found-on': 29, 'columns-by-when-known.csv': 4, 'e1-two-readings.csv': 11, 'ends-guard-READ-FIRST.txt': 0,
+    'ends-guard-counts-ask-run-first-step.csv': 37, 'ends-guard-counts-ask-run-second-step.csv': 37, 'ends-guard-counts-bid-run-first-step.csv': 37,
+    'ends-guard-counts-bid-run-second-step.csv': 37, 'ends-guard-counts-hump-no-trade.csv': 37, 'ends-guard-counts-hump-on-trade.csv': 37,
+    'ends-guard-counts-leg-first-step.csv': 37, 'ends-guard-counts-leg-second-step.csv': 37, 'ends-guard-counts-program.csv': 37, 'ends-guard-counts-rule-CL01.csv': 37,
+    'ends-guard-counts-rule-CL02.csv': 37, 'ends-guard-counts-rule-CL03.csv': 37, 'ends-guard-counts-rule-CL04.csv': 37, 'ends-guard-counts-rule-CL05.csv': 37,
+    'ends-guard-counts-rule-CL06.csv': 37, 'ends-guard-counts-rule-CL07.csv': 37, 'ends-guard-counts-rule-CL08.csv': 37, 'ends-guard-counts-rule-CL09.csv': 37,
+    'ends-guard-counts-rule-CL10.csv': 37, 'ends-guard-counts-rule-CL11.csv': 37, 'ends-guard-counts-rule-CL12.csv': 37, 'ends-guard-counts-rule-CL13.csv': 37,
+    'ends-guard-counts-rule-CL14.csv': 37, 'ends-guard-counts-rule-CL15.csv': 37, 'ends-guard-counts-rule-CL16.csv': 37, 'ends-guard-counts-rule-CL17.csv': 37,
+    'ends-guard-counts-rule-CX01.csv': 37, 'ends-guard-counts-rule-CX02.csv': 37, 'ends-guard-counts-rule-CX03.csv': 37, 'ends-guard-counts-rule-CX04.csv': 37,
+    'ends-guard-counts-rule-CX05.csv': 37, 'ends-guard-counts-rule-CX06.csv': 37, 'ends-guard-counts-rule-CX07.csv': 37, 'ends-guard-counts-rule-CX08.csv': 37,
+    'ends-guard-counts-rule-CX09.csv': 37, 'ends-guard-counts-rule-CX10.csv': 37, 'ends-guard-counts-rule-CX11.csv': 37, 'ends-guard-counts-rule-CX12.csv': 37,
+    'ends-guard-counts-rule-CX13.csv': 37, 'ends-guard-counts-rule-CX14.csv': 37, 'ends-guard-counts-rule-CX15.csv': 37, 'ends-guard-how-long-ask-run-first-step.csv': 37,
+    'ends-guard-how-long-ask-run-second-step.csv': 37, 'ends-guard-how-long-bid-run-first-step.csv': 37, 'ends-guard-how-long-bid-run-second-step.csv': 37,
+    'ends-guard-how-long-hump-no-trade.csv': 37, 'ends-guard-how-long-hump-on-trade.csv': 37, 'ends-guard-how-long-leg-first-step.csv': 37,
+    'ends-guard-how-long-leg-second-step.csv': 37, 'ends-guard-how-long-program.csv': 37, 'ends-guard-how-long-rule-CL01.csv': 37, 'ends-guard-how-long-rule-CL02.csv': 37,
+    'ends-guard-how-long-rule-CL03.csv': 37, 'ends-guard-how-long-rule-CL04.csv': 37, 'ends-guard-how-long-rule-CL05.csv': 37, 'ends-guard-how-long-rule-CL06.csv': 37,
+    'ends-guard-how-long-rule-CL07.csv': 37, 'ends-guard-how-long-rule-CL08.csv': 37, 'ends-guard-how-long-rule-CL09.csv': 37, 'ends-guard-how-long-rule-CL10.csv': 37,
+    'ends-guard-how-long-rule-CL11.csv': 37, 'ends-guard-how-long-rule-CL12.csv': 37, 'ends-guard-how-long-rule-CL13.csv': 37, 'ends-guard-how-long-rule-CL14.csv': 37,
+    'ends-guard-how-long-rule-CL15.csv': 37, 'ends-guard-how-long-rule-CL16.csv': 37, 'ends-guard-how-long-rule-CL17.csv': 37, 'ends-guard-how-long-rule-CX01.csv': 37,
+    'ends-guard-how-long-rule-CX02.csv': 37, 'ends-guard-how-long-rule-CX03.csv': 37, 'ends-guard-how-long-rule-CX04.csv': 37, 'ends-guard-how-long-rule-CX05.csv': 37,
+    'ends-guard-how-long-rule-CX06.csv': 37, 'ends-guard-how-long-rule-CX07.csv': 37, 'ends-guard-how-long-rule-CX08.csv': 37, 'ends-guard-how-long-rule-CX09.csv': 37,
+    'ends-guard-how-long-rule-CX10.csv': 37, 'ends-guard-how-long-rule-CX11.csv': 37, 'ends-guard-how-long-rule-CX12.csv': 37, 'ends-guard-how-long-rule-CX13.csv': 37,
+    'ends-guard-how-long-rule-CX14.csv': 37, 'ends-guard-how-long-rule-CX15.csv': 37, 'ends-starts-READ-FIRST.txt': 0, 'ends-starts-ask-run-first-step': 134,
+    'ends-starts-ask-run-second-step': 134, 'ends-starts-bid-run-first-step': 134, 'ends-starts-bid-run-second-step': 134, 'ends-starts-columns-ask-run-first-step.csv': 4,
+    'ends-starts-columns-ask-run-second-step.csv': 4, 'ends-starts-columns-bid-run-first-step.csv': 4, 'ends-starts-columns-bid-run-second-step.csv': 4,
+    'ends-starts-columns-hump-no-trade.csv': 4, 'ends-starts-columns-hump-on-trade.csv': 4, 'ends-starts-columns-leg-first-step.csv': 4,
+    'ends-starts-columns-leg-second-step.csv': 4, 'ends-starts-columns-program.csv': 4, 'ends-starts-columns-rule-CL01.csv': 4, 'ends-starts-columns-rule-CL02.csv': 4,
+    'ends-starts-columns-rule-CL03.csv': 4, 'ends-starts-columns-rule-CL04.csv': 4, 'ends-starts-columns-rule-CL05.csv': 4, 'ends-starts-columns-rule-CL06.csv': 4,
+    'ends-starts-columns-rule-CL07.csv': 4, 'ends-starts-columns-rule-CL08.csv': 4, 'ends-starts-columns-rule-CL09.csv': 4, 'ends-starts-columns-rule-CL10.csv': 4,
+    'ends-starts-columns-rule-CL11.csv': 4, 'ends-starts-columns-rule-CL12.csv': 4, 'ends-starts-columns-rule-CL13.csv': 4, 'ends-starts-columns-rule-CL14.csv': 4,
+    'ends-starts-columns-rule-CL15.csv': 4, 'ends-starts-columns-rule-CL16.csv': 4, 'ends-starts-columns-rule-CL17.csv': 4, 'ends-starts-columns-rule-CX01.csv': 4,
+    'ends-starts-columns-rule-CX02.csv': 4, 'ends-starts-columns-rule-CX03.csv': 4, 'ends-starts-columns-rule-CX04.csv': 4, 'ends-starts-columns-rule-CX05.csv': 4,
+    'ends-starts-columns-rule-CX06.csv': 4, 'ends-starts-columns-rule-CX07.csv': 4, 'ends-starts-columns-rule-CX08.csv': 4, 'ends-starts-columns-rule-CX09.csv': 4,
+    'ends-starts-columns-rule-CX10.csv': 4, 'ends-starts-columns-rule-CX11.csv': 4, 'ends-starts-columns-rule-CX12.csv': 4, 'ends-starts-columns-rule-CX13.csv': 4,
+    'ends-starts-columns-rule-CX14.csv': 4, 'ends-starts-columns-rule-CX15.csv': 4, 'ends-starts-hump-no-trade': 134, 'ends-starts-hump-on-trade': 133,
+    'ends-starts-leg-first-step': 134, 'ends-starts-leg-second-step': 134, 'ends-starts-program': 148, 'ends-starts-rule-CL01': 134, 'ends-starts-rule-CL02': 134,
+    'ends-starts-rule-CL03': 134, 'ends-starts-rule-CL04': 134, 'ends-starts-rule-CL05': 134, 'ends-starts-rule-CL06': 134, 'ends-starts-rule-CL07': 134,
+    'ends-starts-rule-CL08': 134, 'ends-starts-rule-CL09': 134, 'ends-starts-rule-CL10': 134, 'ends-starts-rule-CL11': 134, 'ends-starts-rule-CL12': 134,
+    'ends-starts-rule-CL13': 134, 'ends-starts-rule-CL14': 134, 'ends-starts-rule-CL15': 134, 'ends-starts-rule-CL16': 134, 'ends-starts-rule-CL17': 134,
+    'ends-starts-rule-CX01': 134, 'ends-starts-rule-CX02': 134, 'ends-starts-rule-CX03': 134, 'ends-starts-rule-CX04': 134, 'ends-starts-rule-CX05': 134,
+    'ends-starts-rule-CX06': 134, 'ends-starts-rule-CX07': 134, 'ends-starts-rule-CX08': 134, 'ends-starts-rule-CX09': 134, 'ends-starts-rule-CX10': 134,
+    'ends-starts-rule-CX11': 134, 'ends-starts-rule-CX12': 134, 'ends-starts-rule-CX13': 134, 'ends-starts-rule-CX14': 134, 'ends-starts-rule-CX15': 134,
+    'ends-tables-READ-FIRST.txt': 0, 'ends-tables-counts-ask-run-first-step.csv': 35, 'ends-tables-counts-ask-run-second-step.csv': 35,
+    'ends-tables-counts-bid-run-first-step.csv': 35, 'ends-tables-counts-bid-run-second-step.csv': 35, 'ends-tables-counts-hump-no-trade.csv': 35,
+    'ends-tables-counts-hump-on-trade.csv': 35, 'ends-tables-counts-leg-first-step.csv': 35, 'ends-tables-counts-leg-second-step.csv': 35, 'ends-tables-counts-program.csv': 35,
+    'ends-tables-counts-rule-CL01.csv': 35, 'ends-tables-counts-rule-CL02.csv': 35, 'ends-tables-counts-rule-CL03.csv': 35, 'ends-tables-counts-rule-CL04.csv': 35,
+    'ends-tables-counts-rule-CL05.csv': 35, 'ends-tables-counts-rule-CL06.csv': 35, 'ends-tables-counts-rule-CL07.csv': 35, 'ends-tables-counts-rule-CL08.csv': 35,
+    'ends-tables-counts-rule-CL09.csv': 35, 'ends-tables-counts-rule-CL10.csv': 35, 'ends-tables-counts-rule-CL11.csv': 35, 'ends-tables-counts-rule-CL12.csv': 35,
+    'ends-tables-counts-rule-CL13.csv': 35, 'ends-tables-counts-rule-CL14.csv': 35, 'ends-tables-counts-rule-CL15.csv': 35, 'ends-tables-counts-rule-CL16.csv': 35,
+    'ends-tables-counts-rule-CL17.csv': 35, 'ends-tables-counts-rule-CX01.csv': 35, 'ends-tables-counts-rule-CX02.csv': 35, 'ends-tables-counts-rule-CX03.csv': 35,
+    'ends-tables-counts-rule-CX04.csv': 35, 'ends-tables-counts-rule-CX05.csv': 35, 'ends-tables-counts-rule-CX06.csv': 35, 'ends-tables-counts-rule-CX07.csv': 35,
+    'ends-tables-counts-rule-CX08.csv': 35, 'ends-tables-counts-rule-CX09.csv': 35, 'ends-tables-counts-rule-CX10.csv': 35, 'ends-tables-counts-rule-CX11.csv': 35,
+    'ends-tables-counts-rule-CX12.csv': 35, 'ends-tables-counts-rule-CX13.csv': 35, 'ends-tables-counts-rule-CX14.csv': 35, 'ends-tables-counts-rule-CX15.csv': 35,
+    'ends-tables-how-long-ask-run-first-step.csv': 36, 'ends-tables-how-long-ask-run-second-step.csv': 36, 'ends-tables-how-long-bid-run-first-step.csv': 36,
+    'ends-tables-how-long-bid-run-second-step.csv': 36, 'ends-tables-how-long-hump-no-trade.csv': 36, 'ends-tables-how-long-hump-on-trade.csv': 36,
+    'ends-tables-how-long-leg-first-step.csv': 36, 'ends-tables-how-long-leg-second-step.csv': 36, 'ends-tables-how-long-program.csv': 36,
+    'ends-tables-how-long-rule-CL01.csv': 36, 'ends-tables-how-long-rule-CL02.csv': 36, 'ends-tables-how-long-rule-CL03.csv': 36, 'ends-tables-how-long-rule-CL04.csv': 36,
+    'ends-tables-how-long-rule-CL05.csv': 36, 'ends-tables-how-long-rule-CL06.csv': 36, 'ends-tables-how-long-rule-CL07.csv': 36, 'ends-tables-how-long-rule-CL08.csv': 36,
+    'ends-tables-how-long-rule-CL09.csv': 36, 'ends-tables-how-long-rule-CL10.csv': 36, 'ends-tables-how-long-rule-CL11.csv': 36, 'ends-tables-how-long-rule-CL12.csv': 36,
+    'ends-tables-how-long-rule-CL13.csv': 36, 'ends-tables-how-long-rule-CL14.csv': 36, 'ends-tables-how-long-rule-CL15.csv': 36, 'ends-tables-how-long-rule-CL16.csv': 36,
+    'ends-tables-how-long-rule-CL17.csv': 36, 'ends-tables-how-long-rule-CX01.csv': 36, 'ends-tables-how-long-rule-CX02.csv': 36, 'ends-tables-how-long-rule-CX03.csv': 36,
+    'ends-tables-how-long-rule-CX04.csv': 36, 'ends-tables-how-long-rule-CX05.csv': 36, 'ends-tables-how-long-rule-CX06.csv': 36, 'ends-tables-how-long-rule-CX07.csv': 36,
+    'ends-tables-how-long-rule-CX08.csv': 36, 'ends-tables-how-long-rule-CX09.csv': 36, 'ends-tables-how-long-rule-CX10.csv': 36, 'ends-tables-how-long-rule-CX11.csv': 36,
+    'ends-tables-how-long-rule-CX12.csv': 36, 'ends-tables-how-long-rule-CX13.csv': 36, 'ends-tables-how-long-rule-CX14.csv': 36, 'ends-tables-how-long-rule-CX15.csv': 36,
+    'outputs-after-the-mend.sha256': 0, 'pieces.csv': 10, 'research-combine-base-early10.csv': 15, 'research-combine-base-exhaustion_20s+dipole_60s+early10.csv': 15,
+    'research-combine-base-exhaustion_20s+dipole_60s+tape_speed.csv': 15, 'research-combine-base-exhaustion_20s+dipole_60s.csv': 15,
+    'research-combine-base-exhaustion_20s+early10+tape_speed.csv': 15, 'research-combine-base-exhaustion_20s+early10.csv': 15,
+    'research-combine-base-exhaustion_20s+tape_speed.csv': 15, 'research-combine-base-exhaustion_20s.csv': 15, 'research-combine-base-tape_speed.csv': 15,
+    'research-combine-dispositions.csv': 8, 'research-combine-exceptions-early10.csv.gz': 1083, 'research-combine-exceptions-exhaustion_20s+dipole_60s+early10.csv.gz': 1083,
+    'research-combine-exceptions-exhaustion_20s+dipole_60s+tape_speed.csv.gz': 1083, 'research-combine-exceptions-exhaustion_20s+dipole_60s.csv.gz': 1083,
+    'research-combine-exceptions-exhaustion_20s+early10+tape_speed.csv.gz': 1083, 'research-combine-exceptions-exhaustion_20s+early10.csv.gz': 1083,
+    'research-combine-exceptions-exhaustion_20s+tape_speed.csv.gz': 1083, 'research-combine-exceptions-exhaustion_20s.csv.gz': 1083,
+    'research-combine-exceptions-tape_speed.csv.gz': 1083, 'research-combine-laid-early10-from-on.csv': 13,
+    'research-combine-laid-exhaustion_20s+dipole_60s+early10-from-on.csv': 13, 'research-combine-laid-exhaustion_20s+dipole_60s+tape_speed-from-on.csv': 13,
+    'research-combine-laid-exhaustion_20s+dipole_60s-from-on.csv': 13, 'research-combine-laid-exhaustion_20s+early10+tape_speed-from-on.csv': 13,
+    'research-combine-laid-exhaustion_20s+early10-from-on.csv': 13, 'research-combine-laid-exhaustion_20s+tape_speed-from-on.csv': 13,
+    'research-combine-laid-exhaustion_20s-from-on.csv': 13, 'research-combine-laid-tape_speed-from-on.csv': 13, 'research-combine-marks': 1135,
+    'research-combine-marks-dispositions.csv': 8, 'research-combine-order-early10.csv': 10, 'research-combine-order-exhaustion_20s+dipole_60s+early10.csv': 10,
+    'research-combine-order-exhaustion_20s+dipole_60s+tape_speed.csv': 10, 'research-combine-order-exhaustion_20s+dipole_60s.csv': 10,
+    'research-combine-order-exhaustion_20s+early10+tape_speed.csv': 10, 'research-combine-order-exhaustion_20s+early10.csv': 10,
+    'research-combine-order-exhaustion_20s+tape_speed.csv': 10, 'research-combine-order-exhaustion_20s.csv': 10, 'research-combine-order-tape_speed.csv': 10,
+    'research-combine-pieces': 1084, 'research-combine-second-early10.csv.gz': 13, 'research-combine-second-exhaustion_20s+dipole_60s+early10.csv.gz': 13,
+    'research-combine-second-exhaustion_20s+dipole_60s+tape_speed.csv.gz': 13, 'research-combine-second-exhaustion_20s+dipole_60s.csv.gz': 13,
+    'research-combine-second-exhaustion_20s+early10+tape_speed.csv.gz': 13, 'research-combine-second-exhaustion_20s+early10.csv.gz': 13,
+    'research-combine-second-exhaustion_20s+tape_speed.csv.gz': 13, 'research-combine-second-exhaustion_20s.csv.gz': 13, 'research-combine-second-tape_speed.csv.gz': 13,
+    'research-combine-set-aside.csv': 2, 'research-combine-take-laid-from-on.csv': 14, 'research-combine-take-not-taken.csv': 2,
+    'research-combine-take-unexplained-from-on.csv.gz': 10, 'research-combine-take.csv': 13, 'research-daily-cell-dispositions.csv.gz': 4, 'research-daily-dispositions.csv': 8,
+    'research-daily-laid-from-on.csv.gz': 21, 'research-daily-one-column.csv.gz': 11, 'research-daily-together.csv.gz': 34, 'research-exhaustion-READ-FIRST.txt': 0,
+    'research-exhaustion-arcs': 43, 'research-exhaustion-exit.csv': 8, 'research-exhaustion-hold-marks.csv': 10, 'research-exhaustion-hold-parts.csv': 10,
+    'research-exhaustion-lean.csv': 14, 'research-exhaustion-looking.csv': 6, 'research-exhaustion-pieces-table.csv': 6, 'research-exhaustion-quote-by-mark.csv': 9,
+    'research-exhaustion-quote.csv': 9, 'research-exhaustion-states.csv': 8, 'research-humps-on-the-tape': 10, 'research-layers': 1658, 'research-layers-book': 35,
+    'research-layers-columns.csv': 5, 'research-layers-mbo': 13, 'research-layers-moves': 1781, 'research-layers-moves-book': 37, 'research-layers-moves-mbo': 15,
+    'research-layers-moves-set-aside.csv': 5, 'research-moves-hump-whole-life': 130, 'research-moves-open-at-the-end.csv': 4, 'research-moves-steps': 15,
+    'research-moves-whole-life': 38, 'research-prebirth-combine-READ-FIRST.txt': 0, 'research-prebirth-combine-base.csv': 8,
+    'research-prebirth-combine-cells-by-trade-day.csv': 11, 'research-prebirth-combine-exceptions.csv': 11, 'research-prebirth-combine-order.csv': 9,
+    'research-prebirth-combine-quote-counts.csv': 6, 'research-prebirth-combine-quote-laid.csv': 13, 'research-prebirth-combine-quote-takes.csv': 9,
+    'research-prebirth-combine-second-pieces.csv': 10, 'research-prebirth-combine-six-pairs.csv': 30, 'research-prebirth-combine-third-pieces.csv': 11,
+    'research-prebirth-combine-unexplained.csv': 10, 'research-prebirth-laid.csv': 7, 'research-prebirth-lean.csv': 15, 'research-prebirth-trades.csv': 286,
+    'research-rules-coverage-trades.csv': 5, 'research-rules-coverage.csv': 8, 'research-uncovered-fires-READ-FIRST.txt': 0, 'research-uncovered-fires-base.csv': 9,
+    'research-uncovered-fires-counts.csv': 6, 'research-uncovered-fires-lean-against-base.csv': 23, 'research-uncovered-fires-lean.csv': 14, 'research-uncovered-fires.csv': 17,
+    'run-printout.txt': 0, 'sided-readings.csv': 7, 'stack-base-run_of_the_best_ask-start-slice0of1.csv': 14, 'stack-base-run_of_the_best_bid-start-slice0of1.csv': 14,
+    'stack-base-trade_leg-start-slice0of1.csv': 14, 'stack-exceptions-run_of_the_best_ask-start-slice0of1': 9, 'stack-exceptions-run_of_the_best_bid-start-slice0of1': 9,
+    'stack-exceptions-trade_leg-start-slice0of1': 9, 'stack-left-out-run_of_the_best_ask-start-slice0of1.csv': 5, 'stack-left-out-run_of_the_best_bid-start-slice0of1.csv': 5,
+    'stack-left-out-trade_leg-start-slice0of1.csv': 5, 'stack-second-run_of_the_best_ask-start-slice0of1': 14, 'stack-second-run_of_the_best_bid-start-slice0of1': 14,
+    'stack-second-trade_leg-start-slice0of1': 14, 'stack-slid-run_of_the_best_ask-start-slice0of1.csv': 6, 'stack-slid-run_of_the_best_bid-start-slice0of1.csv': 6,
+    'stack-slid-trade_leg-start-slice0of1.csv': 6, 'the-32-list-readings.csv': 8,
+}
+# the 165 files each branch gained on 2026-12-25 at 18:03 to 18:04 UTC (afterwards/ends-20261225/, points 4 and 5 of N-20)
+_AFTERWARDS_COLUMNS.update({
+    'READ-FIRST-ADDED-points-4-and-5.txt': 0, 'digest1007.py': 0, 'digest1007.txt': 0, 'ends-at-tick-READ-FIRST.txt': 0, 'ends-at-tick-columns-leg-second-step.csv': 4,
+    'ends-at-tick-columns-rule-CL04.csv': 4, 'ends-at-tick-columns-rule-CL07.csv': 4, 'ends-at-tick-columns-rule-CL14.csv': 4, 'ends-at-tick-columns-rule-CL17.csv': 4,
+    'ends-at-tick-leg-second-step': 55, 'ends-at-tick-rule-CL04': 55, 'ends-at-tick-rule-CL07': 55, 'ends-at-tick-rule-CL14': 55, 'ends-at-tick-rule-CL17': 55,
+    'ends-at-tick-split-counts-rule-CL14.csv': 37, 'ends-at-tick-split-counts-rule-CL17.csv': 37, 'ends-at-tick-split-how-long-rule-CL14.csv': 38,
+    'ends-at-tick-split-how-long-rule-CL17.csv': 38, 'ends-at-tick-together.csv': 15, 'ends-cells-READ-FIRST.txt': 0, 'ends-cells-counts-ask-run-first-step': 56,
+    'ends-cells-counts-ask-run-second-step': 56, 'ends-cells-counts-bid-run-first-step': 56, 'ends-cells-counts-bid-run-second-step': 56,
+    'ends-cells-counts-hump-no-trade': 56, 'ends-cells-counts-hump-on-trade': 56, 'ends-cells-counts-leg-first-step': 56, 'ends-cells-counts-leg-second-step': 56,
+    'ends-cells-counts-leg-second-step.csv.gz': 56, 'ends-cells-counts-program': 56, 'ends-cells-counts-program.csv.gz': 56, 'ends-cells-counts-rule-CL01': 56,
+    'ends-cells-counts-rule-CL02': 56, 'ends-cells-counts-rule-CL03': 56, 'ends-cells-counts-rule-CL04': 56, 'ends-cells-counts-rule-CL04.csv.gz': 56,
+    'ends-cells-counts-rule-CL05': 56, 'ends-cells-counts-rule-CL06': 56, 'ends-cells-counts-rule-CL07': 56, 'ends-cells-counts-rule-CL07.csv.gz': 56,
+    'ends-cells-counts-rule-CL08': 56, 'ends-cells-counts-rule-CL09': 56, 'ends-cells-counts-rule-CL10': 56, 'ends-cells-counts-rule-CL11': 56,
+    'ends-cells-counts-rule-CL12': 56, 'ends-cells-counts-rule-CL13': 56, 'ends-cells-counts-rule-CL14': 56, 'ends-cells-counts-rule-CL14.csv.gz': 56,
+    'ends-cells-counts-rule-CL15': 56, 'ends-cells-counts-rule-CL16': 56, 'ends-cells-counts-rule-CL17': 56, 'ends-cells-counts-rule-CL17.csv.gz': 56,
+    'ends-cells-counts-rule-CX01': 56, 'ends-cells-counts-rule-CX02': 56, 'ends-cells-counts-rule-CX03': 56, 'ends-cells-counts-rule-CX04': 56,
+    'ends-cells-counts-rule-CX05': 56, 'ends-cells-counts-rule-CX06': 56, 'ends-cells-counts-rule-CX07': 56, 'ends-cells-counts-rule-CX08': 56,
+    'ends-cells-counts-rule-CX09': 56, 'ends-cells-counts-rule-CX10': 56, 'ends-cells-counts-rule-CX11': 56, 'ends-cells-counts-rule-CX12': 56,
+    'ends-cells-counts-rule-CX13': 56, 'ends-cells-counts-rule-CX14': 56, 'ends-cells-counts-rule-CX15': 56, 'ends-cells-pairs-ask-run-first-step': 22,
+    'ends-cells-pairs-ask-run-second-step': 22, 'ends-cells-pairs-bid-run-first-step': 22, 'ends-cells-pairs-bid-run-second-step': 22,
+    'ends-cells-pairs-hump-no-trade': 22, 'ends-cells-pairs-hump-on-trade': 22, 'ends-cells-pairs-leg-first-step': 22, 'ends-cells-pairs-leg-second-step': 22,
+    'ends-cells-pairs-leg-second-step.csv.gz': 22, 'ends-cells-pairs-program': 22, 'ends-cells-pairs-program.csv.gz': 22, 'ends-cells-pairs-rule-CL01': 22,
+    'ends-cells-pairs-rule-CL02': 22, 'ends-cells-pairs-rule-CL03': 22, 'ends-cells-pairs-rule-CL04': 22, 'ends-cells-pairs-rule-CL04.csv.gz': 22,
+    'ends-cells-pairs-rule-CL05': 22, 'ends-cells-pairs-rule-CL06': 22, 'ends-cells-pairs-rule-CL07': 22, 'ends-cells-pairs-rule-CL07.csv.gz': 22,
+    'ends-cells-pairs-rule-CL08': 22, 'ends-cells-pairs-rule-CL09': 22, 'ends-cells-pairs-rule-CL10': 22, 'ends-cells-pairs-rule-CL11': 22,
+    'ends-cells-pairs-rule-CL12': 22, 'ends-cells-pairs-rule-CL13': 22, 'ends-cells-pairs-rule-CL14': 22, 'ends-cells-pairs-rule-CL14.csv.gz': 22,
+    'ends-cells-pairs-rule-CL15': 22, 'ends-cells-pairs-rule-CL16': 22, 'ends-cells-pairs-rule-CL17': 22, 'ends-cells-pairs-rule-CL17.csv.gz': 22,
+    'ends-cells-pairs-rule-CX01': 22, 'ends-cells-pairs-rule-CX02': 22, 'ends-cells-pairs-rule-CX03': 22, 'ends-cells-pairs-rule-CX04': 22,
+    'ends-cells-pairs-rule-CX05': 22, 'ends-cells-pairs-rule-CX06': 22, 'ends-cells-pairs-rule-CX07': 22, 'ends-cells-pairs-rule-CX08': 22,
+    'ends-cells-pairs-rule-CX09': 22, 'ends-cells-pairs-rule-CX10': 22, 'ends-cells-pairs-rule-CX11': 22, 'ends-cells-pairs-rule-CX12': 22,
+    'ends-cells-pairs-rule-CX13': 22, 'ends-cells-pairs-rule-CX14': 22, 'ends-cells-pairs-rule-CX15': 22, 'ends-cells-would-take-ask-run-first-step': 23,
+    'ends-cells-would-take-ask-run-second-step': 23, 'ends-cells-would-take-bid-run-first-step': 23, 'ends-cells-would-take-bid-run-second-step': 23,
+    'ends-cells-would-take-hump-no-trade': 23, 'ends-cells-would-take-hump-on-trade': 23, 'ends-cells-would-take-leg-first-step': 23,
+    'ends-cells-would-take-leg-second-step': 23, 'ends-cells-would-take-leg-second-step.csv.gz': 23, 'ends-cells-would-take-program': 23,
+    'ends-cells-would-take-program.csv.gz': 23, 'ends-cells-would-take-rule-CL01': 23, 'ends-cells-would-take-rule-CL02': 23, 'ends-cells-would-take-rule-CL03': 23,
+    'ends-cells-would-take-rule-CL04': 23, 'ends-cells-would-take-rule-CL04.csv.gz': 23, 'ends-cells-would-take-rule-CL05': 23, 'ends-cells-would-take-rule-CL06': 23,
+    'ends-cells-would-take-rule-CL07': 23, 'ends-cells-would-take-rule-CL07.csv.gz': 23, 'ends-cells-would-take-rule-CL08': 23, 'ends-cells-would-take-rule-CL09': 23,
+    'ends-cells-would-take-rule-CL10': 23, 'ends-cells-would-take-rule-CL11': 23, 'ends-cells-would-take-rule-CL12': 23, 'ends-cells-would-take-rule-CL13': 23,
+    'ends-cells-would-take-rule-CL14': 23, 'ends-cells-would-take-rule-CL14.csv.gz': 23, 'ends-cells-would-take-rule-CL15': 23, 'ends-cells-would-take-rule-CL16': 23,
+    'ends-cells-would-take-rule-CL17': 23, 'ends-cells-would-take-rule-CL17.csv.gz': 23, 'ends-cells-would-take-rule-CX01': 23, 'ends-cells-would-take-rule-CX02': 23,
+    'ends-cells-would-take-rule-CX03': 23, 'ends-cells-would-take-rule-CX04': 23, 'ends-cells-would-take-rule-CX05': 23, 'ends-cells-would-take-rule-CX06': 23,
+    'ends-cells-would-take-rule-CX07': 23, 'ends-cells-would-take-rule-CX08': 23, 'ends-cells-would-take-rule-CX09': 23, 'ends-cells-would-take-rule-CX10': 23,
+    'ends-cells-would-take-rule-CX11': 23, 'ends-cells-would-take-rule-CX12': 23, 'ends-cells-would-take-rule-CX13': 23, 'ends-cells-would-take-rule-CX14': 23,
+    'ends-cells-would-take-rule-CX15': 23, 'n20_digest.csv': 24, 'n20_digest_1_load.py': 0, 'n20_digest_2_lean_and_guard.py': 0, 'outputs-points-4-and-5.sha256': 0,
+})
+SPLIT.update({k: (0, n, 0) for k, n in _AFTERWARDS_COLUMNS.items()})
+TOTALS = (2646, 35753, 17)   # the sums over the 622 layers of trade day 2023-10-02 (one for each layer a name is in)
+DAY_TOTALS = {'2023-10-02': TOTALS, '2023-10-03': (2626, 35680, 17), '2023-10-17': (2646, 39463, 17)}   # each trade day its own
 
 
-def test_every_layer_of_the_branch_has_entries_and_no_other_layer_does(footers):
-    assert len(footers) == 63 and set(footers) == set(ka.layers()) == set(SPLIT)
+DAYS = ("2023-10-02", "2023-10-03", "2023-10-17")     # the three research trade days; trade day 2023-10-18 is not opened
+
+
+@pytest.fixture(scope="module")
+def three_days(footers):
+    """{trade day: {layer: [columns of every part, in order met]}} of the three research trade days' record branches."""
+    pq = pytest.importorskip("pyarrow.parquet")
+    cands = [os.environ.get("MARKETS_PLANES_GIT"), str(Path(os.environ.get("MARKETS_DATA", "/home/user/markets-data")) / ".git")]
+    src = next(s for s in (sp.PlaneSource(c) for c in cands if c and Path(c).exists()) if all(s.commit(d) for d in DAYS))
+    out = {}
+    for day in DAYS:
+        commit, groups, _ = sp.plane_catalog(src, day)
+        out[day] = {}
+        for key, paths in sorted(groups.items()):
+            cols = dict.fromkeys(c for p in paths for c in _columns(src, commit, p, pq))
+            out[day][key] = list(cols)
+    return out
+
+
+def test_every_layer_of_the_branch_has_entries_and_no_other_layer_does(footers, three_days):
+    assert len(footers) == 622 and set(footers) == set(SPLIT) and set(footers) <= set(ka.layers())
+    # and no entry names a layer that none of the three trade days holds, nor is a layer of any of them without one
+    union = {layer for day in three_days.values() for layer in day}
+    assert set(ka.layers()) == union and len(union) == 738
+
+
+def test_every_column_of_every_layer_of_the_three_trade_days_is_placed_once(three_days):
+    for day, layers in three_days.items():
+        for layer, cols in layers.items():
+            assert list(ka.resolve(layer, cols)) == cols, (day, layer)
+            ka.placing_entry(layer)                     # raises when a layer has two entries that place rows in the packet
 
 
 def test_every_column_of_every_layer_is_in_exactly_one_place_and_none_is_in_no_place(footers):
@@ -169,6 +368,51 @@ def test_the_split_of_each_layer_and_the_three_totals_are_the_figures(footers):
     assert got["rows"] == (408, 0, 0) and {e["kind"] for e in ka.entries_of("rows")} == {"tick"}
 
 
+def test_the_totals_of_each_research_trade_day_are_its_own_figures(three_days):
+    for day, layers in three_days.items():
+        tot = [0, 0, 0]
+        for layer, cols in layers.items():
+            by = ka.split(layer, cols)
+            tot = [tot[0] + sum(len(by[k]) for k in ka.IN_PACKET), tot[1] + len(by["afterwards"]), tot[2] + len(by["out"])]
+        assert tuple(tot) == DAY_TOTALS[day], day
+
+
+def _names_sha(names):
+    import hashlib
+    return hashlib.sha256("\n".join(names).encode()).hexdigest()
+
+
+def test_the_columns_in_the_packet_that_are_stored_under_afterwards_are_exactly_these(footers):
+    """A column known at its tick although its file is stored under afterwards/: each is here by name (the two long lists by the
+    count and the sha256 of the names in the file's order), so none can be added or moved without this list changing."""
+    cands = [os.environ.get("MARKETS_PLANES_GIT"), str(Path(os.environ.get("MARKETS_DATA", "/home/user/markets-data")) / ".git")]
+    src = next(s for s in (sp.PlaneSource(c) for c in cands if c and Path(c).exists()) if s.commit(DAY))
+    _, groups, _ = sp.plane_catalog(src, DAY)
+    got = {}
+    for layer, paths in groups.items():
+        if all(p.startswith("afterwards/") for p in paths):
+            by = ka.split(layer, footers[layer])
+            names = [c for k in ka.IN_PACKET for c in by[k]]
+            if names:
+                got[layer] = names
+    start = ["direction", "start_position_on_tape", "best_bid_at_start", "best_ask_at_start", "cell_size"]
+    cells = start + ["cell_ex", "cell_dp", "cell_n03"]
+    named = {
+        "research-cases-price.csv": ["trade_day", "trade", "side"] + start + ["cell_n03", "cell_st01"],
+        "research-cases-starts-hump-start": ["trade_day", "start_kind", "hump"] + cells,
+        "research-cases-starts-move-first-step": ["trade_day", "start_kind", "move_number", "move_kind"] + cells,
+        "research-cases-starts-move-second-step": ["trade_day", "start_kind", "move_number", "move_kind"] + cells,
+        "research-cases-starts-rule-opening": ["trade_day", "start_kind", "rule", "rule_said"] + cells,
+        "research-cases.csv": ["trade_day", "trade", "side", "direction", "onset_position_on_tape", "n03_ticks_cell", "n03_trades_cell",
+                               "n03_seconds_cell", "st03_ticks_cell", "st03_trades_cell", "st03_seconds_cell"]}
+    long = {"calc-rules_say": (114, "9e38a0209f6f3c7de1ea9f6b3c25344f63ad783d904ac5ba44467cc4b6293814"),
+            "research-steps": (1270, "9e3a125c15a8204e65a4a4d891408334675fd5b9f866d8196dacb65cbc4187ab")}
+    assert set(got) == set(named) | set(long)
+    assert {k: got[k] for k in named} == named
+    assert {k: (len(got[k]), _names_sha(got[k])) for k in long} == long
+    assert not [k for k, names in got.items() if "price_step" in names]      # read over the whole trade day's prices
+
+
 def test_the_vendor_restatements_book_column_and_the_trade_legs_trades_are_placed_by_what_the_writers_say(footers):
     """Reviewer run 286, F2: our_book_has_this_order_the_same is written at the restating record's own receive time (strict, with the
     other columns of vendor-restatements); a trade of trade-legs-6pm-to-8pm-trades is known at the end of its exchange event
@@ -185,25 +429,84 @@ def test_the_vendor_restatements_book_column_and_the_trade_legs_trades_are_place
     assert {"available_ns", "event_end_position", "position", "receive_ns"} <= set(by["known"])
 
 
-def test_the_program_columns_out_are_the_program_trades_only(footers):
-    out = {l: ka.split(l, c)["out"] for l, c in footers.items() if ka.split(l, c)["out"]}
-    assert set(out) == {"crypto-ng-tick-program-trades", "crypto-ng-tick-tape-trades", "crypto-ng-tick-turns",
-                        "trade-renders-index"}
-    assert out["crypto-ng-tick-turns"] == ["program_trade"]
-    assert out["crypto-ng-tick-tape-trades"] == ["program_trade_under_way", "starts_program_trade", "ends_program_trade"]
+def test_the_columns_out_are_those_made_with_the_fill_rule_or_the_fees(footers, three_days):
+    price = ["program_open_px", "program_close_px", "program_close_maker", "program_gross_bps", "program_net_bps"]
+    for day, layers in three_days.items():
+        out = {l: ka.split(l, c)["out"] for l, c in layers.items() if ka.split(l, c)["out"]}
+        assert set(out) == {"crypto-ng-tick-program-trades", "trade-renders-index"}, day
+        assert out["crypto-ng-tick-program-trades"] == price
+        assert out["trade-renders-index"] == layers["trade-renders-index"]
+        turns = ka.split("crypto-ng-tick-turns", layers["crypto-ng-tick-turns"])
+        assert turns["afterwards"] == ["what_became_of_it", "program_trade"]
+        tape = ka.split("crypto-ng-tick-tape-trades", layers["crypto-ng-tick-tape-trades"])
+        assert tape["afterwards"] == ["program_trade_under_way"]
+        assert {"starts_program_trade", "ends_program_trade"} <= set(tape["tick"])
 
 
 def test_the_table_is_the_one_of_the_markets_data_commit_it_names():
+    """MARKETS_KNOWN_AT_SCRATCH names a copy of the source file with lines not yet committed in markets-data; it is read in the place
+    of the file at SOURCE_COMMIT. Without it the file at SOURCE_COMMIT is read."""
     import subprocess
     root = Path(os.environ.get("MARKETS_DATA", "/home/user/markets-data"))
-    r = subprocess.run(["git", "-C", str(root), "show", f"{ka.SOURCE_COMMIT}:{ka.SOURCE_FILE}"], capture_output=True)
-    if r.returncode:
-        pytest.skip(f"the commit {ka.SOURCE_COMMIT[:8]} is not in {root}")
-    doc = json.loads(r.stdout)
+    scratch = os.environ.get("MARKETS_KNOWN_AT_SCRATCH")
+    if scratch:
+        doc = json.loads(Path(scratch).read_text())
+    else:
+        r = subprocess.run(["git", "-C", str(root), "show", f"{ka.SOURCE_COMMIT}:{ka.SOURCE_FILE}"], capture_output=True)
+        if r.returncode:
+            pytest.skip(f"the commit {ka.SOURCE_COMMIT[:8]} is not in {root}")
+        doc = json.loads(r.stdout)
+    dated = [c for c in doc["changes"] if c["date"] >= "2026-12-25"]
+    later = [c for c in dated if c["replaces"] == "nothing: the layer had no entry"]     # an added layer is told by this, not by its date
+    replacing = [c for c in dated if c not in later]     # the program's columns: each line replaces an entry of a layer that had one
+    added = {c["layer"] for c in later}                  # each of these lines names one layer by its whole name
+    program = {"crypto-ng-tick-program-trades": 3, "crypto-ng-tick-tape-trades": 2, "crypto-ng-tick-turns": 1}
+    found = {"dipole-peaks-facts": 1, "dipole-peaks": 1, "peak-lives": 1, "research-steps": 1}        # reviewer run 1024's placings, each a dated line of its own
+    assert len(replacing) == 6 + len(found) and {l: sum(c["layer"] == l for c in replacing) for l in {**program, **found}} == {**program, **found}
+    head = {"packet:": ka.IN_PACKET, "afterwards layer:": ("afterwards",), "out:": ("out",)}
+    for c in [c for c in replacing if c["layer"] in found]:        # each dated line says what the module does with its columns
+        kinds = next(k for h, k in head.items() if c["placed"].startswith(h))
+        assert c["shown_by"].startswith("found by reviewer run 1024"), c
+        if c["columns"] != "all":
+            names = c["columns"].split(" columns ", 1)[1].split(", ")
+            got = ka.resolve(c["layer"], names)
+            assert {got[n]["kind"] for n in names} <= set(kinds), (c["layer"], c["placed"])
+        for e in [e for e in ka.entries_of(c["layer"]) if c["placed"].startswith("packet:") and e["kind"] in ka.IN_PACKET]:
+            assert all(t in c["placed"] for t in ka.placing_columns(e)[0] + ka.placing_columns(e)[1] + ka.placing_columns(e)[2]), c
+    for c in [c for c in replacing if c["layer"] in program]:
+        kinds = next(k for h, k in head.items() if c["placed"].startswith(h))
+        match = [e for e in ka.entries_of(c["layer"]) if e["kind"] in kinds and e["columns"] != "ALL" and "names" in e["columns"]
+                 and c["columns"] == f"the {len(e['columns']['names'])} columns " + ", ".join(e["columns"]["names"])]
+        assert len(match) == 1, c
+        if match[0]["kind"] in ka.IN_PACKET:
+            assert f"placed by {match[0]['time']}, {match[0]['pos']}" in c["placed"], c
+    # those lines are the whole of the two layers' entries the program's columns have; no other layer keeps a column out
+    assert [len(ka.entries_of(l)) for l in ("crypto-ng-tick-program-trades", "crypto-ng-tick-tape-trades")] == [3, 2]
+    assert [e["layer"] for e in ka.ENTRIES if e["kind"] == "out"] == ["crypto-ng-tick-program-trades", "trade-renders-index"]
     # every layer the file names has an entry, and every one of this module's layers is a layer the file names
-    named = {e["layer"] for e in doc["entries"]} | {l.strip() for c in doc["changes"] for l in c["layer"].split(",")}
-    assert doc["layers_counted"] == 63 and len(set(ka.layers())) == 63
-    assert all(any(l in n or n.startswith("trade-legs-6pm-to-8pm") for n in named) for l in ka.layers())
+    named = {e["layer"] for e in doc["entries"]} | {l.strip() for c in doc["changes"] if c not in later for l in c["layer"].split(",")}
+    first = set(ka.layers()) - added
+    assert doc["layers_counted"] == 63 and len(first) == 63 and len(set(ka.layers())) == 63 + 675 and len(added) == 675
+    assert all(any(l in n or n.startswith("trade-legs-6pm-to-8pm") for n in named) for l in first)
+    # the module's entries of an added layer are the file's lines: as many, in the packet or afterwards alike, the same columns by name
+    for layer in added:
+        lines = [c for c in later if c["layer"] == layer]
+        es = list(ka.entries_of(layer))
+        assert len(es) == len(lines), layer
+        gone = [n for c in replacing if c["layer"] == layer and c["layer"] in found and c["placed"].startswith("afterwards layer:")
+                for n in c["columns"].split(" columns ", 1)[1].split(", ")]     # moved afterwards by a later dated line of this layer
+        assert not gone or layer == "research-steps"
+        for c, e in zip(lines, es):
+            assert c["placed"].startswith("packet:" if e["kind"] in ka.IN_PACKET else "afterwards layer:"), layer
+            if e["columns"] == "ALL":
+                assert c["columns"] == "all", layer
+            elif "names" in e["columns"]:
+                stood = [n for n in c["columns"].split(" columns ", 1)[1].split(", ") if n not in gone]
+                assert c["columns"].startswith(f"the {len(stood) + len(gone)} columns ") and stood == list(e["columns"]["names"]), layer
+            else:
+                assert c["columns"] == f"every column except the {len(e['columns']['except_names']) + len(gone)} of the line above for this layer", layer
+            if e["kind"] in ka.IN_PACKET:
+                assert (f"placed by {e['time']}, {e['pos']}" if e["time"] else f"the tick at {e['pos']}") in c["placed"], layer
     # a layer's kinds of placement are the file's: a layer the file places "by ... STRICTLY" has a strict entry here
     for e in ka.ENTRIES:
         if e["strict"]:

@@ -7,11 +7,13 @@ Expectations are stated from facts of the record (named in each check) or from g
 
 import contextlib
 import io
+import functools
 import json
 import os
 import re
 import shutil
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -20,7 +22,7 @@ from tools.kgraph import context, extract, ingest_agent_runs, ingest_artifacts
 from tools.kgraph.ingest_agent_runs import RUNS_FILE
 from tools.kgraph.store import GraphStore
 
-from .realrecords import data_root, graph_at_commit
+from .realrecords import data_root, graph_at_commit, scratch_markets_data
 
 MARKETS = Path(__file__).resolve().parents[2]
 PLATFORM = Path("/home/user/paper-trading-platform")
@@ -193,6 +195,101 @@ def test_codex_branch_artifact_from_the_remote_ref(world):
     assert n["attrs"]["head"] == tip and n["attrs"]["branch"] == CODEX
 
 
+# The text rule of step (b) was narrowed (reviewer 1021's read, run 1009's red check): a commit is claimed only where a
+# repository word stands directly before it or before the list it is in. The credits that rule drops and that are the
+# run's own are kept by name in ingest_artifacts.NAMED_CREDITS. BEFORE_THE_NARROWING is the program as it stood (Markets),
+# read with git; RECORD_OF_THE_NARROWING the record both are read on (markets-data). Every token the old rule credited
+# and no field of its run holds, that neither the new rule nor the table credits, is named here, run by run: nothing
+# falls away unseen. It holds the tokens that are no commit (dates, branch ids, a paper run's id), the commits a line
+# only mentions, and six merges not shown to be the run's own: runs 128, 130, 137 and 147 (their lines carry no start
+# or end), 470 (its line names the commit as its tip and says no merge), 919 (made after the run's end).
+BEFORE_THE_NARROWING = "b157f32"
+RECORD_OF_THE_NARROWING = "fa6d6962"
+FALLS_AWAY = {
+    30: "d2f8f826",
+    37: "1696206142",
+    78: "0ac78691",
+    84: "0ac78691",
+    89: "0ac78691",
+    106: "0ac78691",
+    128: "cd9c7fd",
+    130: "74006f2",
+    137: "931b2b3",
+    147: "b12d8ef",
+    185: "20261124",
+    192: "20261124 557a3b0 a3b0687",
+    194: "20261124",
+    195: "20261124",
+    212: "20261124",
+    213: "20261124 4f0757c",
+    242: "036ed57524584afdaeb0bc60be6aaa71 20261124 90468471",
+    248: "20261124",
+    252: "20261124",
+    287: "20261124",
+    289: "20261124",
+    294: "20261124",
+    298: "20261124",
+    321: "20261124",
+    327: "20261124",
+    470: "ce6deb7",
+    919: "d7fe0a7",
+    995: "20261124 2a84c8f",
+    1009: "43bd591 ff20103",
+    1013: "43bd591",
+}
+
+
+def test_what_the_narrowed_text_rule_no_longer_credits_is_named_run_by_run():
+    old_src = subprocess.run(["git", "-C", str(MARKETS), "show", f"{BEFORE_THE_NARROWING}:tools/kgraph/ingest_artifacts.py"],
+                             capture_output=True, text=True, check=True).stdout
+    old = types.ModuleType("tools.kgraph._ingest_artifacts_before")
+    old.__package__ = "tools.kgraph"
+    exec(compile(old_src, "before", "exec"), old.__dict__)
+    gone, added = {}, {}
+    for n, (_, d) in ingest_artifacts.run_lines(data_root(), RECORD_OF_THE_NARROWING).items():
+        if not ingest_artifacts._is_builder(d):
+            continue
+        text = str(d.get("outcome") or "")
+        was, is_ = old._claimed_tokens(text), ingest_artifacts._claimed_tokens(text)
+        held = [s for _, s in ingest_artifacts._field_tokens(d)]          # step (a) credits these whatever the text says
+        is_ = is_ | {c for run, c, *_ in ingest_artifacts.NAMED_CREDITS if run == n}
+        lost = {t for t in was - is_ if not any(t.startswith(h) or h.startswith(t) for h in held)}
+        if lost:
+            gone[n] = " ".join(sorted(lost))
+        if is_ - was:
+            added[n] = is_ - was
+    assert added == {} and gone == FALLS_AWAY
+
+
+def test_a_commit_a_run_only_mentions_is_not_claimed_and_a_list_behind_the_repository_word_is():
+    runs = ingest_artifacts.run_lines(data_root(), RECORD_OF_THE_NARROWING)
+    claimed = lambda n: ingest_artifacts._claimed_tokens(str(runs[n][1].get("outcome") or ""))
+    assert "ff20103" in str(runs[1009][1]["outcome"]) and not claimed(1009) & {"ff20103", "43bd591"}
+    assert {"923a016", "2fc12c7", "3a98333"} <= claimed(121)          # a list, each with its note in brackets
+    assert {"dfb5879", "313c7da", "d7962d0", "643ca97"} <= claimed(128) and "cd9c7fd" not in claimed(128)
+
+
+def test_a_credit_named_in_the_table_is_given_to_its_run_and_refused_where_its_line_no_longer_holds_it(tmp_path):
+    table = ingest_artifacts.NAMED_CREDITS
+    assert len(table) == 32 and len({c for _, c, *_ in table}) == 32
+    runs = ingest_artifacts.run_lines(data_root(), RECORD_OF_THE_NARROWING)
+    for run, commit, *_ in table:
+        assert ingest_artifacts.authorship("Markets", commit, runs, {}, {})["authoring_run"] == f"run:{run:04d}", commit
+    record = subprocess.run(["git", "-C", str(data_root()), "show", f"{RECORD_OF_THE_NARROWING}:{ingest_agent_runs.RUNS_FILE}"],
+                            capture_output=True, text=True, check=True).stdout.splitlines()
+    copy = tmp_path / ingest_agent_runs.RUNS_FILE
+    copy.parent.mkdir(parents=True)
+    copy.write_text("\n".join(record) + "\n", encoding="utf-8")
+    ingest_artifacts.read_snapshot(tmp_path, {})                      # the real record loads
+    run, commit, line, words, _ = next(c for c in table if c[0] == 916)
+    changed = list(record)
+    assert commit in changed[line - 1]
+    changed[line - 1] = changed[line - 1].replace(commit, "0" * len(commit))
+    copy.write_text("\n".join(changed) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=rf"run {run}.*line {line}.*{commit}"):
+        ingest_artifacts.read_snapshot(tmp_path, {})
+
+
 def test_authoring_run_from_a_field_in_the_real_record(world):
     s = world["snap"]
     # record: run 119's newest line lists data_commits 11fe552 and 9079b22 (markets-data)
@@ -206,12 +303,27 @@ def test_authoring_run_from_a_field_in_the_real_record(world):
     assert got["authoring_run"] == "run:0114" and got["authoring_basis"].startswith("field")
 
 
+@functools.lru_cache(maxsize=None)
+def _plan_commits(root):
+    """(committer time, session of its Claude-Session line) of every markets-data commit that added a run plan, read once."""
+    out = []
+    for chunk in git(root, "log", "--diff-filter=A", "--format=%cI%x00%B%x01", "--",
+                     f"{ingest_artifacts.PAPER_REL}/run-plans/run-*.json").split("\x01"):
+        if chunk.strip():
+            t, msg = chunk.strip().split("\x00", 1)
+            ids = re.findall(r"Claude-Session:\s*\S*?(session_[A-Za-z0-9]+)", msg)
+            out.append((t, ids[-1] if ids else None))
+    return tuple(out)
+
+
 def _expected_basis(root, runs_text, sha):
     """From the raw record text and git alone (not from ingest_artifacts): 'main' when the commit's own
     message ends with the Claude-Session line of a session of the record and its committer time is from that
-    session's first start to its latest ended_at (latest started_at where no line has one), or later while no
-    later session has a line; otherwise 'outside'."""
-    lines = [json.loads(l) for l in runs_text.splitlines() if l.strip()]
+    session's beginning to its latest ended_at (latest started_at where no line has one), or later while no
+    later session has a line; otherwise 'outside'. Each run is read from its NEWEST line (a correcting line
+    replaces what it corrects). A session with starts begins at the earlier of its first start and its first
+    commit that added a run plan."""
+    lines = list({d["run"]: d for d in (json.loads(l) for l in runs_text.splitlines() if l.strip())}.values())
     msg = git(root, "log", "-1", "--format=%B", sha)
     ids = re.findall(r"Claude-Session:\s*\S*?(session_[A-Za-z0-9]+)", msg)
     if not ids:
@@ -228,7 +340,8 @@ def _expected_basis(root, runs_text, sha):
     def start_of(k):
         st = [when(d.get("started_at")) for d in sess[k] if when(d.get("started_at"))]
         if st:
-            return min(st)
+            plans = [when(t) for t, sid_ in _plan_commits(str(root)) if sid_ == k]
+            return min(st + plans)
         own = [when(git(root, "log", "-1", "--format=%cI", h)) for h in
                git(root, "log", "--format=%H", f"--grep={k}").split()]
         return min(own) if own else None
@@ -244,6 +357,45 @@ def _expected_basis(root, runs_text, sha):
         end = max(own)
     later = any(v and v > st for k, v in starts.items() if k != sid)
     return "main" if st <= t and (t <= end or not later) else "outside"
+
+
+# The fortieth session's first run plan (run 993's) was committed nine seconds before its first run started, by the newest
+# lines of the record: the lines of f5c89c62 corrected that start from 12:13:37 to 12:25:59.9. The twenty-first session's
+# first plans (runs 157 to 161) were committed by d70527a2, before its first run too; 1189bc3a is a commit of the same
+# session made before that, which added no plan.
+CORRECTED_RECORD = "f5c89c62"                # markets-data: the record with the correcting lines
+PLAN_BEFORE_THE_START = "b6c6b380"           # markets-data: the commit that added run-plans/run-0993.json
+EARLIER_PLAN, BEFORE_ANY_PLAN = "d70527a2", "1189bc3a"
+
+
+def test_a_session_plan_committed_before_its_first_run_started_is_the_main_sessions_own(world):
+    root = world["root"]
+
+    def read(rev):
+        full = git(root, "rev-parse", rev)
+        return full, ingest_artifacts.read_snapshot(root, {"markets-data": str(root)}, data_rev=full)
+
+    def of(commit, snap):
+        sha = git(root, "rev-parse", commit)
+        sid = re.findall(r"Claude-Session:\s*\S*?(session_[A-Za-z0-9]+)", git(root, "log", "-1", "--format=%B", sha))[-1]
+        stamp = git(root, "log", "-1", "--format=%cI", sha)
+        info = {sha: {"author": git(root, "log", "-1", "--format=%an", sha), "time": stamp, "session": sid}}
+        got = ingest_artifacts.authorship("markets-data", sha, snap["runs"], info, snap["sessions"])
+        first = min(ingest_artifacts._time(d["started_at"]) for _, d in snap["runs"].values()
+                    if d.get("session") == sid and d.get("started_at"))
+        return sha, sid, ingest_artifacts._time(stamp) < first, got["authoring_run"]
+
+    for rev, before_the_start in ((CORRECTED_RECORD + "^", False), (CORRECTED_RECORD, True)):
+        full, snap = read(rev)
+        record = git(root, "show", f"{full}:{RUNS_FILE}")
+        sha, sid, before, who = of(PLAN_BEFORE_THE_START, snap)
+        assert before is before_the_start      # the case: by the newest lines the first start is after the plan
+        assert who == f"the main session of {sid}" and _expected_basis(root, record, sha) == "main", rev
+    for commit, expected in ((EARLIER_PLAN, "main"), (BEFORE_ANY_PLAN, "outside")):
+        sha, sid, before, who = of(commit, snap)
+        assert before, commit
+        assert who == (f"the main session of {sid}" if expected == "main" else "none: made outside the agent runs"), commit
+        assert _expected_basis(root, record, sha) == expected, commit
 
 
 def test_the_main_sessions_commits_and_those_outside_the_runs_hold_against_git(world):
@@ -266,7 +418,8 @@ def test_the_main_sessions_commits_and_those_outside_the_runs_hold_against_git(w
     assert seen["main"] + seen["outside"] > 0
     # the run plans of 0180 to 0185 (committed 2026-11-24T17:46:24Z, inside the span of session_017eY1WSS3...,
     # which runs from 17:30:40Z) were made by the main session: they are no longer "outside the agent runs".
-    # Plans 0157 to 0161 were committed at 17:28:54Z, before the session's first start: they stay outside.
+    # Plans 0157 to 0161 were committed at 17:28:54Z, before the session's first start, by the commit that added them: the
+    # main session's own too (a plan is committed before its run starts).
     for n in (180, 181, 182, 183, 184, 185, 186, 187, 188, 189):
         a = _node(world, "markets-data", f"{ingest_artifacts.PAPER_REL}/run-plans/run-{n:04d}.json")
         if a:
@@ -281,10 +434,35 @@ def test_a_commit_the_listed_log_does_not_hold_keeps_its_own_session_line(world)
     snap = ingest_artifacts.read_snapshot(root, world["dirs"], data_rev=git(root, "rev-parse", "HEAD~1"))
     sha = next(h["sha"] for h in snap["heads"] if h["id"] == "artifact:markets-data:working-branch")
     ids = re.findall(r"Claude-Session:\s*\S*?(session_[A-Za-z0-9]+)", git(root, "log", "-1", "--format=%B", sha))
-    assert snap["info"]["markets-data"][sha]["session"] == (ids[-1] if ids else None)
+    assert ids, sha      # the case needs a commit that carries a session line: without one the old reading passes too
+    assert snap["info"]["markets-data"][sha]["session"] == ids[-1]
 
 
 EARLIER_RECORD = "b0c1f81"      # a markets-data commit: the record as it stood there, read with git
+
+
+def test_a_run_plan_committed_between_the_two_reads_of_the_log_does_not_stop_the_snapshot(tmp_path, monkeypatch):
+    """`read_snapshot` reads markets-data's log twice (every commit, then the commits that added a run plan): both at one
+    commit, resolved once, so a plan committed in between is in neither."""
+    d = scratch_markets_data(tmp_path, CORRECTED_RECORD, (RUNS_FILE, f"{ingest_artifacts.PAPER_REL}/run-plans",
+                                                          f"{ingest_artifacts.PAPER_REL}/tickets-44-20261124"))
+    plans, real, added = d / ingest_artifacts.PAPER_REL / "run-plans", ingest_artifacts.git, []
+
+    def git_then_a_commit(repo, *args):
+        out = real(repo, *args)
+        if args[0] == "log" and "--diff-filter=A" not in args and not added and str(repo) == str(d):
+            # change: the real plan of run 993 under a number no run has, committed in the scratch clone with a real session line
+            (plans / "run-9999.json").write_bytes((plans / "run-0993.json").read_bytes())
+            git(d, "read-tree", "HEAD")
+            git(d, "add", "--", f"{ingest_artifacts.PAPER_REL}/run-plans/run-9999.json")
+            git(d, "-c", "user.name=scratch", "-c", "user.email=scratch@example.invalid", "commit", "-q", "-m",
+                "a plan\n\nClaude-Session: https://claude.ai/code/session_017eY1WPWdR2YNJdoTKdkycA")
+            added.append(git(d, "rev-parse", "HEAD"))
+        return out
+
+    monkeypatch.setattr(ingest_artifacts, "git", git_then_a_commit)
+    snap = ingest_artifacts.read_snapshot(d, {"markets-data": str(d)})
+    assert added and added[0] != git(d, "rev-parse", "HEAD~1") and snap["sessions"]      # the commit landed
 
 
 def test_the_same_rule_holds_on_the_record_read_at_an_earlier_commit(world):
@@ -405,7 +583,8 @@ def test_session_text_holds_every_claim_and_the_whole_block_at_any_budget(world)
         r = context.build(world["store"], None, budget, dirs=world["dirs"])
         assert "\n".join(block) in r["text"], budget                                # the block whole, every line, in order
         assert r["reached"] and sorted(r["included"] + r["kept_in_the_one_file"]) == sorted(claims), budget
-        assert not r["cut"] and not r["folded"] and not r["not_reached"], budget
+        assert not r["cut"] and not r["folded"], budget
+        assert r["not_reached"] == r["kept_in_the_one_file"], budget               # nothing else is left out, marks or none
         if first is None:
             first = r
             tag = lambda c: f"[c:{c.split(':', 1)[1]} | "

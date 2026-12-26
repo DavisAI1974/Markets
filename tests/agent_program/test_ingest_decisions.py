@@ -12,6 +12,7 @@ A case the real record does not hold is in the one separated section at the end,
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -403,13 +404,29 @@ def _copy(world, tmp_path, name):
     return g
 
 
+def _without_the_claims_own_words(text, claims, included):
+    """`text` with the quoted words taken out of each claim's own line: a claim the graph held BEFORE the two loads, written
+    in the text with its own words and its own id. Every claim of `included` has that line, exactly once. Only the words
+    go: the line's marks, id, file, speaker and date stay, so they are searched too."""
+    for cid in included:
+        own = re.compile(r"^(- (?:\([^\n]*\) )*)" + re.escape(claims[cid]["attrs"]["text"])
+                         + r"( \[c:" + re.escape(cid.split(":", 1)[1]) + r" \| [^\n]*\])$", re.M)
+        text, n = own.subn(r"\1\2", text)
+        assert n == 1, (cid, n)
+    return text
+
+
 def test_the_session_text_names_no_afterwards_node(world, store, tmp_path):
     from tools.kgraph import context
+    claims = {c["id"]: c for c in store.nodes("Claim")}          # read before the loads: a claim a load added is not taken out
     _with_both_types(world, store, tmp_path)
     ties = store.node(f"decision:{R0}:1671")["attrs"]["bears_on"]
     for task in (None, "decider_v1 same-run skip " + ties[0]):
-        t = context.build(store, task, 20000)["text"]
-        assert "afterwards:" not in t and "Afterwards" not in t and R0 not in t
+        r = context.build(store, task, 20000)
+        t = r["text"]
+        assert "afterwards:" not in t and "Afterwards" not in t
+        # the run's id stands in the words of claims read out of documents; it is required in nothing else of the text
+        assert R0 not in _without_the_claims_own_words(t, claims, r["included"])
 
 
 OTHER_RUN = "036ed57524584afdaeb0bc60be6aaa71"    # a real run of the graph at GRAPH_COMMIT: it holds 579 orders and 574 fills on the trade day of R0
@@ -451,7 +468,7 @@ def test_nodes_of_either_type_of_ANOTHER_run_change_no_byte_of_the_packets_or_th
     for seq in (world["rows"][0]["sequence"], 1671):
         a = sp.build(rows, seq, 20000, store=plain, platform_dir=plat)
         b = sp.build(rows, seq, 20000, store=store, platform_dir=plat)
-        assert "every other run of the same tape: 5 runs hold" in json.dumps(a)       # the line the counts go to
+        assert "every other run of the same tape: their orders and fills" in json.dumps(a) and "5 runs hold" not in json.dumps(a)
         assert _bytes(a) == _bytes(b) and a["sha256"] == b["sha256"]
     ev = sorted(n["id"] for n in plain.nodes("DipoleEvent"))
     for e in (ev[0], ev[len(ev) // 2]):

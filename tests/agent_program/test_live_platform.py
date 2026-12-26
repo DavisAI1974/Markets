@@ -139,6 +139,22 @@ def test_first_middle_last_packets_pass_and_a_later_row_fails_naming_it(pk_env):
     assert sp.leakage_check(edited)
 
 
+def test_with_no_budget_nothing_is_cut(pk_env, tmp_path):
+    root, plat, tip, commits, rows, store = pk_env
+    opens = sp.open_sequences(rows)
+    for s in (opens[0], opens[len(opens) // 2], opens[-1]):
+        p = sp.build(rows, s, store=store, platform_dir=plat)
+        assert p["budget_tokens"] is None and p["cut"] and not any(p["cut"].values()), p["cut"]
+        assert "- nothing is cut: no budget was given." in p["foot"] and "cut for want of budget" not in p["text"]
+        assert sp.leakage_check(p, store=store, journal_rows=rows) == []
+        held = sp.build(rows, s, 6000, store=store, platform_dir=plat)        # a budget given is held, and what it cut is said
+        assert set(held["cut"]) == set(p["cut"]) and len(p["lines"]) == len(held["lines"]) + sum(held["cut"].values())
+    out = tmp_path / "opens.jsonl"
+    assert sp.main(["--data", str(root), "--run", R0, "--all-opens", "--out", str(out), "--platform", plat]) == 0
+    got = [json.loads(l) for l in out.read_text().splitlines()]
+    assert len(got) == 217 and all(g["lines_cut"] == 0 and g["leakage_breaches"] == 0 for g in got)
+
+
 def test_all_opens_gives_a_line_for_each_with_no_breach(pk_env, tmp_path):
     root, plat, tip, commits, rows, store = pk_env
     out = tmp_path / "opens.jsonl"
@@ -199,7 +215,9 @@ def test_a_packet_from_a_local_journal_file_equals_the_one_from_the_branch(pk_en
 WORK = "tasks/family-research-20261022/research-union-current/root-redesign-20261116"
 PINNED = f"{WORK}/ROOT_dipoles_pinned.xlsx"
 STRETCH = f"{WORK}/ROOT_short_stretch_20231002_0900.xlsx"
-DAYS = ("2023-10-02", "2023-10-03", "2023-10-17", "2023-10-18")
+# THE THREE RESEARCH TRADE DAYS ONLY (Greg, 2026-12-26: "Yes, only the three research trade days"): the sheets of trade day
+# 2023-10-18, the test, are not opened by a check until he says the test day may be seen; then the fourth goes back into this list.
+DAYS = ("2023-10-02", "2023-10-03", "2023-10-17")
 
 
 def _headers(path, sheet):
@@ -218,7 +236,7 @@ def _workbook(root, rel):
     return p
 
 
-def test_the_four_days_carry_the_same_columns_in_the_same_order_on_every_kind_of_sheet():
+def test_the_three_research_trade_days_carry_the_same_columns_in_the_same_order_on_every_kind_of_sheet():
     root = _root()
     p = _workbook(root, PINNED)
     for kind in ("dipoles", "peaks", "crypto and ng"):
@@ -265,9 +283,6 @@ def test_every_column_of_the_2023_10_02_daily_sheets_is_placed_in_one_of_three_p
             put("peaks", c, "b", "a Peak: the graph holds the time of a peak's high, not when it became known")
         else:
             put("peaks", c, "x", "not a cell of any Peak node of the trade day")
-    # the crypto and ng program's own trades: observation and verification only (CLAUDE.md), kept out of both
-    for c in _headers(pinned, "crypto and ng 2023-10-02"):
-        put("crypto and ng", c, "c", _crypto_ng_reason())
     # the stored rows of the day: the packet's `rows` layer holds all 408 columns (known_at.py: placed by the row's own tick). The
     # packet is REALLY BUILT here, for the first real opening signal, with the stored planes of the trade day; its plane source
     # names the columns of each placed layer.
@@ -284,8 +299,25 @@ def test_every_column_of_the_2023_10_02_daily_sheets_is_placed_in_one_of_three_p
     seq = sp.open_sequences(rows)[0]
     sig = next(r for r in rows if r["sequence"] == seq)
     question = {"sequence": seq, "tape_received_ns": sig["received"], "state": None, "lines": None, "exchange_ns": None}
-    pk = sp.build(rows, seq, 12000, store=store, platform_dir=_platform(root), question=question, planes=src)
+    pk = sp.build(rows, seq, store=store, platform_dir=_platform(root), question=question, planes=src)     # no budget given
+    assert pk["budget_tokens"] is None and pk["cut"] and not any(pk["cut"].values()), pk["cut"]
     assert sp.leakage_check(pk, store=store, journal_rows=rows, planes=src) == []
+    # the crypto and ng sheet against the stored layer of the program's trades, column by name: at the start tick (a), at the
+    # trade's end (b), and (c) the prices the program's fill rule made and the sheet's own columns the layer does not hold
+    key = "crypto-ng-tick-program-trades"
+    commit, groups, _ = sp.plane_catalog(src, "2023-10-02")
+    lay = sp.plane_layer(src, commit, key, groups[key])
+    for c in _headers(pinned, "crypto and ng 2023-10-02"):
+        if c in lay.columns:
+            put("crypto and ng", c, "a", "plane of the program's trades, placed by the trade's own start tick (known_at.py)")
+        elif c in lay.columns_afterwards:
+            put("crypto and ng", c, "b", "made at the trade's end: the afterwards file")
+        elif c in lay.all_columns:
+            put("crypto and ng", c, "c", _crypto_ng_reason())
+        else:
+            put("crypto and ng", c, "c", "the daily sheet's own column: the stored layer holds none of this name")
+    assert sorted(c for (sheet, c), (pl, _) in placed.items() if sheet == "crypto and ng" and pl == "c") == [
+        "bought_price", "exhaustion_20s_at_start", "picture", "sold_price", "start_eastern"]
     in_packet = set(pk["plane_source"]["layers"]["rows"]["columns"])
     assert "dipoles" in pk["lines_in"]                                   # the packet really built has the dipoles section
     aw = sp.afterwards_layers(store, "2023-10-02", pk["moment_ns"])
@@ -307,11 +339,12 @@ def test_every_column_of_the_2023_10_02_daily_sheets_is_placed_in_one_of_three_p
     counts = {pl: sum(1 for v in placed.values() if v[0] == pl) for pl in "abcx"}
     per_sheet = {s: {pl: sum(1 for k, v in placed.items() if k[0] == s and v[0] == pl) for pl in "abcx"}
                  for s in ("dipoles", "peaks", "crypto and ng", "rows")}
-    print("\ncolumn placement of the 2023-10-02 daily sheets (a packet, b afterwards layer, c the program's own, x any other):",
+    print("\ncolumn placement of the 2023-10-02 daily sheets (a packet, b afterwards layer, c not placed, x any other):",
           counts, per_sheet)
     # the figures. Command: python3 -c "import openpyxl; ..." header counts of the sheets of the two workbooks: dipoles 25
-    # (17 in packet.py's SHOWN, 8 in its HELD_BACK or AFTERWARDS), peaks 5, crypto and ng 20, the stored rows 408 = 458.
-    assert counts == {"a": 425, "b": 13, "c": 20, "x": 0}, counts          # the three places 425 + 13 + 20 = 458; no other reason: 0
+    # (17 in packet.py's SHOWN, 8 in its HELD_BACK or AFTERWARDS), peaks 5, crypto and ng 20 (10 at the start tick, 5 at the
+    # end, 5 not placed), the stored rows 408 = 458.
+    assert counts == {"a": 435, "b": 18, "c": 5, "x": 0}, counts           # the three places 435 + 18 + 5 = 458; no other reason: 0
     assert per_sheet == {"dipoles": {"a": 17, "b": 8, "c": 0, "x": 0}, "peaks": {"a": 0, "b": 5, "c": 0, "x": 0},
-                         "crypto and ng": {"a": 0, "b": 0, "c": 20, "x": 0}, "rows": {"a": 408, "b": 0, "c": 0, "x": 0}}
+                         "crypto and ng": {"a": 10, "b": 5, "c": 5, "x": 0}, "rows": {"a": 408, "b": 0, "c": 0, "x": 0}}
     assert counts["a"] + counts["b"] + counts["c"] == len(day_columns) == 458

@@ -1,4 +1,4 @@
-"""Stage 8d: Frankie's own events post a task with its subgraph and budget. BUILT SWITCHED OFF.
+"""Stage 8d: Frankie's own events post a task with its subgraph and the plan's budget. BUILT SWITCHED OFF.
 
 Nothing here is run by anything. It calls no model, no API and no agent, opens no network connection, and reads no
 environment setting. The one poster that exists, `FilePoster`, writes the task as one JSON file under a folder the
@@ -18,11 +18,12 @@ picture, how a peak's story ended) and what Native works out later (packet.HELD_
 deciding must not hand a decider what it could not know at the moment.
 
 THE SUBGRAPH: the event's node, the nodes it is tied to, the claims `tools/kgraph/context.py` builds for the task
-(its own budget: the context is rebuilt smaller until the whole subgraph text fits `context_tokens`), and
-every graph link between those nodes, each with its id, type and ends as stored. Nothing
-is invented: a link is listed only when it is in the graph. Claims the context cut are named under `context_cut`.
+(the build's text, whole: NO TOKEN BUDGET APPLIES TO THE BUILD, so nothing is cut from it and its size is only
+reported in `tokens_estimated`), and every graph link between those nodes, each with its id, type and ends as
+stored. Nothing is invented: a link is listed only when it is in the graph. What bounds the spend of a posted task
+is Greg's go: posting is off, and no real poster is built.
 
-THE BUDGET is the plan's eight figures (tools/swarm/plan.py BUDGET_KEYS), all of them, from the caller; none has a
+THE PLAN'S BUDGET is the plan's eight figures (tools/swarm/plan.py BUDGET_KEYS), all of them, from the caller; none has a
 default and none is changed here.
 """
 
@@ -102,12 +103,10 @@ def _record(kind, node, row):
     return rec, held, day
 
 
-def build_task(kind, ref, *, store, budget, context_tokens, graph_commit, row=None) -> dict:
+def build_task(kind, ref, *, store, budget, graph_commit, row=None) -> dict:
     if kind not in EVENT_KINDS:
         raise TriggerRefused(f"kind {kind!r} is not one of {EVENT_KINDS}")
     fig = _budget(budget)
-    if not isinstance(context_tokens, int) or isinstance(context_tokens, bool) or context_tokens < 200:
-        raise TriggerRefused("context_tokens, the subgraph's token budget, must be a whole number of at least 200")
     node = store.node(ref)
     want = "DipoleEvent" if kind in ("event", "birth") else "Peak"
     if node is None or node["type"] != want:
@@ -129,34 +128,17 @@ def build_task(kind, ref, *, store, budget, context_tokens, graph_commit, row=No
                   "RECORD: " + "; ".join(f"{k}={record[k]}" for k in record),
                   "HELD BACK (not shown): " + "; ".join(sorted(held))]
 
-    def assemble(ctx_tokens):
-        ctx = context.build(store, asked, ctx_tokens)           # about a minute on the real graph: built as few times as it can be
-        claims = list(ctx["included"])
-        nodes = [ref] + sorted({x for e in own for x in (e["src"], e["dst"]) if x != ref}) + claims
-        held_nodes = set(nodes)
-        edges = [e for e in all_edges if e["src"] in held_nodes and e["dst"] in held_nodes]
-        edge_lines = [f"{e['id']} {e['type']} {e['src']} -> {e['dst']}" for e in sorted(edges, key=lambda e: e["id"])]
-        text = "\n".join(head_lines + ["LINKS:"] + edge_lines + ["CONTEXT:", ctx["text"]]) + "\n"
-        return ctx, nodes, edges, text
-
-    own_lines = [f"{e['id']} {e['type']} {e['src']} -> {e['dst']}" for e in own]
-    fixed = context.estimate_tokens("\n".join(head_lines + ["LINKS:"] + own_lines + ["CONTEXT:"]))
-    ctx_tokens = max(1, context_tokens - fixed - context_tokens // 10)       # a first guess; the links among the claims come on top
-    for _ in range(6):
-        ctx, nodes, edges, text = assemble(ctx_tokens)
-        over = context.estimate_tokens(text) - context_tokens
-        if over <= 0:
-            break
-        ctx_tokens -= over + 1
-        if ctx_tokens < 1:
-            raise TriggerRefused("the event's own record and links do not fit the subgraph's token budget")
-    else:
-        raise TriggerRefused("the subgraph could not be fitted to its token budget")
+    ctx = context.build(store, asked)                       # about a minute on the real graph
+    nodes = [ref] + sorted({x for e in own for x in (e["src"], e["dst"]) if x != ref}) + list(ctx["included"])
+    held_nodes = set(nodes)
+    edges = [e for e in all_edges if e["src"] in held_nodes and e["dst"] in held_nodes]
+    edge_lines = [f"{e['id']} {e['type']} {e['src']} -> {e['dst']}" for e in sorted(edges, key=lambda e: e["id"])]
+    text = "\n".join(head_lines + ["LINKS:"] + edge_lines + ["CONTEXT:", ctx["text"]]) + "\n"
     return {
         "made_by": "tools.token_test.trigger (stage 8d), posting switched off by default",
         "asked": asked,
         "event": {"kind": kind, "id": ref, "trade_day": day, "record": record, "held_back": held},
-        "subgraph": {"graph_commit": graph_commit, "budget_tokens": context_tokens, "context_budget_used": ctx_tokens,
+        "subgraph": {"graph_commit": graph_commit,
                      "tokens_estimated": context.estimate_tokens(text), "text": text, "nodes": nodes,
                      "edges": [{"id": e["id"], "type": e["type"], "src": e["src"], "dst": e["dst"]} for e in edges],
                      "context_cut": ctx["cut"]},
@@ -180,11 +162,10 @@ class FilePoster:
         return path
 
 
-def trigger(kind, ref, *, store, budget, context_tokens, graph_commit, folder, row=None, posting: bool = False) -> Path:
+def trigger(kind, ref, *, store, budget, graph_commit, folder, row=None, posting: bool = False) -> Path:
     """Build the task of one event and hand it to the poster. `posting` is the switch: off, the file poster writes
     the task under `folder`; on, there is no real poster and this refuses before anything is built or written."""
     if posting:
         raise PostingRefused(NO_POSTER)
-    task = build_task(kind, ref, store=store, budget=budget, context_tokens=context_tokens,
-                      graph_commit=graph_commit, row=row)
+    task = build_task(kind, ref, store=store, budget=budget, graph_commit=graph_commit, row=row)
     return FilePoster(folder).post(task)

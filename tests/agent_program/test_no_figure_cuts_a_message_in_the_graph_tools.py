@@ -108,6 +108,7 @@ def test_h13_every_slice_by_a_figure_is_named_here_with_its_class_and_none_that_
 BREAKS = {          # a loop that stops early, by file and function: why it cuts no data
     ("extract.py", "load_result"): "the ladder of ids for one claim: the first free id is taken, or the same return twice is counted once",
     ("ingest_artifacts.py", "authorship"): "the first field of a run's line that names the commit; the run is listed once",
+    ("ingest_agent_runs.py", "_not_standing"): "the search for an id's first line that does not yet stand: that line and every later one are given to the store",
     ("packet.py", "build_packet"): "THE DECIDER PACKET'S OWN fill to a budget (named in the hand-back, not lifted)",
     ("signal_packet.py", "fill"): "THE DECIDER PACKET'S OWN fill to a budget: signal_packet.py `fill` shares and the foot's 'the oldest first' (named, not lifted)",
     ("signal_packet.py", "fill_state_layers"): "THE DECIDER PACKET'S OWN fill of the state layers to a share (named, not lifted)",
@@ -136,9 +137,8 @@ def test_r30_every_loop_that_stops_early_is_named_with_why_it_cuts_no_data():
 
 
 def test_h13_the_non_literal_cuts_that_remain_are_the_decider_packets_own_and_named():
-    """`t[:ROW_CHARS]` and `t[:PLANE_ROW_CHARS]` of signal_packet.py (a row's text, said to stand whole in state.json / planes_since.json beside it) and
-    the budgeted packet of packet.py are the decider packet's own, the Frankie packet half of ticket 20 (paused by Greg): named in the hand-back, not
-    lifted here. Nothing else of the tools cuts by a name or a variable."""
+    """The budgeted packet of packet.py is the decider packet's own, the Frankie packet half of ticket 20 (paused by Greg): named
+    in the hand-back, not lifted here. Nothing else of the tools cuts by a name or a variable."""
     hits = []
     for f in sorted(KGRAPH.glob("*.py")):
         src = f.read_text(encoding="utf-8")
@@ -146,6 +146,6 @@ def test_h13_the_non_literal_cuts_that_remain_are_the_decider_packets_own_and_na
             if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Slice) and n.slice.upper is not None and isinstance(n.slice.upper, ast.Name) and n.slice.lower is None:
                 hits.append(f"{f.name}:{ast.get_source_segment(src, n)}")
     # cands[:top]: a count a caller may ask for (none by default: every candidate is given); hexdigest()[:n]: a hash's length; parts[:i]: a path
-    # walked up one folder at a time; the two ROW_CHARS cuts: the decider packet's own (named above)
-    assert sorted(hits) == sorted(["grounding.py:cands[:top]", "signal_packet.py:t[:ROW_CHARS]", "signal_packet.py:t[:PLANE_ROW_CHARS]",
+    # walked up one folder at a time
+    assert sorted(hits) == sorted(["grounding.py:cands[:top]",
                                    "store.py:hashlib.sha256(canonical(obj).encode()).hexdigest()[:n]", "verify.py:parts[:i]"]), hits

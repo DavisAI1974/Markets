@@ -873,7 +873,7 @@ GIVES_NO_SESSION_A_STORED_CLAIMS_WORDS = {
         decider/programs/decider_v2.py:_exhaustion_before decider/programs/decider_v2.py:_book_size decider/research_cases.py:day_lines
         decider/research_exhaustion_hold.py:run decider/research_sheet.py:result_columns decider/research_sheet.py:run decider/row_deciders.py:three_counts
         decider/serve.py:make_brief ratchet/file_proposer.py:brief ratchet/file_proposer.py:__call__ ratchet/loop.py:run_loop ratchet/proposer.py:brief
-        ratchet/proposer.py:__call__ token_test/baseline.py:load_output token_test/replay.py:_flat_text token_test/trigger.py:build_task.assemble""",
+        ratchet/proposer.py:__call__ token_test/baseline.py:load_output token_test/replay.py:_flat_text token_test/trigger.py:build_task""",
 }
 
 

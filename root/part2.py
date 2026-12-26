@@ -28,13 +28,14 @@ from pathlib import Path
 from root import checks, store, tape
 from root.calcs import (book_totals, chain_peaks, flow_peak, leg_peaks, move_steps, open_stories, outside_changes,
                         peak_links, peak_story, quote_peaks, quote_runs, refills, resting, sweeps, together,
-                        turn_peaks)
+                        trade_counts, turn_peaks)
 from root.calendar import label
 
 CALCS = {'flow_peak': flow_peak, 'peak_story': peak_story, 'book_totals': book_totals, 'quote_runs': quote_runs,
          'peak_links': peak_links, 'open_stories': open_stories, 'refills': refills, 'sweeps': sweeps,
          'chain_peaks': chain_peaks, 'quote_peaks': quote_peaks, 'outside_changes': outside_changes,
-         'together': together, 'leg_peaks': leg_peaks, 'resting': resting, 'turn_peaks': turn_peaks, 'move_steps': move_steps}
+         'together': together, 'leg_peaks': leg_peaks, 'resting': resting, 'turn_peaks': turn_peaks, 'move_steps': move_steps,
+         'trade_counts': trade_counts}
 LAID_OUT = {'flow_peak': 'markets-data STEP1_STEP2_LAYOUTS.md, piece 1 (Greg, 2026-11-16)',
             'peak_story': 'markets-data STEP1_STEP2_LAYOUTS.md, piece 2 as revised (Greg, 2026-11-16)',
             'book_totals': 'markets-data STEP2_PLAN.md, piece C (Greg, 2026-11-16)',
@@ -54,7 +55,11 @@ LAID_OUT = {'flow_peak': 'markets-data STEP1_STEP2_LAYOUTS.md, piece 1 (Greg, 20
             'turn_peaks': 'Greg, 2026-11-17: "We need to calc this without the window and find the peak number"; '
                           '"do that extra along with the others"',
             'move_steps': 'Greg, 2026-11-17: "I\'ll let you pick one other calc ... that you feel will have the biggest '
-                          'impact for your strategies"; Claude\'s pick, stated to him'}
+                          'impact for your strategies"; Claude\'s pick, stated to him',
+            'trade_counts': 'the wiring build plan (markets-data paper-trading-20261123/tickets-44-20261124/'
+                            'WIRING_BUILD_PLAN_20261225.md, job B); Greg, 2026-12-25, forty-first session: \'Go with '
+                            'your recommendations on all six\' (the plan page\'s wiring item 4: the trades counted in '
+                            'the last 20 seconds, H-17)'}
 POSITION = 'position_on_tape'
 
 

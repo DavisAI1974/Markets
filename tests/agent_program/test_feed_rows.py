@@ -109,12 +109,30 @@ def test_no_column_the_table_keeps_afterwards_or_out_is_yielded(first_ticks):
     assert all(c.startswith(("leg__", "bid_run__", "ask_run__", "hump__", "hump_between_ticks__"))
                for c in w.kept_back["calc-research_columns"]["afterwards"])
     assert "what_became_of_it" in w.kept_back["crypto-ng-tick-turns"]["afterwards"]
-    assert "starts_program_trade" in w.kept_back["crypto-ng-tick-tape-trades"]["out"]
+    assert w.kept_back["crypto-ng-tick-tape-trades"] == {"afterwards": ["program_trade_under_way"]}   # the start and end marks are handed
 
 
 def _key(entry, row):
-    times = list(entry["time"]) if isinstance(entry["time"], tuple) else [entry["time"]]
-    return max(row[c] for c in times), (row[entry["pos"]] if entry["pos"] else None)
+    """(time, place) the entry's own columns give a row; (None, None) where the row has none. A row placed by places alone has no time."""
+    times, later, places = ka.placing_columns(entry)
+    p = [row[c] for c in places]
+    p = None if not p or any(x is None or x != x for x in p) else int(max(p))
+    if not times:
+        return None, p
+    if any(row[c] is None for c in times):
+        return None, None
+    return max([row[c] for c in times] + [row[c] for c in later if row[c] is not None]), p
+
+
+def _is_known(entry, when, p, t):
+    """The rule of feed_rows._known, said again here, apart from the code."""
+    if not ka.placing_columns(entry)[0]:
+        return p <= t.position
+    if entry["kind"] in ("known", "moment") or (not entry["strict"] and entry["pos"]):
+        return (when, -1 if p is None else p) <= (t.received_ns, t.position)
+    if entry["strict"]:
+        return when < t.received_ns
+    return when <= t.received_ns
 
 
 def test_a_fact_row_is_never_yielded_before_its_known_place_and_each_is_yielded_once(first_ticks, folder):
@@ -124,17 +142,10 @@ def test_a_fact_row_is_never_yielded_before_its_known_place_and_each_is_yielded_
     for t in ticks:
         for layer, row in t.facts:
             entry = ka.placing_entry(layer)
-            keys = ([*entry["time"]] if isinstance(entry["time"], tuple) else [entry["time"]]) + ([entry["pos"]] if entry["pos"] else [])
+            keys = [c for group in ka.placing_columns(entry) for c in group]
             assert all(c in row for c in keys), f"{layer}: the key columns of a placed row are handed with it"
             when, p = _key(entry, row)
-            if entry["kind"] in ("known", "moment"):
-                assert (when, p if p is not None else -1) <= (t.received_ns, t.position), (layer, row)
-            elif entry["strict"]:
-                assert when < t.received_ns, (layer, row)
-            elif entry["pos"]:
-                assert (when, p if p is not None else -1) <= (t.received_ns, t.position), (layer, row)
-            else:
-                assert when <= t.received_ns, (layer, row)
+            assert _is_known(entry, when, p, t), (layer, row)
             handed[layer] = handed.get(layer, 0) + 1
     # each row once: the count handed is the count of stored rows placed by the last tick, counted here by pyarrow
     last = ticks[-1]
@@ -142,21 +153,14 @@ def test_a_fact_row_is_never_yielded_before_its_known_place_and_each_is_yielded_
     for layer, count in handed.items():
         entry = ka.placing_entry(layer)
         paths = w._fact[layer]["paths"]
-        times = list(entry["time"]) if isinstance(entry["time"], tuple) else [entry["time"]]
+        columns = [c for group in ka.placing_columns(entry) for c in group]
         n = 0
         for path in paths:
-            tab = pq.read_table(path, columns=[*times, *([entry["pos"]] if entry["pos"] else [])]).to_pylist()
-            for r in tab:
-                if any(r[c] is None for c in times):
+            for r in pq.read_table(path, columns=columns).to_pylist():
+                when, p = _key(entry, r)
+                if when is None and p is None:
                     continue
-                when, p = max(r[c] for c in times), (r[entry["pos"]] if entry["pos"] else None)
-                if entry["kind"] in ("known", "moment") or (not entry["strict"] and entry["pos"]):
-                    ok = (when, -1 if p is None else p) <= (last.received_ns, last.position)
-                elif entry["strict"]:
-                    ok = when < last.received_ns
-                else:
-                    ok = when <= last.received_ns
-                n += ok
+                n += _is_known(entry, when, p, last)
         assert n == count, (layer, n, count)
 
 
@@ -326,31 +330,35 @@ def _args(folder, to_ns, out, *extra):
 
 
 def test_the_command_refuses_without_a_go_file_anything_but_first_fifty_or_fewer(folder, to_ns, tmp_path, capsys):
-    for extra in ([], ["--first", "51"], ["--first", "0"]):
+    for extra in ([], ["--first", "1"], ["--first", "5"], ["--first", "50"], ["--first", "51"], ["--first", "0"]):
         with pytest.raises(SystemExit) as e:
             fr.main(_args(folder, to_ns, tmp_path / "o", *extra))
         assert e.value.code == 2
-    assert "without a go file" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "without a go file" in err and "of the main session" in err and "Greg's word" in err, (extra, err)
+    assert not (tmp_path / "o").exists()
     with pytest.raises(SystemExit):
         fr.main(["--help"])
     assert "WITHOUT --go" in capsys.readouterr().out
 
 
 def test_the_command_proves_the_count_first_and_runs_first_n(folder, to_ns, tmp_path, engine_class, capsys):
+    go = str(_go(tmp_path, stretch=dict(from_ns=FROM_NS, to_ns=to_ns)))
     with pytest.raises(SystemExit) as e:
-        fr.main(_args(folder, to_ns, tmp_path / "bad", "--first", "5", "--expect-rows", "1"))
-    assert e.value.code == 2 and not (tmp_path / "bad").exists()
+        fr.main(_args(folder, to_ns, tmp_path / "bad", "--first", "5", "--expect-rows", "1", "--go", go))
+    assert e.value.code == 2 and not (tmp_path / "bad").exists() and "nothing is started" in capsys.readouterr().err
     counted = fr.count_rows(folder, DAY, FROM_NS, to_ns)
-    assert fr.main(_args(folder, to_ns, tmp_path / "ok", "--first", "5", "--expect-rows", str(counted))) == 0
+    assert fr.main(_args(folder, to_ns, tmp_path / "ok", "--first", "5", "--expect-rows", str(counted), "--go", go)) == 0
     lines = (tmp_path / "ok" / "ticks.jsonl").read_text().splitlines()
     summary = json.loads((tmp_path / "ok" / "summary.json").read_text())
     assert summary["rows_in_stretch"] == 5 and len([x for x in map(json.loads, lines) if x["in_stretch"]]) == 5
     assert f"count proved before the start: {counted} rows" in capsys.readouterr().out
 
 
-def test_the_command_refuses_an_out_folder_inside_git(folder, to_ns, capsys):
+def test_the_command_refuses_an_out_folder_inside_git(folder, to_ns, tmp_path, capsys):
+    go = str(_go(tmp_path, stretch=dict(from_ns=FROM_NS, to_ns=to_ns)))
     with pytest.raises(SystemExit) as e:
-        fr.main(_args(folder, to_ns, Path(fr.__file__).parent / "o", "--first", "5"))
+        fr.main(_args(folder, to_ns, Path(fr.__file__).parent / "o", "--first", "5", "--go", go))
     assert e.value.code == 2 and "inside a git work tree" in capsys.readouterr().err
 
 
@@ -410,11 +418,11 @@ def test_p3_a_fact_row_with_no_time_is_counted_and_named_not_handed(first_ticks)
     total = 0
     for layer, spec in w._fact.items():
         entry = spec["entry"]
-        times = list(entry["time"]) if isinstance(entry["time"], tuple) else [entry["time"]]
+        columns = [c for group in ka.placing_columns(entry) for c in group]
         n = 0
         for path in spec["paths"]:
-            tab = pq.read_table(path, columns=times).to_pylist()
-            n += sum(any(r[c] is None for c in times) for r in tab)
+            tab = pq.read_table(path, columns=columns).to_pylist()
+            n += sum(_key(entry, r) == (None, None) for r in tab)
         name = f"{layer} (rows)"
         if n:
             assert w.not_handed[name] == f"no time on the row: {n} rows", name
@@ -441,8 +449,9 @@ def test_p4_carried_in_sits_on_the_first_tick_of_the_stretch_with_its_span(warm_
 def test_p5_the_warm_up_is_from_the_trade_days_first_row_with_a_go_and_bounded_without(folder, to_ns, tmp_path, capsys):
     from tools.decider.feed_rows import MAX_WARM_NS_WITHOUT_GO
     assert MAX_WARM_NS_WITHOUT_GO == 60_000_000_000
+    go = str(_go(tmp_path, stretch=dict(from_ns=FROM_NS, to_ns=to_ns)))
     with pytest.raises(SystemExit) as e:
-        fr.main(_args(folder, to_ns, tmp_path / "o", "--first", "1", "--warm-ns", str(1_800_000_000_000)))
+        fr.main(_args(folder, to_ns, tmp_path / "o", "--first", "1", "--warm-ns", str(1_800_000_000_000), "--go", go))
     assert e.value.code == 2 and "60 seconds" in capsys.readouterr().err
     assert fr.resolve_warm(None, has_go=False) == MAX_WARM_NS_WITHOUT_GO
     assert fr.resolve_warm(None, has_go=True) is None
@@ -457,12 +466,15 @@ def test_p5_the_warm_up_is_from_the_trade_days_first_row_with_a_go_and_bounded_w
         w.close()
 
 
-def _go(tmp_path, **over):
-    go = dict(go_id="go-check-1", given_by="main session", his_words="a stand-in sentence written for this check",
+def _go(tmp_path, given_by="a check of test_feed_rows.py", rows_at_most=FIRST, **over):
+    """A check's own go file (WIRING_BUILD_PLAN C1); rows_at_most=None leaves the key out."""
+    go = dict(go_id="go-check-1", given_by=given_by, his_words="this is a check's go file; it holds no word of his",
               given_at="2026-11-29T00:00:00Z",
               allows=dict(program="tools.decider.feed_rows", trade_day="2023-10-02",
                           stretch=dict(from_ns=FROM_NS, to_ns=TO_NS), answers=False))
     go["allows"].update(over)
+    if rows_at_most is not None:
+        go["rows_at_most"] = rows_at_most
     path = tmp_path / f"go-{len(list(tmp_path.glob('go-*')))}.json"
     path.write_text(json.dumps(go))
     return path
@@ -478,6 +490,38 @@ def test_p6_a_go_file_is_read_as_the_platform_reads_it(tmp_path, engine_class):
     junk.write_text("not json")
     with pytest.raises(fr.GoRefused):
         fr.read_go_for(PLATFORM, junk, DAY, FROM_NS, TO_NS)
+
+
+def test_c1_a_checks_go_is_held_to_50_rows_and_a_go_without_rows_at_most_is_the_whole_stretch(tmp_path):
+    for bad in (None, 51, 0, -1, "50", True, 5.0):
+        with pytest.raises(fr.GoRefused, match="rows_at_most"):
+            fr.read_go_for(PLATFORM, _go(tmp_path, rows_at_most=bad), DAY, FROM_NS, TO_NS)
+    ok = fr.read_go_for(PLATFORM, _go(tmp_path, rows_at_most=50), DAY, FROM_NS, TO_NS)
+    assert ok["rows_at_most"] == 50 and ok["a_check"] is True
+    # read only, never run: a go that is not a check's and holds no rows_at_most is a go for the whole stretch
+    whole = fr.read_go_for(PLATFORM, _go(tmp_path, given_by="main session", rows_at_most=None), DAY, FROM_NS, TO_NS)
+    assert whole["rows_at_most"] is None and whole["a_check"] is False
+
+
+@pytest.mark.parametrize("given_by", ["A check of test_feed_rows.py", " a check of test_feed_rows.py", "a  check of test_feed_rows.py"])
+def test_c1_a_checks_go_is_known_however_its_given_by_is_cased_or_spaced(given_by, tmp_path):
+    with pytest.raises(fr.GoRefused, match="rows_at_most"):
+        fr.read_go_for(PLATFORM, _go(tmp_path, given_by=given_by, rows_at_most=None), DAY, FROM_NS, TO_NS)
+    ok = fr.read_go_for(PLATFORM, _go(tmp_path, given_by=given_by, rows_at_most=7), DAY, FROM_NS, TO_NS)
+    assert ok["a_check"] is True and ok["rows_at_most"] == 7
+
+
+def test_c1_a_checks_go_stops_the_command_at_its_rows(folder, to_ns, tmp_path):
+    go = str(_go(tmp_path, rows_at_most=4, stretch=dict(from_ns=FROM_NS, to_ns=to_ns)))
+    for extra in ([], ["--first", "50"]):
+        out = tmp_path / f"o{len(extra)}"
+        assert fr.main(_args(folder, to_ns, out, "--go", go, *extra)) == 0
+        assert json.loads((out / "summary.json").read_text())["rows_in_stretch"] == 4
+    for first in ("0", "-5"):
+        with pytest.raises(SystemExit) as e:
+            fr.main(_args(folder, to_ns, tmp_path / "n", "--go", go, "--first", first))
+        assert e.value.code == 2
+    assert not (tmp_path / "n").exists()
 
 
 def test_p6_the_command_refuses_a_go_file_that_is_not_for_this_run(folder, to_ns, tmp_path, engine_class, capsys):
@@ -607,3 +651,74 @@ def test_p0_the_same_file_at_the_top_or_in_any_other_folder_still_stops_the_feed
                 fr.layer_files(copy, DAY)
         finally:
             shutil.rmtree(copy, ignore_errors=True)
+
+
+# ------------------------------------------------------------------------------------------------ C2: the test trade day
+def _refused_by_its_date(call, tmp_path, monkeypatch):
+    """No file of that trade day is needed: every path named is absent, and what would load, read or make one is replaced by
+    a function that fails the check if it is reached."""
+    from tools.decider import row_feed as rf
+
+    def reached(*a, **k):
+        raise AssertionError("reached past the refusal of the trade day")
+    for where, name in ((fr, "load_engine"), (fr, "count_rows"), (fr, "end_of_first"), (fr, "Walk"), (fr, "Feeder"),
+                        (fr, "read_go_for"), (rf, "RowFeed"), (rf, "instrument_id_of")):
+        monkeypatch.setattr(where, name, reached)
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(SystemExit) as e:
+        call()
+    assert "2023-10-18" in str(e.value) and "refused" in str(e.value)
+    assert sorted(tmp_path.iterdir()) == before
+
+
+@pytest.mark.parametrize("day", ["2023-10-18", "20231018"])
+@pytest.mark.parametrize("with_go", [False, True])
+def test_c2_the_feeder_command_refuses_the_test_trade_day(day, with_go, tmp_path, monkeypatch):
+    go = ["--go", str(_go(tmp_path, trade_day="2023-10-18"))] if with_go else []
+    argv = ["--rows", str(tmp_path / "rows"), "--platform", str(tmp_path / "platform"), "--trade-day", day,
+            "--from-ns", str(FROM_NS), "--to-ns", str(TO_NS), "--out", str(tmp_path / "out"), "--first", "1", *go]
+    _refused_by_its_date(lambda: fr.main(argv), tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("day", ["2023-10-18", "20231018"])
+def test_c2_lay_cl_signals_refuses_the_test_trade_day(day, tmp_path, monkeypatch):
+    from tools.decider import lay_cl_signals as lay
+    argv = ["--rows", str(tmp_path / "rows"), "--platform", str(tmp_path / "platform"), "--journal", str(tmp_path / "j"),
+            "--out", str(tmp_path / "out"), "--trade-day", day, "--from-ns", str(FROM_NS), "--to-ns", str(TO_NS), "--first", "1"]
+    _refused_by_its_date(lambda: lay.main(argv), tmp_path, monkeypatch)
+    when = dt.datetime.strptime(day.replace("-", ""), "%Y%m%d").date()
+    _refused_by_its_date(lambda: lay.lay(tmp_path / "rows", tmp_path / "platform", when, FROM_NS, TO_NS, tmp_path / "j",
+                                         tmp_path / "out"), tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("day", ["2023-10-18", "20231018"])
+def test_c2_rules_say_refuses_the_test_trade_day(day, tmp_path, monkeypatch):
+    from tools.decider import rules_say
+    argv = [day, "--rows", str(tmp_path / "rows"), "--platform", str(tmp_path / "platform"), "--out", str(tmp_path / "out")]
+    _refused_by_its_date(lambda: rules_say.main(argv), tmp_path, monkeypatch)
+    when = dt.datetime.strptime(day.replace("-", ""), "%Y%m%d").date()
+    _refused_by_its_date(lambda: rules_say.write_table(tmp_path / "rows", when, tmp_path / "platform", 150611, tmp_path / "out"),
+                         tmp_path, monkeypatch)
+    _refused_by_its_date(lambda: rules_say.RulesSay(when, tmp_path / "platform"), tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("value", [dt.datetime(2023, 10, 18), dt.datetime(2023, 10, 18, 17, 0), "2023-10-18", "20231018",
+                                   None, "", "not a date", "18/10/2023", "2023-10-18 00:00", 20231018, b"2023-10-18"])
+def test_c2_anything_that_is_the_test_day_or_cannot_be_read_as_a_date_is_refused(value):
+    with pytest.raises(SystemExit, match="refused"):
+        fr.refuse_the_test_day(value)
+
+
+@pytest.mark.parametrize("value", [dt.date(2023, 10, 2), dt.datetime(2023, 10, 17, 23, 59), "2023-10-03", "20231017"])
+def test_c2_the_other_trade_days_pass_in_every_form(value):
+    assert fr.refuse_the_test_day(value) is None
+
+
+@pytest.mark.parametrize("when", [dt.datetime(2023, 10, 18), "2023-10-18", "20231018"])
+def test_c2_a_direct_call_with_the_day_as_a_datetime_or_as_text_is_refused(when, tmp_path, monkeypatch):
+    from tools.decider import lay_cl_signals as lay, rules_say
+    _refused_by_its_date(lambda: lay.lay(tmp_path / "rows", tmp_path / "platform", when, FROM_NS, TO_NS, tmp_path / "j",
+                                         tmp_path / "out"), tmp_path, monkeypatch)
+    _refused_by_its_date(lambda: rules_say.write_table(tmp_path / "rows", when, tmp_path / "platform", 150611, tmp_path / "out"),
+                         tmp_path, monkeypatch)
+    _refused_by_its_date(lambda: rules_say.RulesSay(when, tmp_path / "platform"), tmp_path, monkeypatch)

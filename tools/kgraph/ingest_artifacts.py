@@ -13,10 +13,15 @@ WHO MADE AN ARTIFACT (`authorship`): the first of these four that holds, never g
   field              exactly one run's newest line names the commit in `code_commit`, `data_commits`
                      or `commits` (items "repo:sha" or {"repo","sha"})
   outcome text of a builder   exactly one run whose agent is the builder names the commit's first 7
-                     characters as a whole token in its `outcome` text. A commit named in a `task`
-                     text, or by a reviewer, scout or auditor, is not authorship: they read it.
+                     characters as a whole token in its `outcome` text, with a repository word directly
+                     before it or before the list it is in, or is named for the run in NAMED_CREDITS. A commit the text only mentions, one named
+                     in a `task` text, or by a reviewer, scout or auditor, is not authorship.
   the main session's commits  the commit is in markets-data, carries a Claude-Session line of a
-                     session of the record, and its committer time lies inside that session's span
+                     session of the record, and its committer time lies inside that session's span.
+                     The span is read from each run's NEWEST line (a correcting line replaces the start it
+                     corrects); it begins at the earlier of the first run's start and the first markets-data
+                     commit of the session that added a run plan (a plan is written and committed before its
+                     run starts, and that commit is the main session's own)
   outside the agent runs      none of the above; `git_author` holds the author's name as git gives it
 Two runs naming one commit by the same step: "not settled: runs N and M both name commit <sha7>".
 PRODUCED from the run to the Artifact is written only for the first two.
@@ -92,18 +97,19 @@ SESSION_RE = re.compile(r"Claude-Session:\s*\S*?(session_[A-Za-z0-9]+)")
 HEX_RE = re.compile(r"(?<![0-9A-Za-z])([0-9a-f]{7,40})(?![0-9A-Za-z])")
 
 
+def _record_lines(data_root, rev=None) -> list:
+    if rev:
+        return subprocess.run(["git", "-C", str(data_root), "show", f"{rev}:{RUNS_FILE}"],
+                              capture_output=True, text=True, check=True).stdout.splitlines()
+    with (Path(data_root) / RUNS_FILE).open(encoding="utf-8") as f:
+        return f.read().splitlines()
+
+
 def run_lines(data_root, rev=None) -> dict:
     """run number -> (line number, the run's NEWEST line). The newest line of a run stands.
     With `rev`, the record as markets-data held it at that commit, read with git."""
     out = {}
-    if rev:
-        text = subprocess.run(["git", "-C", str(data_root), "show", f"{rev}:{RUNS_FILE}"],
-                              capture_output=True, text=True, check=True).stdout
-        lines = text.splitlines()
-    else:
-        with (Path(data_root) / RUNS_FILE).open(encoding="utf-8") as f:
-            lines = f.read().splitlines()
-    for n, raw in enumerate(lines, 1):
+    for n, raw in enumerate(_record_lines(data_root, rev), 1):
         if raw.strip():
             d = json.loads(raw)
             out[d["run"]] = (n, d)
@@ -134,30 +140,117 @@ def _field_tokens(d: dict) -> list:
     return [(r, s) for r, s in out if s]
 
 
-# Step (b): a builder's outcome text credits the run with a commit only when it CLAIMS the commit as the run's
-# own work. The words are those the main session's outcome texts use (read from the real record). A commit the
-# text merely names (a fact measured, another run's commit, a commit the main session made) is not claimed.
-CLAIM_WORDS = ("committed", "pushed", "on github from it")                  # "committed and pushed", "Pushed before the stop"
+# Step (b): a builder's outcome text credits the run with a commit only where it names the commit as the run's own:
+# a repository word standing DIRECTLY before the commit, or before a list of commits ("Markets 06ced22, 890c18e"). A
+# list goes on over ",", "and", "then" and "to", each commit with or without a note in brackets; any other words end it.
+# A commit the text only mentions ("the platform at 43bd591 holds a fourth commit ff20103") is not claimed. The words
+# are those the main session's outcome texts use (read from the real record); the fields of the line are step (a).
 CLAIM_LEADS = ("markets", "markets-data", "paper-trading-platform", "platform")   # "Markets 06ced22, 890c18e", "platform 227f4dd"
 NOT_ITS_OWN = ("main session", "measured", "changed", "none of")           # a clause that says someone else made it, or reports a fact
 NO_COMMIT = ("no commit", "before any commit", "nothing committed", "nothing was committed")   # the run made no commit: nothing is claimed
 
 
+_HASH = r"`?(?<![0-9A-Za-z])([0-9a-f]{7,40})(?![0-9A-Za-z])`?"
+_FIRST_RE = re.compile(r"(?<![\w-])(?i:%s)\s+%s" % ("|".join(map(re.escape, CLAIM_LEADS)), _HASH))
+_NEXT_RE = re.compile(r"(?:\s*\((?:[^()]|\([^()]*\))*\))?(?:\s*,\s*(?:and\s+|then\s+)?|\s+(?:and|then|to)\s+)" + _HASH)
+
+
 def _claimed_tokens(text: str) -> set:
-    """The hex tokens of an outcome text that the run claims as its own commits (see CLAIM_WORDS)."""
-    low = text.lower()
-    if any(w in low for w in NO_COMMIT):
+    """The hex tokens of an outcome text that the run claims as its own commits (see CLAIM_LEADS)."""
+    if any(w in text.lower() for w in NO_COMMIT):
         return set()
     out = set()
     for seg in re.split(r"\.\s|\n", text):
-        sl = seg.lower()
-        if any(w in sl for w in NOT_ITS_OWN):
+        if any(w in seg.lower() for w in NOT_ITS_OWN):
             continue
-        for m in HEX_RE.finditer(seg):
-            before = sl[:m.start()]
-            if any(w in before for w in CLAIM_WORDS) or re.search(r"(?<![\w-])(%s)\s" % "|".join(map(re.escape, CLAIM_LEADS)), before):
+        for m in _FIRST_RE.finditer(seg):
+            while m:
                 out.add(m.group(1))
+                m = _NEXT_RE.match(seg, m.end())
     return out
+
+
+# Credits the text rule above does not reach and that are the run's own, read from the record once and named here: the run,
+# the commit, the number of the record's line, the words of that line around the commit, and why it is the run's own. A
+# merge is here only where its committer time lies inside the run's own start and end and its line says the run merged.
+# The load refuses a credit whose line no longer holds those words (check_named_credits).
+NAMED_CREDITS = (
+    (77, "9637393", 80, "age. Committed before the stop: 9637393 ",
+     "the line reports it as committed by the run before it was stopped"),
+    (80, "53d46c9", 92, "ets a5b0242, the manual commit, 53d46c9.",
+     "the last of the run's own listed Markets commits, behind the words 'the manual commit'"),
+    (114, "ef55c31", 256, "OSED, not read by the reviewer; ef55c31 ",
+     "a commit of the run's on the way to the one it named"),
+    (194, "f9b1920", 243, "038 for points a to e together, f9b1920 ",
+     "one of the run's three commits, the one for point f"),
+    (194, "8715471", 243, "5d6 for g and h together; merge 8715471)",
+     "the run's merge: made inside its start and end"),
+    (195, "0abcb7d", 242, "9b301c1, marked PROPOSED; merge 0abcb7d)",
+     "the run's merge: made inside its start and end"),
+    (212, "3336512", 273, "he graph names placed or named (3336512)",
+     "the commit of one of the run's points"),
+    (212, "6d8a1d9", 273, "pts and pictures named by path (6d8a1d9)",
+     "the commit of one of the run's points"),
+    (213, "d2715be", 276, " takes only the read own pairs (d2715be)",
+     "the commit of the run's point 2"),
+    (221, "a6a4213", 381, "es), and the commit under merge a6a4213 ",
+     "the run's merge: made inside its start and end"),
+    (242, "9313f7f", 319, "m's branch ccr-90468471-cjaqem (9313f7f,",
+     "one of the seven commits the run pushed to the platform"),
+    (242, "db94e6f", 319, "h ccr-90468471-cjaqem (9313f7f, db94e6f,",
+     "one of the seven commits the run pushed to the platform"),
+    (242, "7a0230c", 319, "68471-cjaqem (9313f7f, db94e6f, 7a0230c,",
+     "one of the seven commits the run pushed to the platform"),
+    (242, "7abbc2e", 319, "qem (9313f7f, db94e6f, 7a0230c, 7abbc2e,",
+     "one of the seven commits the run pushed to the platform"),
+    (242, "dcbf7dd", 319, "f7f, db94e6f, 7a0230c, 7abbc2e, dcbf7dd,",
+     "one of the seven commits the run pushed to the platform"),
+    (242, "dca205b", 319, "7a0230c, 7abbc2e, dcbf7dd, then dca205b ",
+     "one of the seven commits the run pushed to the platform"),
+    (287, "23444fd", 457, "ad the graph at a named commit (23444fd)",
+     "the commit of the run's fix"),
+    (294, "fbe40a3", 433, "hree points pushed, Markets tip fbe40a3;",
+     "the tip the run's three pushed points end on"),
+    (321, "9ac0ea5", 473, "ts 9add5dd, pushed inside merge 9ac0ea5)",
+     "the run's merge: made inside its start and end"),
+    (327, "a20374e", 508, " record is known by what it is (a20374e)",
+     "the commit of one of the run's points"),
+    (327, "c19f5b3", 508, "); ticket 09 points [1] to [7] (c19f5b3,",
+     "the commit of one of the run's points"),
+    (327, "9e56eca", 508, " 09 points [1] to [7] (c19f5b3, 9e56eca,",
+     "the commit of one of the run's points"),
+    (327, "3947029", 508, "s [1] to [7] (c19f5b3, 9e56eca, 3947029,",
+     "the commit of one of the run's points"),
+    (327, "7484932", 508, "[7] (c19f5b3, 9e56eca, 3947029, 7484932,",
+     "the commit of one of the run's points"),
+    (327, "2e522b3", 508, "5b3, 9e56eca, 3947029, 7484932, 2e522b3,",
+     "the commit of one of the run's points"),
+    (327, "e2910a0", 508, "eca, 3947029, 7484932, 2e522b3, e2910a0,",
+     "the commit of one of the run's points"),
+    (468, "c5cab97", 773, "essage): Markets 2d5776c, merge c5cab97 ",
+     "the run's merge: made inside its start and end"),
+    (491, "bdb2c55", 1020, "ed, nothing cut; merge 8920669; bdb2c55:",
+     "a commit the run had pushed"),
+    (491, "8920669", 1020, "and ignored, nothing cut; merge 8920669;",
+     "the run's merge: made inside its start and end"),
+    (560, "6549e44", 1019, " edit), 98dadce (manual), merge 6549e44;",
+     "the run's merge: made inside its start and end"),
+    (916, "1a96302", 1082, "ommitted in its working copy on 1a96302,",
+     "the commit the run made in its working copy and did not push"),
+    (918, "11cb895", 1034, "d-backs: N1 to N11 pushed; N12 (11cb895)",
+     "the commit of the run's N12"),
+)
+
+
+def check_named_credits(lines: list) -> None:
+    """Refuse the load where a line of NAMED_CREDITS no longer holds its commit. A record that has not reached the line
+    yet (an older commit of markets-data, a short copy) holds no such credit, and none is given from it."""
+    for run, commit, line, words, _ in NAMED_CREDITS:
+        if line > len(lines):
+            continue
+        d = json.loads(lines[line - 1]) if lines[line - 1].strip() else {}
+        if d.get("run") != run or words not in str(d.get("outcome") or "") or commit not in words:
+            raise ValueError(f"NAMED_CREDITS: run {run}, record line {line} no longer holds the commit {commit}")
 
 
 def _is_builder(d: dict) -> bool:
@@ -186,8 +279,10 @@ def authorship(repo: str, sha: str, runs: dict, info: dict, sessions: dict) -> d
     if len(named) > 1:
         return _two(named, sha)
     # (b) the outcome text of a builder
-    named = [run_id(n) for n, (_, d) in sorted(runs.items())
-             if _is_builder(d) and any(sha.startswith(t) for t in _claimed_tokens(str(d.get("outcome") or "")))]
+    named = [run_id(n) for n, (at, d) in sorted(runs.items())
+             if _is_builder(d) and any(sha.startswith(t) for t in
+                                       _claimed_tokens(str(d.get("outcome") or ""))
+                                       | {c for run, c, line, _, _ in NAMED_CREDITS if run == n and at >= line})]
     if len(named) == 1:
         return {"authoring_run": named[0], "authoring_basis": "outcome text of a builder: read from the run's "
                                                                "outcome text, not from a field"}
@@ -218,15 +313,25 @@ def read_snapshot(data_root, dirs: dict, data_rev=None) -> dict:
     files' last commits and the commits' details. `ingest` writes from this and from nothing else.
     With `data_rev` (a markets-data commit) the run record and the commit messages the sessions are
     found from are those at that commit, read with git, so the result does not move as lines are added."""
+    check_named_credits(_record_lines(data_root, data_rev))
     runs = run_lines(data_root, data_rev)
     snap = {"read_at": now(), "runs": runs, "files": [], "heads": [], "skipped": [], "info": {}, "commits": {}}
     mdlog = {}
     if "markets-data" in dirs:
-        for chunk in git(dirs["markets-data"], "log", data_rev or "HEAD", "--format=%H%x00%cI%x00%B%x01").split("\x01"):
+        # HEAD is resolved once, for both logs: a commit that lands between them is in neither, not in the second alone
+        md_at = data_rev or git(dirs["markets-data"], "rev-parse", "HEAD")
+        for chunk in git(dirs["markets-data"], "log", md_at, "--format=%H%x00%cI%x00%B%x01").split("\x01"):
             if chunk.strip():
                 h, t, m = chunk.strip().split("\x00", 2)
                 found = SESSION_RE.findall(m)
                 mdlog[h] = (t, found[-1] if found else None)
+    planned: dict = {}      # session -> the times of its own commits that added a run plan
+    if "markets-data" in dirs:
+        for h in git(dirs["markets-data"], "log", md_at, "--diff-filter=A", "--format=%H", "--",
+                     f"{PAPER_REL}/run-plans/run-*.json").split():
+            t, sid = mdlog[h]
+            if sid and _time(t):
+                planned.setdefault(sid, []).append(_time(t))
     groups: dict = {}
     for _, d in runs.values():
         if d.get("session"):
@@ -243,7 +348,12 @@ def read_snapshot(data_root, dirs: dict, data_rev=None) -> dict:
             ts = [t for t in (_time(v[0]) for v in mdlog.values() if v[1] == sid) if t]
             how = "the first and last markets-data commits whose message ends with the session's Claude-Session line"
         if ts:
-            sessions[sid] = {"start": min(ts), "end": max(ts), "how": how}
+            start = min(ts)
+            if starts and sid in planned and min(planned[sid]) < start:
+                start = min(planned[sid])
+                how += ("; it begins at the session's first commit that added a run plan, made before its first run "
+                        "started")
+            sessions[sid] = {"start": start, "end": max(ts), "how": how}
     for sid, sp in sessions.items():      # a session whose span no later session's start follows stays open
         sp["open"] = not any(o["start"] > sp["start"] for k, o in sessions.items() if k != sid)
         if sp["open"]:

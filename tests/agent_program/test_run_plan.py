@@ -12,6 +12,7 @@ real plan file (25 tool calls), because the record holds no run from 114 on that
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -200,7 +201,7 @@ def test_every_real_plan_is_unchanged_since_it_was_added(capsys):
     for n in nums:
         run_plan.main(["check", "--data", str(root), "--run", str(n)])
         out = capsys.readouterr().out
-        if n in (CHANGED_BY_THE_DELETION, CHANGED_BEFORE_ITS_START):
+        if n in (CHANGED_BY_THE_DELETION, CHANGED_BEFORE_ITS_START, AMENDED_AROUND_ITS_START):
             continue    # each is held exactly by its own check below
         if "unchanged since it was added" not in out:
             changed.append(n)
@@ -278,6 +279,56 @@ def test_the_one_plan_changed_before_its_run_started_is_held_to_exactly_that(cap
     assert [k for k in added if now[k] != added[k]] == ["task"]
     assert now["task"] == added["task"].replace("474, 475 and 476 (", "474, 475 and 476 and of the five reading scouts 478 to 482 (")
     assert now["amended_before_the_run_started"].endswith("the run had not started")
+
+
+# The plan of run 486 (the performance auditor of the thirty-seventh session, sent on by message) is held as it is, all eight
+# commits, on Greg's word (2026-12-25, forty-first session: "held"). It was added by e987663f; four commits before its one start
+# added runs to what it audits (task, tickets, and the one key that says so); three after it each added one amended_* key and
+# changed nothing else. No limit is different at any of the eight. A ninth commit, or any other difference, fails this.
+AMENDED_AROUND_ITS_START = 486
+HELD_486 = (    # in git's order: commit, the keys it added, the keys it changed
+    ("e987663f", None, None),
+    ("0e4f0009", ["amended_before_the_run_started"], ["task"]),
+    ("c2e37ba9", [], ["amended_before_the_run_started", "task", "tickets"]),
+    ("e6db4c83", [], ["amended_before_the_run_started", "task"]),
+    ("ee692055", [], ["amended_before_the_run_started", "task"]),
+    ("88a30f2a", ["amended_before_these_runs_started"], []),
+    ("8b509b9e", ["amended_before_these_runs_started_2"], []),
+    ("b23ae8f6", ["amended_before_these_runs_started_3"], []),
+)
+
+
+def test_the_plan_of_run_486_is_held_to_its_eight_commits(capsys):
+    root = data_root()
+    rel = f"{PAPER}/run-plans/run-0486.json"
+    git = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, check=True).stdout
+    # (a) these eight commits and no other, and the file as it stands is the eighth's
+    log = [line.split() for line in git("log", "--format=%H %cI", "--", rel).decode().splitlines()][::-1]
+    assert [h[:8] for h, _ in log] == [c for c, _, _ in HELD_486]
+    blobs = [git("show", f"{h}:{rel}") for h, _ in log]
+    assert blobs[-1] == (root / rel).read_bytes()
+    # (b) what each commit changed, and no limit different at any of them
+    plans = [json.loads(b) for b in blobs]
+    for (commit, added, changed), before, after in zip(HELD_486[1:], plans, plans[1:]):
+        assert [k for k in before if k not in after] == [], commit
+        assert sorted(k for k in after if k not in before) == added, commit
+        assert sorted(k for k in before if before[k] != after[k]) == changed, commit
+    limits = [{k: v for k, v in p.items() if k.startswith("max_")} for p in plans]
+    assert limits[0] and limits == [limits[0]] * len(HELD_486)
+    # (c) the run has one start: the add and four changes are before it, three after it
+    starts = {d["started_at"] for d in map(json.loads, (root / PAPER / "agent-runs.jsonl").read_text().splitlines())
+              if d.get("run") == AMENDED_AROUND_ITS_START}
+    assert starts == {"2026-11-30T08:55:32.326000Z"}
+    start = datetime.fromisoformat(starts.pop())
+    assert [datetime.fromisoformat(when) < start for _, when in log] == [True] * 5 + [False] * 3
+    # (d) what `check` prints: changed after it was written, with both files' own sha256; the order of the add; exit 1
+    rc = run_plan.main(["check", "--data", str(root), "--run", str(AMENDED_AROUND_ITS_START)])
+    out = capsys.readouterr().out
+    assert (f"plan in git: the plan was changed after it was written: sha256 of the file read "
+            f"{hashlib.sha256(blobs[-1]).hexdigest()}, sha256 at the add commit {hashlib.sha256(blobs[0]).hexdigest()}") in out
+    assert "unchanged since it was added" not in out
+    assert "git order: committed 2026-11-30T08:14:58+00:00 before the run began 2026-11-30T08:55:32.326000+00:00" in out
+    assert rc == 1
 
 
 # The 32 lines run 96 wrote into the graph (the later-over-earlier links between claims) were deleted by markets-data 9a224bdb on
@@ -734,7 +785,18 @@ def test_a_date_only_start_with_the_plan_added_inside_the_dates_span_is_not_meas
 
 
 # ---- check takes a transcript's start and end as run_record.py does (the run's own first message) ---------------
-@pytest.mark.parametrize("run,wall_ms", ((994, 307552), (996, 297105), (997, 311077), (999, 387014), (1000, 338808), (1001, 737569)))
-def test_checks_reading_of_a_transcript_starts_at_the_runs_own_first_message(run, wall_ms):
-    tr = run_plan._read_transcript(data_root() / PAPER / "transcripts" / f"run-{run:04d}.jsonl.gz")
+# A kept transcript grows when its run is sent on (run 1000's did, by b38b5717), and its end moves with it: each is read at
+# the markets-data commit named here, the one that held the wall clock given. The start does not move as the file grows.
+@pytest.mark.parametrize("run,wall_ms,kept_at", ((994, 307552, "9f2a1b40"), (996, 297105, "e3387330"), (997, 311077, "e3387330"),
+                                                 (999, 387014, "d7eee51d"), (1000, 338808, "9cc00ac2"), (1001, 737569, "ec8652b2")))
+def test_checks_reading_of_a_transcript_starts_at_the_runs_own_first_message(run, wall_ms, kept_at, tmp_path):
+    root = data_root()
+    rel = f"{PAPER}/transcripts/run-{run:04d}.jsonl.gz"
+    r = subprocess.run(["git", "-C", str(root), "show", f"{kept_at}:{rel}"], capture_output=True, check=True)
+    then = tmp_path / f"run-{run:04d}.jsonl.gz"
+    then.write_bytes(r.stdout)
+    tr = run_plan._read_transcript(then)
     assert round(tr["wall"] * 1000) == wall_ms
+    assert run_plan._read_transcript(root / rel)["first"] == tr["first"]      # the file as it stands now starts there too
+    # and it holds everything it held then: it may have grown, never been cut or changed
+    assert gzip.decompress((root / rel).read_bytes()).startswith(gzip.decompress(r.stdout))

@@ -389,8 +389,8 @@ def cmd_append(a):
         "input_tokens_cache_read": f["input_tokens_cache_read"], "output_tokens": f["output_tokens"],
         "token_split_note": "read from the run's own transcript: the sum of every model reply's usage record, each reply counted once",
         "model_replies": f["model_replies"], "tool_calls": f["tool_calls"], "wall_clock_ms": f["wall_clock_ms"],
-        "started_at": f["first"], "ended_at": f["last"], "hand_backs": f["hand_backs"],
-        "sub_agent_calls": f["sub_agent_calls"]})
+        "started_at": f["first"], "ended_at": f["last"], "start_taken_from": f["start_taken_from"],
+        "hand_backs": f["hand_backs"], "sub_agent_calls": f["sub_agent_calls"]})
     if plan:
         line["budget_tokens"] = plan.get("max_tokens")
         line["budget_note"] = f"limits written before it started in run-plans/run-{a.run:04d}.json"
@@ -409,6 +409,9 @@ def cmd_append(a):
         carried = []
         for r in reversed([r for r in _records(base) if r["run"] == a.run]):
             for k, v in r.items():
+                # a note that the brief names no run is not carried where the brief now names it: it is no longer true
+                if k == "tie_note" and v == NO_RUN_NOTE and f["brief_run_numbers"]:
+                    continue
                 if k not in line and k != "carried_from_earlier_lines":
                     line[k] = v
                     carried.append(k)
@@ -442,7 +445,8 @@ def _append_later_start(a, base: Path, raw: bytes, f: dict, later: list, agent_t
                  "transcript": f"transcripts/{gz.name}", "transcript_sha256": sha, "transcript_bytes": len(raw), "transcript_lines": len(f["_lines"]) + len(f["_unparsed"]),
                  "tokens_reported": a.tokens_reported, "input_tokens": f["input_tokens"], "output_tokens": f["output_tokens"],
                  "model_replies": f["model_replies"], "tool_calls": f["tool_calls"], "wall_clock_ms": f["wall_clock_ms"],
-                 "started_at": f["first"], "ended_at": f["last"], "hand_backs": f["hand_backs"], "agent_type": agent_type,
+                 "started_at": f["first"], "ended_at": f["last"], "start_taken_from": f["start_taken_from"],
+                 "hand_backs": f["hand_backs"], "agent_type": agent_type,
                  "outcome": a.outcome})
     # a later start that went on keeps its earlier bytes as `.part<n>` files beside it: each is named in the line (file, bytes, lines, sha256)
     stem = _later_stem(a.run, a.agent_id)
