@@ -338,3 +338,26 @@ def test_the_newest_row_of_every_layer_passes_the_check_at_real_ticks(planes, da
                 if late[0] or late[1]:
                     wrong.append((key, m, p, late))
     assert not wrong, (len(wrong), wrong[:4])
+
+
+# ---- 9: nothing is cut: a state row, a program's error ---------------------------------------------------------------------------
+def test_a_long_state_row_and_a_long_program_error_are_given_whole(planes, tmp_path):
+    lay, _, _ = _lay(planes, "2023-10-02", "rows")
+    value = {"row": lay.row(0)}                                     # a real stored row, well past four hundred characters
+    text = json.dumps(value, sort_keys=True, ensure_ascii=False)
+    assert len(text) > 400
+    assert sp.state_row_text("layer", "path", value) == f"{sp.state_row_id('layer', 'path')} | {text}"
+    from tools.decider import serve
+    program = tmp_path / "raises.py"
+    program.write_text(f"raise ValueError({text!r})\n")            # the same real row, as the words of an error
+    got, reason = serve.run_program(program, {}, 60)
+    assert got is None and reason.startswith("the program raised: ValueError: ") and reason.endswith(text), reason[-200:]
+
+
+def test_the_number_of_runs_the_foot_no_longer_gives_is_in_the_afterwards_file(planes):
+    from tools.kgraph.store import GraphStore
+    root = Path(os.environ.get("MARKETS_DATA", "/home/user/markets-data"))
+    if not (root / "graph").is_dir():
+        pytest.skip("no markets-data checkout with a graph")
+    figures = sp.afterwards_layers(GraphStore(root), "2023-10-02", _last(planes, "2023-10-02")[0])["figures_left_out_of_the_packet"]
+    assert figures["number_of_runs_of_this_tape"] == len(figures["runs_of_this_tape"])

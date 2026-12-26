@@ -116,7 +116,7 @@ HEADINGS["state_layers"] = ("THE REST OF THE STATE, LAYER BY LAYER (each layer: 
 # ENGINEERING CHOICE, not a finding: the part of the room left for the variable sections (after the fixed head, signal,
 # rule and foot) that the two question sections may use between them. The rest goes to the journal's sections.
 STATE_SHARE = 0.5
-ROW_CHARS = 400          # a state row longer than this is split into its parts; a scalar longer is cut and says so
+ROW_CHARS = 400          # a list or dict longer than this is split into its parts; a scalar is given whole, however long
 LEG_NAMES = ("leg_number", "direction", "first_trade_position", "start_price", "furthest_price", "steps")
 
 
@@ -398,8 +398,6 @@ def state_row_id(layer, path):
 
 def state_row_text(layer, path, value):
     t = json.dumps(value, sort_keys=True, ensure_ascii=False)
-    if len(t) > ROW_CHARS:
-        t = t[:ROW_CHARS] + f"... ({len(t) - ROW_CHARS} more characters, whole in state.json)"
     return f"{state_row_id(layer, path)} | {t}"
 
 
@@ -1157,6 +1155,7 @@ def afterwards_layers(store, day, moment, planes=(), plane_after=None, journal_r
             "name_no_trade_day": sum(1 for t in trials if not (t.get("environment") or {}).get("trade_day"))},
         "runs_of_this_tape": {r: {"orders": v["orders"], "fills": v["fills"]}       # each run its own; the packet's own run too
                               for r, v in sorted(_order_runs(store).items()) if day in v["days"]}}
+    figures["number_of_runs_of_this_tape"] = len(figures["runs_of_this_tape"])      # the foot gives no number: it is here
     if journal_rows is not None and sequence is not None:
         prior = [r for r in journal_rows if r["sequence"] < sequence]
         figures["earlier_question_rows_with_no_usable_time_or_later"] = sum(
@@ -1332,7 +1331,6 @@ def build(journal_rows, sequence, budget=None, *, store, platform_dir=None, tria
     after = [c for c in columns if c in dp.AFTERWARDS]
     unplaced = [c for c in columns if c not in dp.SHOWN and c not in dp.HELD_BACK and c not in dp.AFTERWARDS]
 
-    others = [r for r, v in _order_runs(store).items() if r != run and day in v["days"]]
     claims_in = sum(1 for k in _claim_known_ns(store) if k is not None and k <= moment)
 
     def foot(cut: dict) -> list[str]:
@@ -1407,8 +1405,8 @@ def build(journal_rows, sequence, budget=None, *, store, platform_dir=None, tria
                        "an event) and the HELD_BACK columns named below, and every Peak.")
         if not rl:
             out.append(f"- the rule's text: {why_no_rule}.")
-        out.append(f"- every other run of the same tape: {len(others)} runs hold orders and fills of this stretch, which "
-                   "may hold its future; none is shown or counted here.")
+        out.append("- every other run of the same tape: their orders and fills of this stretch may hold its future; none is "
+                   "shown or counted here.")
         out.append("- peaks: every Peak is out; the graph does not hold the time a peak became known.")
         out.append(f"- claims: {claims_in} are known by the moment; those whose source files were written after it, or "
                    "whose date is not known, are out and not counted here; none is shown (claims are not a section of this "
@@ -1620,7 +1618,7 @@ def plane_leak(pk, src) -> list[str]:
             out.append(f"{key}: the stored file is not the one the packet was built on")
         mask = lay.placed_mask(moment, position)
         real = int(mask.sum())
-        if real and not bool(mask[:real].all()):
+        if real and int(mask.nonzero()[0][-1]) != real - 1:        # the placed rows are the numbers 0 to real - 1
             out.append(f"{key}: its rows are not numbered in the order they became known (a placed row has number "
                        f"{int(mask.nonzero()[0][-1])}, {real} rows are placed)")
         if real != info["count"] or _ranges(mask) != [list(r) for r in info["ranges"]]:

@@ -64,7 +64,7 @@ def run_program(path, packet, timeout_s, raw=None):
         raw.update(stdout=r.stdout, stderr=r.stderr, returncode=r.returncode)
     if r.returncode != 0:
         last = (r.stderr.strip().splitlines() or ["no message"])[-1]
-        return None, f"the program raised: {last[:300]}"
+        return None, f"the program raised: {last}"
     try:
         return json.loads(r.stdout), None
     except ValueError:
