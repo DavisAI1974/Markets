@@ -77,7 +77,7 @@ CLOSED_BY = ("bail 2", "bail 3", "bail 2 and bail 3 at the same print", "neither
 AT_THE_ENTRY = "at the entry: nothing of the tape later than the candidate is in it"
 AT_THE_BAIL = ("at the bail's own tick: nothing of the tape later than the place where the bail fires is in it (that the bail did "
                "NOT fire is known only at the trade day's end; ONLY `bail<n>_fired` says whether it fired: a cell can be empty "
-               "though the bail fired, where no print stands between, a line had no read yet or no row had a quote yet)")
+               "though the bail fired, where no print stands between, the line's last read is itself empty or no row had a quote yet)")
 A_KEY = ("only when the trade day is over: every 'a new price' of the whole trade day is numbered before the first 'a line came "
          "over'. It is a key to step 3's table, never a reading")
 BOOK_BEFORE = "THE ROW OF A TRADE SHOWS THE BOOK BEFORE THAT TRADE TOOK FROM IT"
@@ -100,10 +100,11 @@ HOW_THE_COUNTS_ARE_NAMED = {
     "distinct_first_breaks": "the distinct bail 1 prints the cell's lines stand on: MANY LINES SHARE ONE BREAK, so a count of lines is not "
                              "a count of separate moments",
     "by_how_far_price_then_went_on": "from the deepest print of the first stay below the low: the highest print before price printed below "
-                                     "that deepest print, in price steps from the entry; '" + NOT_BACK + "': it stayed below the entry",
+                                     "that deepest print, in price steps from the entry; '" + NOT_BACK + "': it did not come back to "
+                                     "the entry before it printed below that deepest print (it may have later in the trade day)",
     "bail2_before_it_went_on / bail3_before_it_went_on": "the bail fired at or before that highest print",
-    "closed_before_it_went_on": "bail 2 or bail 3 had fired at or before that highest print (in the group '" + NOT_BACK + "' price never "
-                                "came back to the entry after it)",
+    "closed_before_it_went_on": "bail 2 or bail 3 had fired at or before that highest print (in the group '" + NOT_BACK + "' price did not "
+                                "come back to the entry before it printed below the stay's deepest print)",
     "not_closed_by_the_print_it_went_on_to": "neither bail 2 nor bail 3 had fired by that highest print. IT DOES NOT SAY THE TRADE WAS NEVER "
                                              "CLOSED: most of these lines are closed later, at a print below the low",
     "by_how_far_price_had_gone_before_the_low_broke": "the highest print between the entry and bail 1, in price steps from the entry; '"
@@ -173,7 +174,7 @@ LATER_BAIL = [  # for bails 2 and 3: what waiting past bail 1 came to
                           "(`went_on_position_on_tape`): the bail let the trade go before it went on; false where it fired after that "
                           "print or did not fire. Where no print rose above the stay's deepest print, that deepest print "
                           "is itself the print price went on to, and `went_on_steps_from_the_entry` says how far that is (it can "
-                          "be below zero: price never went on)", AFTERWARDS),
+                          "be below zero: price did not come back to the entry before printing below that deepest print)", AFTERWARDS),
 ]
 BAIL_3 = [
     ("bail3_new_low_price", "THE NEW LOW bail 3 broke: the lowest print since bail 1 before the bounce", AT_THE_BAIL),
@@ -196,7 +197,8 @@ STAY = [
     ("below_line60_most_with_value", "furthest on the buyers' side", WHEN_THE_STAY_ENDS),
     ("went_on_steps_from_the_entry", "HOW FAR PRICE THEN WENT ON: from the stay's deepest print, the highest print before price "
                                      "printed below that deepest print (or by the trade day's end), in price steps from the entry "
-                                     "(below zero: it never came back to the entry). FURTHER IS BETTER", AFTERWARDS),
+                                     "(below zero: it did not come back to the entry before printing below that deepest print). "
+                                     "FURTHER IS BETTER", AFTERWARDS),
     ("went_on_position_on_tape", "the first print at that highest price", AFTERWARDS),
     ("went_on_seconds_from_bail1", "seconds from bail 1's print to that print", AFTERWARDS),
     ("went_on_then_broke_lower", "true where price then printed below the stay's deepest print before the trade day ended", AFTERWARDS),
@@ -422,7 +424,7 @@ def counts_of(lines: list) -> dict:
     """THE COUNTS, each kind of candidate, line and way its own, nothing averaged: the trades whose low never
     broke (no bail could fire), and the trades whose low broke BY HOW FAR PRICE THEN WENT ON from the first stay below the
     low (in price steps from the entry; grouped only to be read, every amount is in the table): how many of them each bail
-    fired on before price went on, and how many the close by his rule let go before it or kept through it. THE LOW BREAKS
+    fired on before price went on, and on how many bail 2 or bail 3 had fired by the print it went on to or had not. THE LOW BREAKS
     AT ANY TIME BEFORE THE TRADE DAY ENDS, often long after price had gone the trade's way: so the same trades are laid
     again BY HOW FAR PRICE HAD GONE BEFORE THE LOW BROKE (the best print before bail 1, steps from the entry), each group
     by how far price then went on."""
@@ -535,7 +537,10 @@ def run(day, rows_folder, out) -> dict:
                             "beyond or inside that quote",
         steps_are_from_print_to_print="every `steps` column is counted from print to print. AT THE QUOTE there are, each its own column, "
                                       "the bid's change and the ask's change from the entry to each bail (`bail<n>_bid_steps_from_the_entry`, "
-                                      "`bail<n>_ask_steps_from_the_entry`). No fill is assumed and none is in any figure",
+                                      "`bail<n>_ask_steps_from_the_entry`). No fill is assumed and none is in any figure: WHICH SIDE A "
+                                      "TRADE WOULD BE OPENED OR CLOSED AT IS NOT SAID HERE, so neither change is a trade's result at the "
+                                      "quote (a buy opened at the ask and closed at the bid differs from the bid's change by the spread "
+                                      "at the entry)",
         bail_2_and_3_in_a_later_stay="bail 2 (and bail 3) can fire after price had been back at or above the low, in a LATER stay below it: "
                                      "`bail<n>_in_the_first_stay` is false there, and the bail is then no longer about the first break",
         how_the_counts_are_named=HOW_THE_COUNTS_ARE_NAMED,
