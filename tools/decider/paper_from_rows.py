@@ -221,8 +221,8 @@ NOTES = dict(
                              "signals, so the two differ where two rules start on one tick",
     no_carried_opening="a trade with no carried opening (a manager whose parent is unknown) has no origin to count from: its exit-state "
                        "close is taken as it is said",
-    record_files="each entry of a hold call names its option and the sha256 of its fixed text (label, columns read, kind, picking words), "
-                 "which is once a run in option-texts.jsonl.gz; `read` in the entry is empty for that reason",
+    record_files="each entry of a hold call names its option and, by a small whole number, its fixed text (label, columns read, kind, picking "
+                 "words), which is once a run in option-texts.jsonl.gz with its sha256; `read` in the entry is empty for that reason",
     ideas_begin_at_the_stretch="the session's ideas begin at the stretch (the warming rows open none), so a run of a stretch can lay CX "
                                "starts that the stored table of the whole trade day does not hold and miss ones that it holds; "
                                "rule_starts_laid_in_this_run_by_kind counts what this run laid. CL01 and CL02 are armed by the platform "

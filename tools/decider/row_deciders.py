@@ -82,7 +82,7 @@ ROWS_USED = ("best_bid", "best_ask", "best_bid_size", "best_bid_orders", "best_a
 
 
 # ------------------------------------------------------------------------------------- the run's record files, gzip as they are made
-# What of an entry does not change from call to call: written ONCE a run in option-texts.jsonl.gz, and named in each record by sha256.
+# What of an entry does not change from call to call: written ONCE a run in option-texts.jsonl.gz, and named in each record by a small whole number.
 FIXED_KEYS = ("label", "read", "kind", "said_as", "picking")
 STREAMS = ("ticks", "signals", "holds", "starts", "laid", "option-texts", "open-at-end", "differences")
 
