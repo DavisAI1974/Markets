@@ -153,6 +153,44 @@ class AtTick:
         return {l["source"]: l for l in self.lines or [] if l.get("row_kind") == "state"}
 
 
+# ------------------------------------------------------------------------------- the parse of the earlier lines, kept once
+# An earlier journal line does not change after it is made, and the three asks of a hold call have decide() parse every one of them.
+# Its parse is kept, keyed by the line's whole text: only the earlier lines' (`journal#`, `porder:`, `pfill:`), never a state line's
+# or the carried signal line's, which change from tick to tick. What decide() is handed is not changed; a kept parse is only read.
+_PLAIN_FIELDS = decider_v2._fields
+_PARSED: dict = {}                  # a journal line's whole text -> its pairs, as decider_v2._fields reads them
+_KEPT_HEADS = ("journal#", "porder:", "pfill:")
+
+
+def _parse_of(line):
+    """The pairs of an earlier journal line, parsed once."""
+    text = line["text"]
+    got = _PARSED.get(text)
+    if got is None:
+        got = _PLAIN_FIELDS(text)
+        if text.startswith(_KEPT_HEADS):
+            _PARSED[text] = got
+    return got
+
+
+def _kept_or_plain(text):
+    got = _PARSED.get(text)
+    return _PLAIN_FIELDS(text) if got is None else got
+
+
+def _decide(packet):
+    """decider_v2.decide, with the earlier lines' kept parse read in place of a new one for this one call."""
+    for line in packet["lines"]:
+        if line.get("section") in ("same_rule", "other_rules") and line["text"] not in _PARSED:
+            _parse_of(line)
+    before = decider_v2._fields
+    decider_v2._fields = _kept_or_plain
+    try:
+        return decider_v2.decide(packet)
+    finally:
+        decider_v2._fields = before
+
+
 def _edit_fields(text, drop=(), put=None):
     """A packet line's text with named `name=value` pairs dropped or given a new value (the rest byte for byte)."""
     head, sep, body = text.partition(" | ")
@@ -196,9 +234,9 @@ def _ground(state, tag, *, drop=(), quote=False, prior="none", state_sources=())
     if prior == "all":
         lines += state.prior_lines
     elif prior == "not_suspend":
-        lines += [l for l in state.prior_lines if decider_v2._fields(l["text"]).get("action") != "suspend additions"]
+        lines += [l for l in state.prior_lines if _parse_of(l).get("action") != "suspend additions"]
     lines += [state.state_lines[s] for s in state_sources if s in state.state_lines]
-    result = decider_v2.decide(dict(lines=lines, rule=state.question["rule"]))
+    result = _decide(dict(lines=lines, rule=state.question["rule"]))
     close = result["action"] == "skip" and result["why"].startswith(tag)
     return ("close" if close else "stay"), result
 
@@ -424,7 +462,7 @@ def compare_with_whole(state, entries):
     """The entries' sayings taken together against decide()'s own answer on the whole packet at this tick: the first entry (in
     decide()'s order) that says close gives the tag decide() would answer with. Returns the record; `differs` is True where they
     do not agree, and nothing is hidden: both are in the record."""
-    whole = decider_v2.decide(whole_packet(state))
+    whole = _decide(whole_packet(state))
     said = {e["name"]: e["says"] for e in entries}
     first = next((n for n in PROGRAM_ORDER if said.get(n) == "close"), None)
     why = whole["why"] if whole["action"] == "skip" else ""
