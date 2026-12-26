@@ -292,7 +292,7 @@ def test_the_level_at_the_end_of_the_lows_own_event_by_the_gates_rows(made):
         printed = sum(rows["size"][j] for j in range(first, last + 1) if action[j] == "T" and sd * rows["price"][j] // UNIT == low)
         inside = any(action[j] == "T" and sd * rows["price"][j] // UNIT < low for j in range(i + 1, last + 1))
         o, x = mirrored(own, last), mirrored(other, last)
-        was_own_side = stood in ("at the own-side quote", "beyond the own-side quote")        # the low's price was an own-side level at the print
+        was_own_side = stood in ("at the own-side quote", "beyond the own-side quote")        # the print stood at or beyond the own-side quote
         word = ("broke inside the event" if inside else "no own-side quote" if o is None else "still standing" if o >= low
                 else "level gone" if was_own_side else "no own-side level at the print")
         size, orders = line_there(o, low, rows[own + "_size"][last], rows[own + "_orders"][last])
