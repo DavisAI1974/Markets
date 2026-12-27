@@ -3,7 +3,8 @@ whether it is a flip (`root.swing_fitting.the_calls`, forward).
 
 EVERY READ IS MADE BY CALLING `crypto_ng.tick.reads` ITSELF on the trades with a side still inside the line's span (and
 the new one), with its end one nanosecond past the moment of the read; only the read not kept before is kept. Every
-value is `crypto_ng.tick.line`. No sum of bought and sold and no formula is written here. A read is made at every
+value is `crypto_ng.tick.line`. No sum of bought and sold and no formula is written here (the package's one own sum of
+bought less sold is `prints.py` `Prints.bought_less_sold`, for the old stretch's contracts). A read is made at every
 moment trades leave the span: at a row received at nanosecond t, first every moment before t that has no read yet, then
 the read at t (a trade with a side, with the trades leaving at t folded in by `reads`; else the trades leaving at
 exactly t, before the row's own action)."""

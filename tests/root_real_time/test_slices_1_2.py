@@ -248,7 +248,7 @@ def test_7_the_rows_given_back_equal_the_placed_stack_lines(day):
               for i, table in enumerate(t["table"]) if table == 0]
     ours = [tuple(line[c] for c in columns) for _, line in day["given"] if line["table"] == 0]
     # beside these 11 a line carries the columns of slices 3 and 4, held in test_slices_3_4.py
-    later = {f"at_the_origin__{x}" for x in ("b3", "b2", "x2", "x3p", "x1")}
+    later = {f"at_the_origin__{x}" for x in ("b1", "bq", "b2", "b3", "x1", "x2", "x3p", "x3q", "j1", "j2")}
     for _, line in day["given"]:
         members = {c for c in line if c.startswith("m__")}
         assert len(members) == 10 and set(line) == set(columns) | later | members

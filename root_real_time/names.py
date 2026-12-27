@@ -3,9 +3,10 @@ class or a module (held by `tests/root_real_time/test_text.py`)."""
 from root.calendar import NS_PER_SECOND
 from root.crypto_ng_tick import BUY, SELL, TRADE
 from root.fitting_counts import EMPTY, SIGN_WORDS
-from root.fitting_walk import FLIPS, NOT_HERE
+from root.fitting_walk import A_TRADE, AT_ORIGIN, FLIPS, LEAVING, NO_LIFE, NOT_FLIPS, NOT_HERE
 from root.leg_renders import LINES as SPANS
 from root.look_ahead import CLEAR, LEVELS
+from root.stack_layers import AT_THE_ORIGIN_WORDS, WAYS_AT_THE_ORIGIN
 from root.swing_bails import STANDS
 from root.swing_fitting import FIGURES, FORMS, MEAN, NO_LOW, NOT_SEEN, WITH
 from root.swing_lows import STEP_UNIT

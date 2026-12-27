@@ -1,10 +1,10 @@
-"""The checks of slice 5 of the real-time ROOT (the five ways out and the rows of `stack-closes`), on the REAL stored rows
+"""The checks of slice 5 of the real-time ROOT (the ten ways out and the rows of `stack-closes`), on the REAL stored rows
 of a build day (no made-up number). Every stored row is handed to the real-time ROOT one at a time; then what it gave back
 is held to the placed `stack-closes` and bail 1 to the tables under `afterwards/` that hold it. It prints counts, seconds
 and memory, and no result. The stored tables are opened by this check only.
 
-  (16) every stored close of the five ways of a line made: none missing, none extra, the same tick, the same order, each
-       given back at its own closing tick; the other stored closes counted and listed by way and kind; bail 1 against the
+  (16) every stored close of every way and kind: none missing, none extra, the same tick, the same order, each
+       given back at its own closing tick; bail 1 against the
        join table and the fitting's calls; the lines still open at the end by way;
   (14) a second real-time ROOT handed only the rows up to a chosen row has given back exactly the same closes.
 
@@ -35,8 +35,7 @@ ROWS = Path(os.environ.get("RESEARCH_ROWS", "/home/user/out/rows")) / DAY
 pytestmark = pytest.mark.skipif(not (ROWS / f"stack-closes-{DAY}.parquet").exists(),
                                 reason=f"the daily files of {DAY} are not at {ROWS}")
 CLOSES = trade_day_bounds(TRADE_DAY)[1]
-FLIPS60 = "the flips of line60"
-FIVE = ("b2", "b3", "x1", "x2", "x3p")
+WAYS = ("b1", "bq", "b2", "b3", "x1", "x2", "x3p", "x3q", "j1", "j2")
 CLOSE_COLUMNS = ["table", "key", "way", "close_position_on_tape", "close_received_ns"]
 
 
@@ -90,24 +89,21 @@ def stored(day):
     for i, (_, c) in enumerate(day["calls"]):
         assert (calls["line"][i], calls["way"][i], calls["tick_position_on_tape"][i]) == (c["line"], c["way"], c["tick_position_on_tape"])
     key_of = dict(zip(calls["call_line"], (c["call_line"] for _, c in day["calls"])))
-    lines = plain(ROWS / f"stack-lines-{DAY}.parquet", ["table", "key", "kind", "apart"])
-    kinds, made = {}, set()
-    for table, key, kind in zip(lines["table"], lines["key"], lines["kind"]):
-        real = key if table == 0 else key_of[key]
-        kinds[(table, real)] = kind
-        if table == 0 or kind == FLIPS60:
-            made.add((table, real))
+    lines = plain(ROWS / f"stack-lines-{DAY}.parquet", ["table", "key", "kind", "apart"]
+                  + [f"at_the_origin__{w}" for w in WAYS])
+    made = {(table, key if table == 0 else key_of[key]) for table, key in zip(lines["table"], lines["key"])}
+    at_origin = {w: sum(v is not None for v in lines[f"at_the_origin__{w}"]) for w in WAYS}
     closes = plain(ROWS / f"stack-closes-{DAY}.parquet", CLOSE_COLUMNS)
     rows = [dict(zip(CLOSE_COLUMNS, v)) for v in zip(*(closes[c] for c in CLOSE_COLUMNS))]
     for r in rows:
         if r["table"] == 1:
             r["key"] = key_of[r["key"]]
     apart = {(t, k if t == 0 else key_of[k]) for t, k, a in zip(lines["table"], lines["key"], lines["apart"]) if a}
-    return dict(rows=rows, made=made, kinds=kinds, apart=apart, key_of=key_of)
+    return dict(rows=rows, made=made, apart=apart, key_of=key_of, at_origin=at_origin)
 
 
 def test_16_the_closes_equal_the_placed_stack_closes(day, stored):
-    wanted = [r for r in stored["rows"] if r["way"] in FIVE and (r["table"], r["key"]) in stored["made"]]
+    wanted = stored["rows"]
     ident = lambda r: (r["table"], r["key"], r["way"])
     ours = [x for _, x in day["closes"]]
     missing = sorted(set(map(ident, wanted)) - set(map(ident, ours)))
@@ -123,17 +119,15 @@ def test_16_the_closes_equal_the_placed_stack_closes(day, stored):
     assert not differences, f"(16) {len(differences)} differences (tick or order)"
     for k, x in day["closes"]:
         assert day["kept"][k] == x["close_position_on_tape"], "(16) a close was given back at another tick than its own"
-    other = collections.Counter((r["way"], stored["kinds"].get((r["table"], r["key"]), "no line"))
-                                for r in stored["rows"] if not (r["way"] in FIVE and (r["table"], r["key"]) in stored["made"]))
-    said(f"(16) closes against the placed stack-closes: {len(wanted)} rows of the five ways of lines made, in the stored "
-         f"order, each at its own tick, 0 missing, 0 extra, 0 differences; not compared {sum(other.values())} rows")
-    for (way, kind), n in sorted(other.items()):
-        said(f"(16) not compared: way {way}, kind {kind!r}: {n} rows")
+    said(f"(16) closes against the placed stack-closes: {len(wanted)} rows of the ten ways, in the stored order, each at its "
+         f"own tick, 0 missing, 0 extra, 0 differences; by way {dict(collections.Counter(r['way'] for r in wanted))}")
     open_lines = stored["made"] - stored["apart"]
-    for way in FIVE:
+    for way in WAYS:
         closed = sum(1 for r in wanted if r["way"] == way)
-        assert day["real"].tallies["ways_open_at_the_end"][way] == len(open_lines) - closed, f"(16) open at the end: {way}"
-    said(f"(16) {len(open_lines)} lines made that are not apart; still open at the end by way {day['real'].tallies['ways_open_at_the_end']}")
+        assert day["real"].tallies["ways_open_at_the_end"][way] == len(open_lines) - closed - stored["at_origin"][way], \
+            f"(16) open at the end: {way}"
+    said(f"(16) {len(open_lines)} lines that are not apart; closed at the origin {stored['at_origin']}; still open at the end "
+         f"by way {day['real'].tallies['ways_open_at_the_end']}")
 
 
 def test_16b_bail_1_against_the_tables_that_hold_it(day, stored):
@@ -155,14 +149,14 @@ def test_16b_bail_1_against_the_tables_that_hold_it(day, stored):
         print(f"[{DAY}] (16b) b1 DIFFERENCE line {d[0]}: made {d[1]}, stored {d[2]}")
     assert not differences, f"(16b) {len(differences)} differences"
     starts = sum(1 for n in join["trade_line"] if (0, n) in stored["made"] and (0, n) not in stored["apart"])
-    said(f"(16b) bail 1: {starts} starts and {of_calls} flips of line60 not apart compared, 0 differences")
+    said(f"(16b) bail 1: {starts} starts and {of_calls} calls not apart compared, 0 differences")
 
 
 def chosen_rows(kept: list, stored: dict) -> dict:
     """Rows of the real tape, chosen from the rows and the stored closes alone."""
     position = np.array(kept, np.int64)
     at = np.sort(np.searchsorted(position, np.array([r["close_position_on_tape"] for r in stored["rows"]
-                                                     if r["way"] in FIVE and (r["table"], r["key"]) in stored["made"]], np.int64)))
+                                                     ], np.int64)))
     pick = lambda share: int(at[int(len(at) * share)])
     return {"just before a close": pick(0.2) - 1, "at a close": pick(0.35), "just after a close": pick(0.5) + 1,
             "just before a later close": pick(0.65) - 1, "at a later close": pick(0.8), "just before a late close": pick(0.95) - 1}

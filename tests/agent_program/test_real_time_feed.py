@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 pq = pytest.importorskip("pyarrow.parquet")
+import pyarrow as pa
 
 from root import tape
 from root.calendar import parse_trade_day, trade_day_bounds
@@ -128,18 +129,25 @@ def test_18_the_paths(tmp_path, capsys, wall, rows_of_the_day):
     assert not inside.exists() and not (tmp_path / "out").exists()
 
 
-def write_go(path: Path, runs: dict) -> Path:
+def go_folder(tmp_path: Path) -> Path:
+    folder = tmp_path / "paper-trading" / "go"         # the check's own scratch: a go lies in a folder of this name
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def write_go(path: Path, runs: dict, day: dt.date = TRADE_DAY, **more) -> Path:
+    from_ns, to_ns = trade_day_bounds(day)
     path.write_text(json.dumps(dict(
         go_id=f"a-check-of-the-real-time-feed-{DAY}", given_by="a check of the build", his_words="none: a check's go",
-        given_at="2026-12-27", runs_allowed_by_mode=runs,
-        allows=dict(program=feed.PROGRAM, trade_day=TRADE_DAY.isoformat(), stretch=dict(from_ns=FROM_NS, to_ns=TO_NS),
+        given_at="2026-12-27", runs_allowed_by_mode=runs, **more,
+        allows=dict(program=feed.PROGRAM, trade_day=day.isoformat(), stretch=dict(from_ns=from_ns, to_ns=to_ns),
                     answers=False))))
     return path
 
 
 def test_18_a_go_whose_runs_are_used_up(tmp_path, capsys, wall, rows_of_the_day):
-    go = write_go(tmp_path / "go.json", {"the-book-alone": 1, "facts-only": 1})
-    runs = tmp_path / "go.json.runs.jsonl"
+    go = write_go(go_folder(tmp_path) / "go.json", {"the-book-alone": 1, "facts-only": 1})
+    runs = go.parent / "go.json.runs.jsonl"
     refused(capsys, args(wall, tmp_path / "out0", "facts-only", rows_of_the_day, go=go, platform=PLATFORM), "a check's")
     refused(capsys, args(wall, tmp_path / "out0", "with-the-trader", rows_of_the_day, go=go, platform=PLATFORM,
                          stacks=tmp_path / "no-stacks"), "does not name the mode")
@@ -161,8 +169,8 @@ def test_20_the_hand_over_equals_what_the_walk_lays_from_the_placed_layers(tmp_p
     ours_walk = fr.Walk(wall, TRADE_DAY, FROM_NS, TO_NS, warm_ns=None, scratch=str(tmp_path), only_layers=())
     stored_walk = fr.Walk(ROWS, TRADE_DAY, FROM_NS, TO_NS, warm_ns=None, scratch=str(tmp_path), only_layers=LAYERS)
     columns = {"stack-lines": feed.LINE_COLUMNS, "stack-calls": feed.CALL_COLUMNS, "stack-closes": feed.CLOSE_COLUMNS}
-    keys, made_lines = {}, set()                       # stored call number -> real-time key; (table, real-time key)
-    other_rows, other_columns = collections.Counter(), collections.defaultdict(set)
+    keys = {}                                          # stored call number -> real-time key
+    other_columns = collections.defaultdict(set)
     laid_rows, ticks, differences = collections.Counter(), 0, []
     none = lambda v: None if isinstance(v, float) and v != v else v
     try:
@@ -183,19 +191,9 @@ def test_20_the_hand_over_equals_what_the_walk_lays_from_the_placed_layers(tmp_p
             wanted = defaultdict_rows()
             for s in stored["stack-calls"]:
                 wanted["stack-calls"].append(dict(s, call_line=keys[s["call_line"]]))
-            for s in stored["stack-lines"]:
-                if s["table"] == 1 and s["kind"] != compare.FLIPS60:
-                    other_rows[("stack-lines", s["kind"])] += 1
-                    continue
-                key = s["key"] if s["table"] == 0 else keys[s["key"]]
-                made_lines.add((s["table"], key))
-                wanted["stack-lines"].append(dict(s, key=key))
-            for s in stored["stack-closes"]:
-                key = s["key"] if s["table"] == 0 else keys[s["key"]]
-                if s["way"] in compare.FIVE and (s["table"], key) in made_lines:
-                    wanted["stack-closes"].append(dict(s, key=key))
-                else:
-                    other_rows[("stack-closes", s["way"])] += 1
+            for layer in ("stack-lines", "stack-closes"):
+                for s in stored[layer]:
+                    wanted[layer].append(dict(s, key=s["key"] if s["table"] == 0 else keys[s["key"]]))
             for layer in LAYERS:
                 a, b = ours[layer], wanted[layer]
                 laid_rows[layer] += len(a)
@@ -213,11 +211,132 @@ def test_20_the_hand_over_equals_what_the_walk_lays_from_the_placed_layers(tmp_p
     for d in differences:
         print(f"[{DAY}] (20) DIFFERENCE at tick {d[0]}: {d[1:]}")
     assert not differences, f"(20) {len(differences)} differences"
-    said(f"(20) the hand-over at {ticks} ticks: rows laid {dict(laid_rows)}, 0 differences; rows the walk hands that are not "
-         f"made {sorted(other_rows.items())}")
+    said(f"(20) the hand-over at {ticks} ticks: every row of the three layers, rows laid {dict(laid_rows)}, 0 differences")
     for layer, names in sorted(other_columns.items()):
         said(f"(20) {layer}: {len(names)} columns the walk hands that are not made: {sorted(names)}")
 
 
 def defaultdict_rows():
     return collections.defaultdict(list)
+
+
+def test_b9_b10_a_go_off_the_build_days_or_outside_its_folder_is_refused(tmp_path):
+    off = dt.date(2023, 10, 4)                         # no build day; only the go file is read
+    from_ns, to_ns = trade_day_bounds(off)
+    go = write_go(go_folder(tmp_path) / "off.json", {"the-book-alone": 1}, day=off)
+    with pytest.raises(feed.Stop, match="only the build days"):
+        feed.read_run_go(PLATFORM, go, off, from_ns, to_ns, "the-book-alone")
+    outside = write_go(tmp_path / "go.json", {"the-book-alone": 1})
+    with pytest.raises(feed.Stop, match="not in a folder named `go` under `paper-trading`"):
+        feed.read_run_go(PLATFORM, outside, TRADE_DAY, FROM_NS, TO_NS, "the-book-alone")
+    inside = write_go(go_folder(tmp_path) / "go.json", {"the-book-alone": 1})
+    assert feed.read_run_go(PLATFORM, inside, TRADE_DAY, FROM_NS, TO_NS, "the-book-alone")["allowed"] == 1
+    said("(B9, B10) a check's go off the build days and a go outside its folder are refused; a build day's in its folder is read")
+
+
+def test_b4_b8_nothing_uses_the_run_before_the_cheap_checks(tmp_path, capsys, wall, rows_of_the_day):
+    stacks, other, unreadable = tmp_path / "no-stacks.json", tmp_path / "other.json", tmp_path / "unreadable.json"
+    stacks.write_text("[]"), other.write_text("[ ]"), unreadable.write_text("not a file of stacks")
+    go = write_go(go_folder(tmp_path) / "go.json", {"the-book-alone": 1}, stacks_file_sha256=feed.sha256(stacks))
+    plain_go = write_go(go_folder(tmp_path) / "plain.json", {"the-book-alone": 1})
+    runs = [go.parent / "go.json.runs.jsonl", go.parent / "plain.json.runs.jsonl"]
+    base = dict(go=go, platform=PLATFORM)
+    refused(capsys, args(wall, tmp_path / "o", "the-book-alone", rows_of_the_day, stacks=other, **base), "names another file of stacks")
+    refused(capsys, args(wall, tmp_path / "o", "the-book-alone", rows_of_the_day + 1, stacks=stacks, **base), "nothing is started")
+    refused(capsys, args(wall, tmp_path / "o", "the-book-alone", rows_of_the_day, stacks=unreadable, go=plain_go,
+                         platform=PLATFORM), "cannot be loaded")
+    assert not any(p.exists() for p in runs) and not (tmp_path / "o").exists()
+    assert feed.main(args(wall, tmp_path / "o", "the-book-alone", rows_of_the_day, stacks=stacks, **base)) == 0
+    assert len(runs[0].read_text().splitlines()) == 1
+    said("(B4, B8) three refusals used no run; the go's own file of stacks runs and is recorded once")
+
+
+def cut_wall(folder: Path, leave_out) -> Path:
+    """A wall of the real row files with chosen real rows left out (positions), the book pictures linked."""
+    folder.mkdir(parents=True)
+    out = set(leave_out)
+    for path in tape.stored_row_files(ROWS, TRADE_DAY):
+        t = pq.read_table(path)
+        keep = [p not in out for p in t.column("position_on_tape").to_pylist()]
+        if all(keep):
+            (folder / path.name).symlink_to(path.resolve())
+        else:
+            pq.write_table(t.filter(pa.array(keep)), folder / path.name)
+    for p in sorted(ROWS.glob(f"book-pictures-{DAY}-part*.parquet")):
+        (folder / p.name).symlink_to(p.resolve())
+    return folder
+
+
+def facts_on(rows: Path, out: Path) -> tuple:
+    expect = sum(1 for _, (r,) in tape.rows_for_calculations(rows, TRADE_DAY, ["received_time_ns"]) if FROM_NS <= r < TO_NS)
+    code = feed.main(args(rows, out, "facts-only", expect))
+    return code, json.loads((out / feed.HEADER).read_text())
+
+
+def gated(columns) -> list:
+    return list(tape.rows_for_calculations(ROWS, TRADE_DAY, list(columns)))
+
+
+def test_b3_a_stop_in_the_middle_keeps_what_was_made(tmp_path):
+    rows = gated(["action", "touched_price"])
+    half = [p for p, (action, touched) in rows[len(rows) // 2:] if action == "A" and touched is not None and touched == touched]
+    code, header = facts_on(cut_wall(tmp_path / "wall", half[:1]), tmp_path / "out")
+    assert code == 1 and header["whole_run"] is False and header["stop"]["kind"] == "RealTimeRootError"
+    assert header["stop"]["after"]["ticks"] > 0 and header["given"]["stack-lines"] > 0
+    for layer in LAYERS:
+        assert pq.read_table(tmp_path / "out" / f"real-time-{layer}-{DAY}.parquet").num_rows == header["given"][layer]
+    said(f"(B3) one real added order left out at place {half[0]}: the run stopped, said {header['stop']['said']!r}, exit 1, "
+         f"whole_run false; written: {header['given']}")
+
+
+def compared(run: Path, out: Path) -> tuple:
+    assert compare.main(["--run", str(run), "--stored", str(ROWS), "--out", str(out)]) == 0
+    doc = json.loads((out / "compare.json").read_text())
+    with open(out / "differences.jsonl", encoding="utf8") as f:
+        return doc, [json.loads(line) for line in f]
+
+
+def test_b1_b2_b5_b6_the_compares_difference_paths_on_real_differences(tmp_path):
+    """A run on the real rows less the sided trades of one stretch late in the trade day (the trades between the beginnings
+    of two humps of line60; a print changes no book), held to the whole stored tables."""
+    humps = pq.read_table(ROWS / "afterwards" / "swing-turns" / f"research-line-humps-and-price-{DAY}.parquet",
+                          columns=["line", "began_received_ns"])
+    began = sorted(t for n, t in zip(humps.column(0).to_pylist(), humps.column(1).to_pylist()) if n == "line60")
+    a, b = began[int(len(began) * 0.9)], began[int(len(began) * 0.9) + 2]
+    out = [p for p, (r, action, side, ends) in gated(["received_time_ns", "action", "side", "ends_exchange_event"])
+           if a <= r < b and action == "T" and side in ("B", "A") and not ends]
+    assert out
+    code, header = facts_on(cut_wall(tmp_path / "wall", out), tmp_path / "run")
+    assert code == 0, header.get("stop")
+    doc, found = compared(tmp_path / "run", tmp_path / "compare")
+    assert found
+    for group, first in doc["first_difference_of_each_line"].items():                     # B1
+        ticks = [d["tick"] for d in found if d["line"] == group and d["tick"] is not None]
+        assert first["tick"] == min(ticks), group
+        assert sum(not d["after_the_first_of_its_line"] for d in found if d["line"] == group) == 1, group
+    moved = [d for d in found if d["column"] == "number"]                               # B2
+    reads = [d for d in found if d["section"].startswith("reads ")]
+    assert any(d["section"].startswith("reads ") for d in moved) and len(reads) < 20 * len(out) + 100
+    table = pq.read_table(ROWS / "afterwards" / "swing-fitting" / f"research-fitting-calls-{DAY}.parquet",
+                          columns=["call_line", "line"])
+    line_of = dict(zip(table.column(0).to_pylist(), table.column(1).to_pylist()))
+    unmatched = [d for d in found if d["section"] == "fitting calls" and d["column"] == "row" and d["stored"] == "stored"]
+    for d in unmatched:                                                                 # B6
+        assert d["line"] == line_of[int(d["row"].split()[-1])], d
+    by = collections.Counter((d["section"], d["column"] == "number") for d in found)
+    said(f"(B1, B2, B6) {len(out)} sided trades left out: {len(found)} differences; by section and whether a moved number "
+         f"{sorted(by.items())}; stored fitting calls with no made call by line "
+         f"{dict(collections.Counter(d['line'] for d in unmatched))}")
+    # B5: one real row of the run's own stack-lines written twice, in a copy of the run
+    twice = tmp_path / "twice"
+    twice.mkdir()
+    for path in (tmp_path / "run").iterdir():
+        if path.name == f"real-time-stack-lines-{DAY}.parquet":
+            t = pq.read_table(path)
+            pq.write_table(pa.concat_tables([t, t.slice(0, 1)]), twice / path.name)
+        else:
+            (twice / path.name).symlink_to(path)
+    doc2, found2 = compared(twice, tmp_path / "compare-twice")
+    doubled = [d for d in found2 if d["column"] == "row made twice"]
+    assert len(doubled) == 1 and doubled[0]["section"] == "stack-lines" and len(found2) == len(found) + 1
+    said(f"(B5) a row written twice is one difference more: {len(found2)} against {len(found)}")

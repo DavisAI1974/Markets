@@ -17,9 +17,15 @@ MODES: `the-book-alone` (no calculation); `facts-only` (no trader; every fact an
 `with-the-trader` (the same, and each tick is handed to the stack trader's own `Trader`, unchanged, with the facts laid on
 the tick as the walk lays the three placed layers; needs a go).
 
-THE GO: the platform's `read_go`, for this program, trade day and stretch; beside it `runs_allowed_by_mode`, held here:
-one line a run in `<go file>.runs.jsonl`. Without a go only trade days 2023-10-03 and 2023-10-17 run, in the first two
-modes. Trade days 2023-10-18 and 2023-10-16 are refused with or without a go. Gross: no fee, fill or slippage.
+THE GO: a file in a folder named `go` under `paper-trading`, read by the platform's `read_go` for this program, trade day
+and stretch; beside it `runs_allowed_by_mode`, held here: one line a run in `<go file>.runs.jsonl`; where it names
+`stacks_file_sha256`, the file of stacks given must be that one. A go whose `given_by` begins "a check" runs only the book
+alone, on a build day. The rows are counted, the stretch checked and a file of stacks given is loaded BEFORE the go's run is
+recorded. Without a go only trade days 2023-10-03 and 2023-10-17 run, in the first two modes. Trade days 2023-10-18 and
+2023-10-16 are refused with or without a go. Gross: no fee, fill or slippage.
+
+A STOP IN THE MIDDLE OF A RUN (a book row that does not hold, a row out of place, a stop of the trader) writes the facts
+made so far and a header that names the stop and its place, with `whole_run` false; the exit code is 1.
 """
 from __future__ import annotations
 
@@ -30,13 +36,16 @@ import hashlib
 import json
 import re
 import resource
+import sys
 import time
+import traceback
 from fractions import Fraction
 from pathlib import Path
 
 from root import tape
 from root_real_time import COLUMNS, RealTimeRoot, RealTimeRootError
 from root_real_time.book import Book
+from root_real_time.ways import WAYS
 from tools.decider import feed_rows as fr
 from tools.decider.stack_trader import REFUSED_DAYS, day_end_ns, refuse_afterwards
 
@@ -49,10 +58,9 @@ NO_GO = "no go: a build day's check"
 HEADER = "real-time-header.json"
 TRADER_FILES = ("stack-trades.jsonl.gz", "header.json", "stack-pieces.json", "stack-differences.jsonl")
 PACKAGE = Path(__file__).resolve().parents[2] / "root_real_time"
-TEN_EMPTY = ("b3", "b2", "x2", "x3p", "x1")
 LINE_COLUMNS = ("table", "key", "kind", "side", "apart", "apart_free", "dipole_at_the_origin", "origin_position_on_tape",
                 "origin_received_ns", "origin_own_quote_steps", "origin_other_quote_steps",
-                *(f"at_the_origin__{x}" for x in TEN_EMPTY),
+                *(f"at_the_origin__{x}" for x in WAYS),
                 *(f"m__{m}" for m in ("dipole_with_at_the_origin", "line60_last_call_low_steps_from_the_bail_level",
                                       "origin_line20_flips_with_less_against_the_mean_of_the_four_weighted",
                                       "origin_line20_flips_with_less_against_print_steps_weighted",
@@ -60,8 +68,9 @@ LINE_COLUMNS = ("table", "key", "kind", "side", "apart", "apart_free", "dipole_a
                                       "origin_line60_flips_with_less_against_the_mean_of_the_four_at_0_9",
                                       "count_at_the_origin_with_less_against_the_mean_of_the_four_at_0_9", "origin_line20",
                                       "origin_size_at_the_best_quote", "origin_size_of_the_best_3_levels")))
-CALL_COLUMNS = ("call_line", "line", "way", "is_a_flip", "tick_position_on_tape", "standing__prints",
-                "standing__print_steps", "standing__fall_into_the_low", "standing__the_mean_of_the_four",
+CALL_COLUMNS = ("call_line", "hump", "line", "began_by", "way", "is_a_flip", "seen_at_its_tick", "tick_received_ns",
+                "tick_position_on_tape", "standing__prints", "standing__contracts", "standing__print_steps",
+                "standing__fall_into_the_low", "standing__the_mean_of_the_four",
                 "flips_buying_less_selling_the_mean_of_the_four_at_0_9",
                 "flips_buying_less_selling_fall_into_the_low_at_0_8")
 CLOSE_COLUMNS = ("table", "key", "way", "close_position_on_tape", "close_received_ns")
@@ -98,8 +107,16 @@ def wall(rows: Path, day: dt.date) -> list:
     return entries
 
 
+def go_folder_holds(path) -> bool:
+    """A go file lies in a folder named `go` under `paper-trading`, so its record of runs is one place."""
+    folder = Path(path).resolve().parent
+    return folder.name == "go" and folder.parent.name == "paper-trading"
+
+
 def read_run_go(platform, path, day: dt.date, from_ns: int, to_ns: int, mode: str) -> dict:
     """The go read by the platform's own `read_go` for this program, trade day and stretch, and its runs of this mode."""
+    if not go_folder_holds(path):
+        raise Stop(f"refused: the go file {path} is not in a folder named `go` under `paper-trading`")
     fr.load_engine(platform)
     from paper_platform.answers import GoRefused, read_go
     try:
@@ -115,9 +132,16 @@ def read_run_go(platform, path, day: dt.date, from_ns: int, to_ns: int, mode: st
         raise Stop(f"the go {go['go_id']!r}: runs_allowed_by_mode is an object of mode names to whole numbers from 1")
     if mode not in runs:
         raise Stop(f"the go {go['go_id']!r} does not name the mode {mode!r}: it is refused")
-    if " ".join(doc["given_by"].split()).casefold().startswith("a check") and mode != MODES[0]:
+    check = " ".join(doc["given_by"].split()).casefold().startswith("a check")
+    if check and mode != MODES[0]:
         raise Stop(f"the go {go['go_id']!r} is a check's: it opens only {MODES[0]!r}")
-    return dict(go, allowed=runs[mode])
+    if check and day not in BUILD_DAYS:
+        raise Stop(f"refused: the go {go['go_id']!r} is a check's: it opens only the build days "
+                   f"{[d.isoformat() for d in BUILD_DAYS]}")
+    named = doc.get("stacks_file_sha256")
+    if named is not None and not (isinstance(named, str) and re.fullmatch(r"[0-9a-f]{64}", named)):
+        raise Stop(f"the go {go['go_id']!r}: stacks_file_sha256 is a sha256 in lower case hex")
+    return dict(go, allowed=runs[mode], stacks_file_sha256=named)
 
 
 def take_a_run(go: dict, mode: str, out: Path) -> None:
@@ -261,8 +285,8 @@ def inside(real, values: dict) -> dict:
         if s["origin_position"] is not None:
             origins.append(dict(number=s["number"], no_start=s["no_start"], origin_position=s["origin_position"],
                                 origin_received=s["origin_received"], given_at_position_on_tape=s["origin_position"],
-                                **{f"word__{m}": v for m, v in s["words"].items()},
-                                **{f"value__{m}": v for m, v in s["values"].items()}))
+                                **{f"word__{m}": v for m, v in s.get("words", {}).items()},
+                                **{f"value__{m}": v for m, v in s.get("values", {}).items()}))
     out["starts"] = (starts, ("number", "prefix", "kind", "sd", "level", "print", "print_position", "print_received"))
     out["starts-at-the-origin"] = (origins, ("number", "no_start", "origin_position", "origin_received"))
     at_tick, at_origin = [], []
@@ -304,6 +328,16 @@ def counts(real) -> dict:
                 reads_after_the_last_tick={name: sum(r["seen"] is None for r in own.reads) for name, own in real.lines.items()},
                 humps={name: len(own.humps) for name, own in real.lines.items()}, starts=len(real.starts),
                 calls={name: len(c) for name, c in real.calls.by_line.items()}, lines_added_to_the_ways=len(real.ways.lines))
+
+
+def stop_of(e: Exception, feed) -> dict:
+    """The stop, and its place: the last row handed to the real-time ROOT."""
+    real = None if feed is None else feed.real
+    return dict(kind=type(e).__name__, said=str(e), after=dict(
+        last_row_of_the_book=None if real is None else real.book.last_position,
+        last_tick_handed=None if real is None else real.last_position,
+        last_tick_received_ns=None if real is None else real.last_received,
+        ticks=None if feed is None else feed.ticks, other_rows=None if feed is None else feed.outside))
 
 
 def book_alone(rows: Path, day: dt.date) -> dict:
@@ -376,13 +410,22 @@ def main(argv=None) -> int:
         go = None
         if args.go:
             go = read_run_go(args.platform, args.go, day, args.from_ns, args.to_ns, args.mode)
-            take_a_run(go, args.mode, out)
+            if go["stacks_file_sha256"] and args.stacks and sha256(args.stacks) != go["stacks_file_sha256"]:
+                raise Stop(f"refused: the go {go['go_id']!r} names another file of stacks: {args.stacks} differs")
         received = [r for _, (r,) in tape.rows_for_calculations(rows, day, ["received_time_ns"])]
         counted = sum(1 for r in received if args.from_ns <= r < args.to_ns)
         if counted != args.expect_rows:
             raise Stop(f"the stretch holds {counted} rows, not the {args.expect_rows} it was told to hold: nothing is started")
         if any(r >= args.to_ns for r in received):
             raise Stop("rows of the trade day are received at or after --to-ns: the stretch does not hold the trade day's rows")
+        if args.stacks:                                    # a trial load: a file that cannot be read uses no run
+            from tools.decider import stack_trader as st
+            try:
+                st.load_stacks(args.stacks)
+            except Exception as e:
+                raise Stop(f"refused: the file of stacks {args.stacks} cannot be loaded: {type(e).__name__}: {e}") from None
+        if go:
+            take_a_run(go, args.mode, out)
         print(f"count proved before the start: {counted} rows in the stretch")
     except (Stop, fr.GoRefused) as e:
         a.error(str(e))
@@ -401,29 +444,38 @@ def main(argv=None) -> int:
         header.update(book_alone(rows, day))
         status = 1 if header["first_row_that_differs"] else 0
     else:
-        walk = fr.Walk(rows, day, args.from_ns, args.to_ns, warm_ns=None, scratch=str(out), only_layers=())
+        walk = feed = None
         try:
+            walk = fr.Walk(rows, day, args.from_ns, args.to_ns, warm_ns=None, scratch=str(out), only_layers=())
             feed = Feed(rows, day, walk)
             if trader:
                 _with_the_trader(feed, walk, out, args, day, header)
             else:
                 for _ in feed:
                     pass
+            if feed.ticks != len(received) or feed.ticks + feed.outside != total:
+                raise Stop(f"{feed.ticks} ticks and {feed.outside} other rows were handed; the files hold {total}, the "
+                           f"trade day {len(received)}")
+        except Exception as e:                             # whatever stops it: what was made is kept and the stop is named
+            traceback.print_exc()
+            header["stop"] = stop_of(e, feed)
         finally:
-            walk.close()
-        if feed.ticks != len(received) or feed.ticks + feed.outside != total:
-            raise Stop(f"{feed.ticks} ticks and {feed.outside} other rows were handed; the files hold {total}, the trade "
-                       f"day {len(received)}")
-        write_facts(out, day, feed)
-        header.update(seat=feed.seat_said, book_seat=feed.real.book.seated, rows_walked_of_the_trade_day=feed.ticks,
-                      rows_walked_outside_it=feed.outside, warm_ticks_of_the_walk=walk.warm_ticks,
-                      given={layer: len(feed.given[layer]) for layer, _ in GIVEN}, counts=counts(feed.real))
-        status = 0
+            if walk is not None:
+                walk.close()
+        header["whole_run"] = "stop" not in header
+        if feed is not None:
+            write_facts(out, day, feed)
+            header.update(seat=feed.seat_said, book_seat=feed.real.book.seated, rows_walked_of_the_trade_day=feed.ticks,
+                          rows_walked_outside_it=feed.outside, warm_ticks_of_the_walk=walk.warm_ticks,
+                          given={layer: len(feed.given[layer]) for layer, _ in GIVEN}, counts=counts(feed.real))
+        status = 0 if header["whole_run"] else 1
     header.update(seconds=round(time.time() - began, 3),
                   memory_at_most_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1))
     (out / HEADER).write_text(json.dumps(header, indent=1) + "\n")
     print(json.dumps({k: header.get(k) for k in ("mode", "rows_walked_of_the_trade_day", "rows_walked_outside_it",
                                                  "given", "seconds", "memory_at_most_mb")}))
+    if "stop" in header:
+        print(f"THE RUN STOPPED: not a whole run: {header['stop']}", file=sys.stderr)
     return status
 
 

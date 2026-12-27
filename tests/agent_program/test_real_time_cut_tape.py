@@ -3,7 +3,13 @@ number). The row files are written again holding only the rows up to a chosen ro
 the facts-only run is made on the cut folder; every fact and every inside value it wrote is held, row for row, to what the
 whole-day run wrote up to that row, and it wrote nothing more. The reads and humps of trades leaving after the cut's last
 tick (made when the run is told the trade day has ended, seen by no tick: their place on the tape is empty) are held to
-lie after the cut row's received time and are counted.
+lie after the cut row's received time, and BY THEIR MOMENT to the whole-day run's own reads and humps:
+  a read, before the first print with a side after the cut row: every field but the tick that saw it (from that trade on
+    the whole day's line holds a trade the cut tape never had, so its reads are other reads and cannot be held);
+  a hump, before the first print of any kind after the cut row: every field but the tick that saw it; from that print to
+    the first print with a side: the fields no print enters (not `print`, `print_position`, `key`, `first`: they name the
+    print standing at the hump's first read, and the whole day has a print there that the cut tape never had).
+What cannot be held is counted and said.
 
 `odcore/leakage.py` is not used: it shuffles later prices and sizes. The whole-day run is read from
 `$RT_RUNS/facts-<N>/` (check 19).
@@ -89,6 +95,42 @@ def rows_of(path: Path) -> list:
     return pq.read_table(path).to_pylist()
 
 
+def next_prints(last: int) -> tuple:
+    """(received time of the first print after the cut row, of the first print with a side after it); none: no limit."""
+    none = 1 << 63
+    first = sided = none
+    for p, (received, action, side) in tape.rows_for_calculations(ROWS, TRADE_DAY, ["received_time_ns", "action", "side"]):
+        if p > last and action == "T":
+            first = min(first, received)
+            if side in ("B", "A"):
+                sided = received
+                break
+    return first, sided
+
+
+SEEN = ("seen", "given_at_position_on_tape")
+OF_A_PRINT = ("print", "print_position", "key", "first")
+
+
+def hold_late(name: str, late: list, whole: list, last_received: int, first_print: int, first_sided: int) -> tuple:
+    """The cut run's rows of no tick against the whole-day run's rows of the same moments: (held whole, held in the fields
+    no print enters, not held)."""
+    hump = "humps" in name
+    ident = (lambda r: (r["line"], r["hump"])) if hump else (lambda r: r["moment"])
+    there = {ident(r): r for r in whole if last_received < r["moment"] < first_sided and (hump or r["trade"] is None)}
+    within = [r for r in late if r["moment"] < first_sided]
+    assert sorted(map(ident, within)) == sorted(there), f"(21) {name}: rows of no tick {sorted(map(ident, within))[:5]} against {sorted(there)[:5]}"
+    full = part = 0
+    for a in within:
+        b = there[ident(a)]
+        out = SEEN + (OF_A_PRINT if hump and a["moment"] >= first_print else ())
+        different = [(c, a.get(c), b.get(c)) for c in dict.fromkeys([*a, *b]) if c not in out and a.get(c) != b.get(c)]
+        assert not different, f"(21) {name}: the row of no tick at {a['moment']}: {different}"
+        part += len(out) > len(SEEN)
+        full += len(out) == len(SEEN)
+    return full, part, len(late) - len(within)
+
+
 @pytest.mark.parametrize("k", range(len(CUTS)))
 def test_21_the_cut_tape(k, cuts):
     what = CUTS[k]
@@ -109,6 +151,7 @@ def test_21_the_cut_tape(k, cuts):
         names = sorted(p.name for p in whole.glob("*.parquet"))
         assert sorted(p.name for p in (folder / "out").glob("*.parquet")) == names, "another set of files was written"
         held, after = 0, {}
+        first_print, first_sided = next_prints(last)
         for name in names:
             full = [r for r in rows_of(whole / name)
                     if r["given_at_position_on_tape"] is not None and r["given_at_position_on_tape"] <= last]
@@ -116,8 +159,12 @@ def test_21_the_cut_tape(k, cuts):
             late = [r for r in ours if r["given_at_position_on_tape"] is None]
             ours = [r for r in ours if r["given_at_position_on_tape"] is not None]
             assert all(r["moment"] > last_received for r in late), f"{name}: a read of no tick at or before the cut"
-            if late:
-                after[name] = len(late)
+            whole_rows = rows_of(whole / name)
+            if late or "reads-" in name or "humps" in name:
+                full_late, part_late, not_held = hold_late(name, late, whole_rows, last_received, first_print, first_sided)
+                if late:
+                    after[name] = dict(made=len(late), held_whole=full_late, held_in_the_fields_no_print_enters=part_late,
+                                       not_held_at_or_after_the_next_print_with_a_side=not_held)
             assert len(ours) == len(full), f"(21) {what}: {name}: {len(ours)} rows written, {len(full)} in the whole day's run"
             for i, (a, b) in enumerate(zip(ours, full)):
                 columns = dict.fromkeys([*a, *b])

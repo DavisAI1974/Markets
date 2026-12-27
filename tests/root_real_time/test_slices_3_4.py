@@ -6,7 +6,7 @@ memory, and no result. The tables under `afterwards/` and the placed layers are 
   (9)  every call that has a tick against the fitting's table of calls, matched by line and hump;
   (10) the rows of `stack-calls` given back against the placed layer: same rows, same order, each at its own tick;
   (11) the book is held at every stored row (it stops itself); its two readings against `the_readings`;
-  (12) the rows of `stack-lines` given back against the placed layer (table 0; table 1 of the flips of line60);
+  (12) the rows of `stack-lines` given back against the placed layer (every row, both tables, every kind);
   (13) the members' values against the fitting's two tables and the join table;
   (14) a second real-time ROOT handed only the rows up to a chosen row has given back exactly the same up to that row.
 
@@ -41,7 +41,6 @@ ROWS = Path(os.environ.get("RESEARCH_ROWS", "/home/user/out/rows")) / DAY
 pytestmark = pytest.mark.skipif(not (ROWS / f"stack-lines-{DAY}.parquet").exists(),
                                 reason=f"the daily files of {DAY} are not at {ROWS}")
 CLOSES = trade_day_bounds(TRADE_DAY)[1]
-FLIPS60 = "the flips of line60"
 TEN = ("dipole_with_at_the_origin", "line60_last_call_low_steps_from_the_bail_level",
        "origin_line20_flips_with_less_against_the_mean_of_the_four_weighted",
        "origin_line20_flips_with_less_against_print_steps_weighted",
@@ -49,13 +48,15 @@ TEN = ("dipole_with_at_the_origin", "line60_last_call_low_steps_from_the_bail_le
        "origin_line60_flips_with_less_against_the_mean_of_the_four_at_0_9",
        "count_at_the_origin_with_less_against_the_mean_of_the_four_at_0_9", "origin_line20",
        "origin_size_at_the_best_quote", "origin_size_of_the_best_3_levels")
-CALL_COLUMNS = ["line", "way", "is_a_flip", "tick_position_on_tape", "standing__prints", "standing__print_steps",
+CALL_COLUMNS = ["hump", "line", "began_by", "way", "is_a_flip", "seen_at_its_tick", "tick_received_ns",
+                "tick_position_on_tape", "standing__prints", "standing__contracts", "standing__print_steps",
                 "standing__fall_into_the_low", "standing__the_mean_of_the_four"]
 COUNT_COLUMNS = ["flips_buying_less_selling_the_mean_of_the_four_at_0_9",
                  "flips_buying_less_selling_fall_into_the_low_at_0_8"]
 LINE_COLUMNS = (["table", "key", "kind", "side", "apart", "apart_free", "dipole_at_the_origin",
                  "origin_position_on_tape", "origin_received_ns", "origin_own_quote_steps", "origin_other_quote_steps"]
-                + [f"at_the_origin__{x}" for x in ("b3", "b2", "x2", "x3p", "x1")] + [f"m__{m}" for m in TEN])
+                + [f"at_the_origin__{x}" for x in ("b1", "bq", "b2", "b3", "x1", "x2", "x3p", "x3q", "j1", "j2")]
+                + [f"m__{m}" for m in TEN])
 FIGURE_COLUMNS = dict(prints="old_stretch_prints", contracts="old_stretch_contracts_its_way",
                       print_steps="old_stretch_print_steps_its_way", fall_into_the_low="old_stretch_fall_into_the_low_steps")
 STANDING_COLUMNS = {**{s: f"{c}_standing" for s, c in FIGURE_COLUMNS.items()},
@@ -223,9 +224,7 @@ def test_11_the_books_readings(day):
 def test_12_the_rows_of_stack_lines(day, stack_calls):
     path = ROWS / f"stack-lines-{DAY}.parquet"
     t = plain(path, LINE_COLUMNS)
-    every = list(zip(t["table"], t["kind"]))
-    wanted = [i for i, (table, kind) in enumerate(every) if table == 0 or kind == FLIPS60]
-    stored = [{c: t[c][i] for c in LINE_COLUMNS} for i in wanted]
+    stored = [{c: t[c][i] for c in LINE_COLUMNS} for i in range(len(t["table"]))]
     for s in stored:
         if s["table"] == 1:
             s["key"] = stack_calls["keys"][s["key"]]   # the stored number of a call to the real-time key (check 10's match)
@@ -241,16 +240,14 @@ def test_12_the_rows_of_stack_lines(day, stack_calls):
         assert identity(line) == identity(s), f"(12) another row or another order: made {identity(line)}, stored {identity(s)}"
         differences += [(line["origin_position_on_tape"], f"{identity(s)} {c}: made {line[c]!r}, stored {s[c]!r}")
                         for c in LINE_COLUMNS if line[c] != s[c]]
-    left = collections.Counter(x for i, x in enumerate(every) if i not in set(wanted))
     not_made = [c for c in names_of(path) if c not in LINE_COLUMNS]
-    said(f"(12) not made of stack-lines: rows by (table, kind) {dict(left)}; {len(not_made)} columns "
+    said(f"(12) rows of stack-lines by (table, kind) {dict(collections.Counter((s['table'], s['kind']) for s in stored))}; "
+         f"not made: {len(not_made)} columns "
          f"({sum(c.startswith('m__') for c in not_made)} m__, {[c for c in not_made if not c.startswith('m__')]})")
-    closes = pq.ParquetFile(ROWS / f"stack-closes-{DAY}.parquet").metadata.num_rows
-    said(f"(12) not made: stack-closes whole, {closes} rows")
     by_table = collections.Counter(x["table"] for _, x in given)
     for c in (f"m__{m}" for m in TEN):
         held = {table: dict(collections.Counter(x[c] for _, x in given if x["table"] == table)) for table in (0, 1)}
-        said(f"(12) {c}: starts {held[0]}; the flips of line60 {held[1]}")
+        said(f"(12) {c}: starts {held[0]}; the calls {held[1]}")
     settle(day, f"(12) rows of stack-lines at their origins ({dict(by_table)}), {len(LINE_COLUMNS)} columns", differences,
            len(stored))
 
