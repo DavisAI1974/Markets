@@ -340,15 +340,19 @@ _AFTERWARDS_COLUMNS_20261227 = {
     'research-swing-turns': 53,
 }
 SPLIT.update({k: (0, n, 0) for k, n in _AFTERWARDS_COLUMNS_20261227.items()})
-TOTALS = (2646, 40500, 17)   # the sums over the 647 layers of trade day 2023-10-02 (one for each layer a name is in)
-DAY_TOTALS = {'2023-10-02': TOTALS, '2023-10-03': (2626, 40427, 17), '2023-10-17': (2646, 44210, 17)}   # each trade day its own
+# the three layers a stack reads at a start, placed beside the rows on 2026-12-27 (every column in the packet, by the layer's own time and place);
+# the figures are the made files' own (their receipts' columns), the same on the three research trade days
+SPLIT.update({'stack-lines': (338, 0, 0), 'stack-calls': (65, 0, 0), 'stack-closes': (5, 0, 0)})
+TOTALS = (3054, 40500, 17)   # the sums over the 650 layers of trade day 2023-10-02 (one for each layer a name is in)
+DAY_TOTALS = {'2023-10-02': TOTALS, '2023-10-03': (3034, 40427, 17), '2023-10-17': (3054, 44210, 17)}   # each trade day its own
 
 
 DAYS = ("2023-10-02", "2023-10-03", "2023-10-17")     # the three research trade days; trade day 2023-10-18 is not opened
-# The three layers a stack reads at a start (the plan of the first paper run with the stacks, B1 and B2, M2 of its note): they have
-# entries and are on no branch until they are placed beside the rows (step 5). The change that records the placing empties this
-# list and brings the counts up to the branches' new tips.
-NOT_PLACED_YET = ("stack-lines", "stack-calls", "stack-closes")
+# The three layers a stack reads at a start (the plan of the first paper run with the stacks, B1 and B2, M2 of its note) had entries
+# before they were on a branch; they were PLACED beside the rows on 2026-12-27 (root-rows-20231002 16990a8, root-rows-20231003 b0c7be8,
+# root-rows-20231017 9a7fc2e), so this list is EMPTY and the counts below are the branches' new tips'. A layer with an entry and on no
+# branch is named here only until its placing; an empty list makes every assertion that subtracts it the plain one.
+NOT_PLACED_YET = ()
 # layer: (the time column, the place column, the other columns the plan names for it)
 STACK_LAYERS = {
     "stack-lines": ("origin_received_ns", "origin_position_on_tape",
@@ -375,10 +379,10 @@ def three_days(footers):
 
 
 def test_every_layer_of_the_branch_has_entries_and_no_other_layer_does(footers, three_days):
-    assert len(footers) == 647 and set(footers) == set(SPLIT) and set(footers) <= set(ka.layers())
+    assert len(footers) == 650 and set(footers) == set(SPLIT) and set(footers) <= set(ka.layers())
     # and no entry names a layer that none of the three trade days holds, nor is a layer of any of them without one
     union = {layer for day in three_days.values() for layer in day}
-    assert set(ka.layers()) - set(NOT_PLACED_YET) == union and len(union) == 763
+    assert set(ka.layers()) - set(NOT_PLACED_YET) == union and len(union) == 766
     assert set(NOT_PLACED_YET) <= set(ka.layers()) and not set(NOT_PLACED_YET) & union      # not placed: on no branch
 
 
@@ -500,7 +504,15 @@ def test_the_table_is_the_one_of_the_markets_data_commit_it_names():
         doc = json.loads(r.stdout)
     dated = [c for c in doc["changes"] if c["date"] >= "2026-12-25"]
     later = [c for c in dated if c["replaces"] == "nothing: the layer had no entry"]     # an added layer is told by this, not by its date
-    replacing = [c for c in dated if c not in later]     # the program's columns: each line replaces an entry of a layer that had one
+    # reviewer run 1070's must: ONE added line corrects a sentence of the 25 afterwards lines of builder run 1069 (the file is only added to); it
+    # names those 25 layers and no other, changes no kind and no column, and its words are the note of each of their entries in the module
+    corrected = [c for c in dated if c["replaces"].startswith("the words of the 25 lines of builder run 1069")]
+    assert len(corrected) == 1 and corrected[0]["columns"] == "all" and corrected[0]["placed"].startswith("afterwards layer: ")
+    assert {l.strip() for l in corrected[0]["layer"].split(",")} == set(_AFTERWARDS_COLUMNS_20261227)
+    for layer in _AFTERWARDS_COLUMNS_20261227:
+        (e,) = list(ka.entries_of(layer))
+        assert e["kind"] == "afterwards" and e["columns"] == "ALL" and corrected[0]["placed"] == "afterwards layer: " + e["note"], layer
+    replacing = [c for c in dated if c not in later and c not in corrected]     # the program's columns: each line replaces an entry of a layer that had one
     added = {c["layer"] for c in later}                  # each of these lines names one layer by its whole name
     program = {"crypto-ng-tick-program-trades": 3, "crypto-ng-tick-tape-trades": 2, "crypto-ng-tick-turns": 1}
     found = {"dipole-peaks-facts": 1, "dipole-peaks": 1, "peak-lives": 1, "research-steps": 1}        # reviewer run 1024's placings, each a dated line of its own
@@ -528,7 +540,7 @@ def test_the_table_is_the_one_of_the_markets_data_commit_it_names():
     # every layer the file names has an entry, and every one of this module's layers is a layer the file names
     named = {e["layer"] for e in doc["entries"]} | {l.strip() for c in doc["changes"] if c not in later for l in c["layer"].split(",")}
     first = set(ka.layers()) - added
-    assert doc["layers_counted"] == 63 and len(first) == 63 and len(set(ka.layers()) - set(NOT_PLACED_YET)) == 63 + 700 and len(added - set(NOT_PLACED_YET)) == 700
+    assert doc["layers_counted"] == 63 and len(first) == 63 and len(set(ka.layers()) - set(NOT_PLACED_YET)) == 63 + 703 and len(added - set(NOT_PLACED_YET)) == 703
     assert set(NOT_PLACED_YET) <= added                  # each of them is told as a layer that had no entry
     assert all(any(l in n or n.startswith("trade-legs-6pm-to-8pm") for n in named) for l in first)
     # the module's entries of an added layer are the file's lines: as many, in the packet or afterwards alike, the same columns by name
