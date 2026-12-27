@@ -648,6 +648,8 @@ EXPECTED_ROOT_LAYERS = {
     'dipole-peaks-facts', 'dipoles-pinned', 'info-measure', 'leg-renders-index', 'native-episodes', 'peak-lives',
     'research-humps', 'research-moves', 'research-trace-first-steps', 'rows', 'trade-legs-6pm-to-8pm-legs',
     'trade-legs-6pm-to-8pm-stretches', 'trade-legs-6pm-to-8pm-trades', 'trade-renders-index', 'vendor-restatements',
+    # the three layers a stack reads at a start, placed beside the rows on 2026-12-27 (root-rows-20231002 16990a8)
+    'stack-calls', 'stack-closes', 'stack-lines',
 }
 
 
@@ -673,10 +675,12 @@ def test_stored_planes_hold_only_rows_known_by_the_moment_and_every_layer_of_the
     apart = {k for k, ps_ in groups.items() if any(p.startswith("afterwards/") for p in ps_)}
     beside = set(groups) - apart
     assert beside == EXPECTED_ROOT_LAYERS, (sorted(beside - EXPECTED_ROOT_LAYERS), sorted(EXPECTED_ROOT_LAYERS - beside))
-    assert len(groups) == 622 and len(apart) == 559
+    # 2026-12-27: 650 layers, 584 of them apart (the 25 research layers placed under afterwards/ since 2026-12-25 had left the figures 622 and 559
+    # behind the branch before the three stack layers were placed: reviewer run 1070); the three stack layers are placed by their entries
+    assert len(groups) == 650 and len(apart) == 584
     by_entry = {k for k in groups if ka.placing_entry(k) is not None}        # the layers the table places in the packet
     # 50 of the 63 before, the program's trades with them now; 8 stored apart, two of those as CSV, which the packet does not read
-    assert len(by_entry & beside) == 51 and len(by_entry & apart) == 8
+    assert len(by_entry & beside) == 54 and len(by_entry & apart) == 8
     unread = {k for k in by_entry if sp.plane_layer(planes, commit, k, groups[k]) is None}
     assert unread == {"research-cases-price.csv", "research-cases.csv"}
     for s in world["picks"]:

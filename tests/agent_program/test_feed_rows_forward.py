@@ -236,10 +236,12 @@ def test_a_name_that_is_not_stored_is_refused_and_leaves_no_folder(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-def _linked_folder(tmp_path_factory):
-    """The daily files as links (folders made, files linked; `afterwards` one link), with the four stack files beside them."""
-    given = os.environ.get("LINKED_ROWS_DIR")
-    dest = Path(given) if given else tmp_path_factory.mktemp("linked") / DAY.isoformat()
+def _linked_folder(tmp_path_factory, stacks=True):
+    """The daily files as links (folders made, files linked; `afterwards` one link), with the four stack files beside them; with
+    `stacks=False` WITHOUT them: the daily files as they were before the three layers were placed at their top (2026-12-27,
+    root-rows-20231002 16990a8), so that what the layers' presence changes can still be held against a folder that lacks them."""
+    given = os.environ.get("LINKED_ROWS_DIR") if stacks else None
+    dest = Path(given) if given else tmp_path_factory.mktemp("linked" if stacks else "plain") / DAY.isoformat()
     dest.mkdir(parents=True, exist_ok=True)
 
     def link(src, at):
@@ -247,6 +249,8 @@ def _linked_folder(tmp_path_factory):
             at.symlink_to(src)
 
     for src in ROWS.resolve().iterdir():
+        if src.name in STACK_FILES:
+            continue
         if src.is_dir() and src.name != "afterwards":
             for f in src.rglob("*"):
                 at = dest / src.name / f.relative_to(src)
@@ -257,22 +261,35 @@ def _linked_folder(tmp_path_factory):
                     link(f, at)
         else:
             link(src, dest / src.name)
-    for name in STACK_FILES:
-        link(STACKS / name, dest / name)
+    if stacks:
+        for name in STACK_FILES:
+            link(_stack_file(name), dest / name)
     return dest
+
+
+def _stack_file(name):
+    """A stack file where it lies: placed at the top of the daily files, or else where root.stack_layers wrote it."""
+    return ROWS / name if (ROWS / name).is_file() else STACKS / name
 
 
 @pytest.fixture(scope="module")
 def linked(tmp_path_factory):
-    missing = [n for n in STACK_FILES if not (STACKS / n).is_file()]
+    missing = [n for n in STACK_FILES if not _stack_file(n).is_file()]
     if missing or not ROWS.is_dir():
-        pytest.skip(f"NOT RUN: not there: {missing or ROWS} (under {STACKS})")
+        pytest.skip(f"NOT RUN: not there: {missing or ROWS} (under {ROWS} or {STACKS})")
     return _linked_folder(tmp_path_factory)
 
 
-def test_without_being_asked_the_three_stack_layers_change_nothing_but_their_names(walked, linked):
+@pytest.fixture(scope="module")
+def plain(tmp_path_factory):
+    if not ROWS.is_dir():
+        pytest.skip(f"NOT RUN: not there: {ROWS}")
+    return _linked_folder(tmp_path_factory, stacks=False)
+
+
+def test_without_being_asked_the_three_stack_layers_change_nothing_but_their_names(walked, linked, plain):
     from tools.decider import feed_rows as fr
-    real = walked("new, kept span, default sizes", FROM_NS, TO_NS, warm_ns=None)
+    real = walked("new, kept span, the daily files without the stack files", FROM_NS, TO_NS, rows=plain, warm_ns=None)
     with_files = walked("new, kept span, the stack files beside, not asked", FROM_NS, TO_NS, rows=linked, warm_ns=None)
     assert real[1] == with_files[1]
     a, b = real[0]["receipt"], with_files[0]["receipt"]
@@ -282,15 +299,20 @@ def test_without_being_asked_the_three_stack_layers_change_nothing_but_their_nam
     for name in RECEIPT:
         if name not in ("not_handed", "documents"):
             assert a[name] == b[name], name
+    if all((ROWS / n).is_file() for n in STACK_FILES):       # the layers are placed: the daily files themselves are a folder with them
+        placed = walked("new, kept span, default sizes", FROM_NS, TO_NS, warm_ns=None)
+        assert placed[1] == with_files[1]
+        for name in RECEIPT:
+            assert placed[0]["receipt"][name] == b[name], name
 
 
-def test_asked_for_the_stack_rows_are_each_handed_at_the_first_tick_at_or_after_its_key(walked, linked):
+def test_asked_for_the_stack_rows_are_each_handed_at_the_first_tick_at_or_after_its_key(walked, linked, plain):
     import pyarrow.parquet as pq
     from tools.decider import feed_rows as fr
     from tools.kgraph import known_at as ka
     if any(not ka.entries_of(layer) for layer in fr.ONLY_WHEN_ASKED):
         pytest.skip("NOT RUN: tools/kgraph/known_at.py holds no entry for the three stack layers")
-    real = walked("new, kept span, default sizes", FROM_NS, TO_NS, warm_ns=None)
+    real = walked("new, kept span, the daily files without the stack files", FROM_NS, TO_NS, rows=plain, warm_ns=None)
     head, ticks = walked("new, kept span, the stack layers asked", FROM_NS, TO_NS, rows=linked, warm_ns=None,
                          asked_layers=list(fr.ONLY_WHEN_ASKED))
     assert set(head["receipt"]["handed"]) == set(real[0]["receipt"]["handed"]) | set(fr.ONLY_WHEN_ASKED)
@@ -298,7 +320,7 @@ def test_asked_for_the_stack_rows_are_each_handed_at_the_first_tick_at_or_after_
     assert at == sorted(at)
     for layer in fr.ONLY_WHEN_ASKED:
         entry = ka.placing_entry(layer)
-        rows = pq.read_table(STACKS / f"{layer}-{TAG}.parquet").to_pylist()
+        rows = pq.read_table(linked / f"{layer}-{TAG}.parquet").to_pylist()
         keys = [(r[entry["time"]], r[entry["pos"]]) for r in rows]
         assert keys == sorted(keys), layer
         expect = [[] for _ in at]
