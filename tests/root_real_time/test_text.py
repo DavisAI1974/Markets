@@ -1,21 +1,30 @@
 """THE TEXT RULE of `root_real_time/` (the plan's C1 and M4), read with `ast`: its own text opens nothing, takes from
 `root/` only constants and word lists by name in `names.py`, and from `crypto_ng` only `reads` and `line`. It is a rule
-on the text; the wall is the folder the feed is given."""
+on the text; the wall is the folder the feed is given. It holds beside it what `tests/root/test_tape.py` (120 to 131)
+holds for a calculation module: none of its words stands anywhere in the text, and no built-in `open(`."""
 import ast
 import importlib
 import inspect
+import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 PACKAGE = REPO / "root_real_time"
 NEVER = ("pyarrow", "pandas", "pathlib", "os", "io", "glob", "shutil", "gzip", "json", "root.tape", "root.store")
-TAKEN = {"root.calendar": {"EASTERN", "HALT_EASTERN", "NS_PER_SECOND"},
+# the words of tests/root/test_tape.py 123 to 126: the raw readers, and opening a stored file
+WORDS = ("DBNStore", "read_week", "TapeFolder", ".ticks(", "tape.ticks", ".records", "dbn.zst", "parquet", "pyarrow",
+         "read_table", "stored_row_files", "glob", "Path", "read_text", "read_bytes")
+OPENS = re.compile(r"(?<![\w.])open\(")
+TAKEN = {"root.calendar": {"NS_PER_SECOND"},
          "root.crypto_ng_tick": {"BUY", "SELL", "TRADE"},
+         "root.fitting_counts": {"EMPTY", "SIGN_WORDS"},
+         "root.fitting_walk": {"FLIPS", "NOT_HERE"},
          "root.leg_renders": {"LINES"},
-         "root.price_swings": {"STEPS_PER_DOLLAR"},
+         "root.look_ahead": {"CLEAR", "LEVELS"},
          "root.swing_bails": {"STANDS"},
+         "root.swing_fitting": {"FIGURES", "FORMS", "MEAN", "NO_LOW", "NOT_SEEN", "WITH"},
          "root.swing_lows": {"STEP_UNIT"},
-         "root.swing_trades": {"KINDS", "ORDER"},
+         "root.swing_trades": {"KINDS", "NO_START", "ORDER"},
          "root.swing_turns": {"LINES"}}
 OURS = {p.name if p.is_dir() else p.stem for p in REPO.iterdir()
         if (p.is_dir() and any(p.glob("*.py"))) or p.suffix == ".py"}
@@ -61,6 +70,19 @@ def test_the_package_keeps_the_text_rule():
     assert PACKAGE / "names.py" in files
     for path in files:
         assert faults(path.read_text(), path.relative_to(PACKAGE).as_posix()) == [], path.name
+
+
+def words_in(text: str) -> list:
+    return [w for w in WORDS if w in text] + OPENS.findall(text)
+
+
+def test_no_word_of_a_reader_stands_in_the_package():
+    files = sorted(PACKAGE.rglob("*.py"))
+    assert len(files) >= 5
+    for path in files:
+        assert words_in(path.read_text()) == [], path.name
+    for text in [f"x = '{w}'" for w in WORDS] + ["open('x')", "f = open(name)"]:
+        assert words_in(text), text
 
 
 def test_every_name_taken_from_root_is_a_constant_or_a_word_list_written_there():

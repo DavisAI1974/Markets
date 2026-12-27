@@ -2,8 +2,13 @@
 before it is handed."""
 import datetime as dt
 
+from .book import BOOK_COLUMNS, Book
+from .calls import Calls
+from .errors import RealTimeRootError
 from .lines import NAMES, Line, Sided
-from .names import BUY, EASTERN, HALT_EASTERN, KINDS, NS_PER_SECOND, SELL, STANDS, STEP_UNIT, TRADE
+from .members import TEN, of_a_call, of_a_start, side as on_side
+from .names import BUY, CLEAR, FLIPS, KINDS, SELL, STANDS, STEP_UNIT, TRADE
+from .prints import Prints
 from .starts import Starts
 
 # the columns of section 0 of the list (the four check columns of the book among them)
@@ -11,11 +16,9 @@ COLUMNS = ("position_on_tape", "received_time_ns", "exchange_event", "ends_excha
            "price", "best_bid", "best_ask", "best_bid_size", "best_ask_size", "touched_price", "touched_line_size_before",
            "touched_line_size_after", "left_price", "left_line_size_before", "left_line_size_after", "bid_total_size",
            "ask_total_size", "bid_levels", "ask_levels")
-STARTS_TABLE = 0                                       # `table` of a start in the stack lines
-
-
-class RealTimeRootError(Exception):
-    """A row the real-time ROOT cannot take: out of tape order, not a whole price step, or a column is missing."""
+STARTS_TABLE, CALLS_TABLE = 0, 1                       # `table` of a line in the stack lines
+FROM_CALLS = "line60"                                  # the calls a stack starts from: the flips of this line
+EMPTY_AT_THE_ORIGIN = ("b3", "b2", "x2", "x3p", "x1")  # the five columns `at_the_origin__`, handed empty
 
 
 def _empty(value) -> bool:
@@ -23,30 +26,42 @@ def _empty(value) -> bool:
 
 
 class RealTimeRoot:
-    def __init__(self, trade_day):
+    def __init__(self, trade_day, closes_ns: int):
+        """`closes_ns`: the trade day's close, received nanoseconds, handed by the caller."""
         if isinstance(trade_day, str):
             text = trade_day.replace("-", "")
             trade_day = dt.date(int(text[:4]), int(text[4:6]), int(text[6:8]))
         self.trade_day = trade_day
-        halts = dt.datetime.combine(trade_day, HALT_EASTERN, tzinfo=EASTERN)
-        since = halts - dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
-        self.closes = (since.days * 86400 + since.seconds) * NS_PER_SECOND
-        self.book = None                               # kept: the book is the next run's
+        self.closes = int(closes_ns)
+        self.book = Book()
         self.sided = Sided()
         self.lines = {name: Line(name, self.sided) for name in NAMES}
-        self.print_times, self.print_positions = [], []
+        self.prints = Prints()
         self.walk = Starts()
         self.starts = []                               # every start and every line that is no start, by its number
+        self.calls = Calls()
+        self._humps_called = {name: 0 for name in NAMES}
         self._waiting = []                             # the starts of the exchange event now open
+        self._waiting_calls = []                       # its calls
         self.counted = dict(c=[], d=[])                # the list's second thing: (line, position, received)
+        self.tallies = dict(clears_inside_the_trade_day=0, ticks_with_a_side_of_the_book_empty=0,
+                            most_starts_waiting=0, most_calls_waiting=0)
         self.last_position = self.last_received = None
         self.ended = False
 
-    def seat(self, book=None) -> None:
-        self.book = book
+    def seat(self, picture=None) -> None:
+        """The book as it stands when the trade day's stored rows begin: the orders (side, price, size) of the picture
+        of the first stored row; None where they begin at the cleared book. Before the first row."""
+        if self.book.rows:
+            raise RealTimeRootError("the book is seated before its first row")
+        self.book = Book(picture)
 
-    def outside(self, row) -> None:
-        """A stored row that is not of the trade day: for the book alone, which is the next run's."""
+    def outside(self, row: dict) -> None:
+        """A stored row that is not of the trade day: for the book alone, nothing is calculated on it."""
+        missing = [c for c in BOOK_COLUMNS if c not in row]
+        if missing:
+            raise RealTimeRootError(f"a row lacks the columns {missing}")
+        self.book.row(row)
 
     def value(self, name: str):
         """The value standing of a line (None: nothing traded, or no read yet)."""
@@ -75,11 +90,15 @@ class RealTimeRoot:
             raise RealTimeRootError(f"position {position}: a print with no price is not a whole price step")
         side = row["side"]
         sided = is_print and side in (BUY, SELL)
+        self.book.row(row)
+        self.tallies["clears_inside_the_trade_day"] += row["action"] == CLEAR
+        self.tallies["ticks_with_a_side_of_the_book_empty"] += self.book.one_side_empty()
         self.last_position, self.last_received = position, t
 
         if is_print:                                   # before the reads: a print of this very nanosecond counts at this tick
-            self.print_times.append(t), self.print_positions.append(position)
-        prints = (self.print_times, self.print_positions)
+            signed = int(row["size"]) * ((side == BUY) - (side == SELL))
+            self.prints.add(t, position, steps, signed)
+        prints = (self.prints.times, self.prints.positions)
         for name, own in self.lines.items():
             own.leaving_before(t, position, prints)
         if sided:
@@ -97,41 +116,78 @@ class RealTimeRoot:
                     self.counted["d"].append((name, position, t))
 
         if is_print:
-            self._print(len(self.print_times) - 1, steps, position, t)
+            self._print(len(self.prints.steps) - 1, steps, position, t)
+        calls = self._the_calls(position, steps)       # the calls first: one at an origin's own tick is its last call
         given = self._at_the_origin(position, t, bid, ask) if row["ends_exchange_event"] else []
-        return {"stack-lines": given, "stack-calls": [], "stack-closes": []}
+        return {"stack-lines": given, "stack-calls": calls, "stack-closes": []}
 
     def _print(self, p: int, steps: int, position: int, t: int) -> None:
         for start in self._waiting:                    # a later print of the start's own event beyond its level
             if start["sd"] * steps < start["level"]:
                 start["no_start"] = True
+        for call in self._waiting_calls:               # the same for a call made at an earlier tick of the event
+            self.calls.a_print(call, steps)
         for prefix, sd, level in self.walk.step(p, steps):
             start = dict(number=len(self.starts), prefix=prefix, kind=KINDS[prefix], sd=sd, level=level, print=p,
                          print_position=position, print_received=t, no_start=False, origin_position=None, origin_received=None)
             self.starts.append(start)
             self._waiting.append(start)
+        self.tallies["most_starts_waiting"] = max(self.tallies["most_starts_waiting"], len(self._waiting))
+
+    def _the_calls(self, position: int, steps) -> list:
+        """The calls of the humps this tick's reads began, by line then hump. `steps`: this row's print (None: no print)."""
+        given = []
+        for name, own in self.lines.items():
+            for hump in own.humps[self._humps_called[name]:]:
+                call = self.calls.make(hump, self.prints, position, own.value)
+                if steps is not None:                  # the tick itself, where it is a print below the level
+                    self.calls.a_print(call, steps)
+                self._waiting_calls.append(call)
+                given.append(self.calls.handed(call))
+            self._humps_called[name] = len(own.humps)
+        self.tallies["most_calls_waiting"] = max(self.tallies["most_calls_waiting"], len(self._waiting_calls))
+        return given
+
+    @staticmethod
+    def _line(table: int, key: int, kind: str, sd: int, apart: bool, apart_free: bool, d60, position: int, t: int, bid, ask,
+              words: dict) -> dict:
+        own, other = (bid, ask) if sd == 1 else (ask, bid)
+        row = {"table": table, "key": key, "kind": kind, "side": sd, "apart": apart, "apart_free": apart_free,
+               "dipole_at_the_origin": STANDS[on_side(d60, sd)], "origin_position_on_tape": position, "origin_received_ns": t,
+               "origin_own_quote_steps": None if own is None else sd * own,
+               "origin_other_quote_steps": None if other is None else sd * other}
+        row.update({f"at_the_origin__{x}": None for x in EMPTY_AT_THE_ORIGIN})
+        row.update({f"m__{name}": words[name] for name in TEN})
+        return row
 
     def _at_the_origin(self, position: int, t: int, bid, ask) -> list:
-        value = self.lines["line60"].value
+        """What is known at the last row of an exchange event: the calls' part (b), then the lines, by table and key."""
+        if not self._waiting and not self._waiting_calls:
+            return []
+        e20, d60 = self.lines["line20"].value, self.lines["line60"].value
+        readings = self.book.readings()
+        for call in self._waiting_calls:
+            call.update(origin_position=position, origin_received=t, no_way_out_read=self.calls.why(call))
         given = []
         for start in self._waiting:
-            sd = start["sd"]
             start.update(origin_position=position, origin_received=t)
-            stands = 0 if value is None else ((sd * value) > 0) - ((sd * value) < 0)
-            own, other = (bid, ask) if sd == 1 else (ask, bid)
-            given.append({"table": STARTS_TABLE, "key": start["number"], "kind": start["kind"], "side": sd,
-                          "apart": start["no_start"], "apart_free": start["no_start"], "dipole_at_the_origin": STANDS[stands],
-                          "origin_position_on_tape": position, "origin_received_ns": t,
-                          "origin_own_quote_steps": None if own is None else sd * own,
-                          "origin_other_quote_steps": None if other is None else sd * other})
-        self._waiting = []
+            start["words"], start["values"] = of_a_start(start, self.calls, e20, d60, readings)
+            given.append(self._line(STARTS_TABLE, start["number"], start["kind"], start["sd"], start["no_start"],
+                                    start["no_start"], d60, position, t, bid, ask, start["words"]))
+        for call in sorted((c for c in self._waiting_calls if c["line"] == FROM_CALLS and c["flip"]), key=lambda c: c["key"]):
+            call["words"], call["values"] = of_a_call(call, self.calls, e20, readings)
+            apart, apart_free = self.calls.apart(call)
+            given.append(self._line(CALLS_TABLE, call["key"], FLIPS[FROM_CALLS], call["sd"], apart, apart_free, d60,
+                                    position, t, bid, ask, call["words"]))
+        self._waiting, self._waiting_calls = [], []
         return given
 
     def end(self) -> dict:
-        """The trade day has ended: the reads of trades leaving up to the end the stored line uses, seen by no tick."""
+        """The trade day has ended: the reads of trades leaving up to the end the stored line uses, seen by no tick. A
+        hump such a read begins has no tick, so no call of it is given."""
         if not self.ended and self.last_received is not None:
             until = max(self.closes, self.last_received + 1)
-            prints = (self.print_times, self.print_positions)
+            prints = (self.prints.times, self.prints.positions)
             for own in self.lines.values():
                 own.leaving_before(until, None, prints)
         self.ended = True

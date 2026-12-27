@@ -38,6 +38,7 @@ from root import swing_turns as ST
 from root import tape
 from root.calendar import parse_trade_day, trade_day_bounds
 from root_real_time import COLUMNS, RealTimeRoot, RealTimeRootError
+from stored_rows import all_rows, seated
 
 DAY = os.environ.get("RESEARCH_DAY", "20231003").replace("-", "")
 TRADE_DAY = parse_trade_day(DAY)
@@ -52,11 +53,21 @@ RESEARCH_COLUMN = {"line20": "exhaustion_20s", "line60": "dipole_60s"}
 SPAN = {"line20": tick.LINE_NS, "line60": tick.LEAN_NS}
 
 
-def rows():
-    """The stored rows of the trade day the rows gate passes, one dict at a time."""
-    tape.stored_row_files(ROWS, TRADE_DAY)
-    for _, values in tape.rows_for_calculations(ROWS, TRADE_DAY, list(COLUMNS)):
-        yield dict(zip(COLUMNS, values))
+def fresh():
+    """A real-time ROOT for the trade day, its close handed to it and its book seated."""
+    real = RealTimeRoot(TRADE_DAY, trade_day_bounds(TRADE_DAY)[1])
+    real.seat(seated(ROWS, DAY, TRADE_DAY))
+    return real
+
+
+def walk(real):
+    """Every stored row to `real` in tape order, the rows the gate does not pass to the book alone; yields each row the
+    gate passes with what `real` gave back at it."""
+    for gated, row in all_rows(ROWS, TRADE_DAY, COLUMNS):
+        if gated:
+            yield row, real.tick(row)
+        else:
+            real.outside(row)
 
 
 def plain(path: Path, columns) -> dict:
@@ -72,13 +83,12 @@ def said(what: str) -> None:
 def day():
     """One walk of the whole trade day, a row at a time; beside it what the test itself keeps of each row."""
     began = time.monotonic()
-    real = RealTimeRoot(TRADE_DAY)
-    real.seat(None)
+    real = fresh()
     kept = {name: [] for name in ("position", "received", "ends", "action", "side", "size", "line20", "line60")}
     given = []                                         # (the row's place in the walk, the row given back)
-    for k, row in enumerate(rows()):
-        out = real.tick(row)
-        assert set(out) == {"stack-lines", "stack-calls", "stack-closes"} and not out["stack-calls"] and not out["stack-closes"]
+    for k, (row, out) in enumerate(walk(real)):
+        assert set(out) == {"stack-lines", "stack-calls", "stack-closes"} and not out["stack-closes"]
+        assert all(c["tick_position_on_tape"] == row["position_on_tape"] for c in out["stack-calls"])
         given += [(k, line) for line in out["stack-lines"]]
         for name, column in (("position", "position_on_tape"), ("received", "received_time_ns"), ("ends", "ends_exchange_event"),
                              ("action", "action"), ("side", "side"), ("size", "size")):
@@ -90,7 +100,7 @@ def day():
     seconds = time.monotonic() - began
     said(f"walked {len(kept['position'])} rows in {seconds:.1f} s; reads "
          + ", ".join(f"{n} {len(own.reads)} ({len(own.reads) - at_the_last_tick[n]} after the last tick)" for n, own in real.lines.items())
-         + f"; prints {len(real.print_times)}; counted (c) {len(real.counted['c'])}, (d) {len(real.counted['d'])}")
+         + f"; prints {len(real.prints.times)}; counted (c) {len(real.counted['c'])}, (d) {len(real.counted['d'])}")
     return dict(real=real, kept=kept, given=given)
 
 
@@ -179,7 +189,7 @@ def prints(day):
     """The whole trade day's prints and stored lines, as the stored programs read them."""
     s = LR.stored(ROWS, DAY)
     s["by_tape_place"] = ST.by_tape_place(ROWS, DAY, s)
-    assert s["position"].tolist() == day["real"].print_positions and s["time"].tolist() == day["real"].print_times
+    assert s["position"].tolist() == day["real"].prints.positions and s["time"].tolist() == day["real"].prints.times
     return s
 
 
@@ -235,8 +245,12 @@ def test_7_the_rows_given_back_equal_the_placed_stack_lines(day):
     t = plain(ROWS / f"stack-lines-{DAY}.parquet", columns)
     stored = [tuple(None if (isinstance(v, float) and v != v) else v for v in (t[c][i] for c in columns))
               for i, table in enumerate(t["table"]) if table == 0]
-    ours = [tuple(line[c] for c in columns) for _, line in day["given"]]
-    assert all(set(line) == set(columns) for _, line in day["given"])
+    ours = [tuple(line[c] for c in columns) for _, line in day["given"] if line["table"] == 0]
+    # beside these 11 a line carries the columns of slices 3 and 4, held in test_slices_3_4.py
+    later = {f"at_the_origin__{x}" for x in ("b3", "b2", "x2", "x3p", "x1")}
+    for _, line in day["given"]:
+        members = {c for c in line if c.startswith("m__")}
+        assert len(members) == 10 and set(line) == set(columns) | later | members
     assert len(ours) == len(stored), f"(7) {len(ours)} rows given back, {len(stored)} stored"
     for a, b in zip(ours, stored):
         assert a == b, f"(7) the first difference: made {a}, stored {b}"
@@ -272,12 +286,12 @@ def test_8_a_second_one_handed_only_the_rows_up_to_a_row_gives_the_same(day):
     assert len(where) >= 6
     wanted = dict(sorted(((k, what) for what, k in where.items())))
     assert len(wanted) >= 6, "fewer than six distinct rows were chosen"
-    real = RealTimeRoot(TRADE_DAY)
+    real = fresh()
     given = []
     whole_reads = {name: day["real"].lines[name].reads for name in SPAN}
     done = 0
-    for k, row in enumerate(rows()):
-        given += [(k, line) for line in real.tick(row)["stack-lines"]]
+    for k, (row, out) in enumerate(walk(real)):
+        given += [(k, line) for line in out["stack-lines"]]
         if k in wanted:
             # `real` has at this moment been handed exactly the rows up to row k and nothing else
             assert given == [(i, line) for i, line in day["given"] if i <= k], f"(8) at {wanted[k]} (row {k})"
@@ -295,9 +309,14 @@ def test_8_a_second_one_handed_only_the_rows_up_to_a_row_gives_the_same(day):
 
 
 def test_the_door_stops_on_a_row_it_cannot_take():
-    real = RealTimeRoot(TRADE_DAY)
-    stream = rows()
-    first, second = next(stream), next(stream)
+    real = fresh()
+    stream = all_rows(ROWS, TRADE_DAY, COLUMNS)
+    for gated, first in stream:                        # the rows before the trade day's first go to the book
+        if gated:
+            break
+        real.outside(first)
+    gated, second = next(stream)
+    assert gated
     stream.close()
     real.tick(first)
     with pytest.raises(RealTimeRootError, match="not in tape order"):

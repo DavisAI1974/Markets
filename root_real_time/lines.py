@@ -1,4 +1,5 @@
-"""The two lines, read by read, at the tick, and the humps' beginnings.
+"""The two lines, read by read, at the tick, and the humps' beginnings, each with where its old stretch begins and
+whether it is a flip (`root.swing_fitting.the_calls`, forward).
 
 EVERY READ IS MADE BY CALLING `crypto_ng.tick.reads` ITSELF on the trades with a side still inside the line's span (and
 the new one), with its end one nanosecond past the moment of the read; only the read not kept before is kept. Every
@@ -53,6 +54,8 @@ class Line:
         self.value = None                              # of the last read: None where nothing traded, or no read yet
         self.side = 0                                  # of the last read: +1, -1, 0 at zero or empty
         self.last_leaving = None                       # the moment of the last read of trades leaving
+        # for each side, since the line was last on it: [the first read off it, that read's key, stood on the other]
+        self.off = {1: None, -1: None}
 
     def due(self):
         """The moment the oldest trade inside the span leaves it (None: nothing is inside)."""
@@ -73,12 +76,23 @@ class Line:
                     position=None if leaving else int(self.sided.position[self.head + trade]), seen=seen)
         self.reads.append(read)
         side = 0 if value is None else (value > 0) - (value < 0)
+        times, positions = prints
+        k = bisect_right(times, moment) - 1            # the print standing when the read was made (never one later than the tick)
+        key = 2 * k + leaving
         if side and side != self.side:
-            times, positions = prints
-            k = bisect_right(times, moment) - 1        # the print standing when the read was made (never one later than the tick)
+            since, since_key, flip = self.off[side] or (len(self.reads) - 1, key, False)
+            first = 0 if since == 0 else (since_key + 1) // 2      # the first print of the old stretch
             self.humps.append(dict(line=self.name, hump=len(self.humps), side=side, read=len(self.reads) - 1,
                                    moment=moment, seen=seen, leaving=leaving, value=value, print=k,
-                                   print_position=positions[k] if k >= 0 else None, key=2 * k + leaving))
+                                   print_position=positions[k] if k >= 0 else None, key=key, first=first, flip=flip))
+        for sd in (1, -1):
+            if side == sd:
+                self.off[sd] = None
+            else:
+                if self.off[sd] is None:
+                    self.off[sd] = [len(self.reads) - 1, key, False]
+                if side == -sd:
+                    self.off[sd][2] = True
         self.value, self.side = value, side
 
     def _leave(self, moment: int) -> None:
