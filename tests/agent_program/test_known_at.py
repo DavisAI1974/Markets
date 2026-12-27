@@ -310,11 +310,52 @@ _AFTERWARDS_COLUMNS.update({
     'ends-cells-would-take-rule-CX15': 23, 'n20_digest.csv': 24, 'n20_digest_1_load.py': 0, 'n20_digest_2_lean_and_guard.py': 0, 'outputs-points-4-and-5.sha256': 0,
 })
 SPLIT.update({k: (0, n, 0) for k, n in _AFTERWARDS_COLUMNS.items()})
-TOTALS = (2646, 35753, 17)   # the sums over the 622 layers of trade day 2023-10-02 (one for each layer a name is in)
-DAY_TOTALS = {'2023-10-02': TOTALS, '2023-10-03': (2626, 35680, 17), '2023-10-17': (2646, 39463, 17)}   # each trade day its own
+# builder run 1069 (2026-12-27): the 25 research layers under afterwards/, every column afterwards; each count is the number of
+# columns of the layer's own footers on the branch of trade day 2023-10-02, written here by the run's script
+_AFTERWARDS_COLUMNS_20261227 = {
+    'research-fitting-calls': 786,
+    'research-fitting-counts-calls': 55,
+    'research-fitting-counts-starts': 55,
+    'research-fitting-groups-calls': 464,
+    'research-fitting-groups-starts': 543,
+    'research-fitting-sets-calls': 10,
+    'research-fitting-sets-starts': 10,
+    'research-fitting-starts': 1029,
+    'research-fitting-walk-stacks-first-lays': 82,
+    'research-fitting-walk-stacks-second-lay': 82,
+    'research-fitting-walk-stacks-third-lay': 82,
+    'research-fitting-walk-trades-first-lays': 13,
+    'research-fitting-walk-trades-second-lay': 13,
+    'research-fitting-walk-trades-third-lay': 13,
+    'research-line-humps-and-price': 37,
+    'research-look-ahead-moves': 108,
+    'research-look-ahead-readings': 39,
+    'research-price-swings': 37,
+    'research-swing-bails': 112,
+    'research-swing-candidates': 703,
+    'research-swing-lows': 155,
+    'research-swing-lows-candidates': 17,
+    'research-swing-rides': 29,
+    'research-swing-trades': 220,
+    'research-swing-turns': 53,
+}
+SPLIT.update({k: (0, n, 0) for k, n in _AFTERWARDS_COLUMNS_20261227.items()})
+TOTALS = (2646, 40500, 17)   # the sums over the 647 layers of trade day 2023-10-02 (one for each layer a name is in)
+DAY_TOTALS = {'2023-10-02': TOTALS, '2023-10-03': (2626, 40427, 17), '2023-10-17': (2646, 44210, 17)}   # each trade day its own
 
 
 DAYS = ("2023-10-02", "2023-10-03", "2023-10-17")     # the three research trade days; trade day 2023-10-18 is not opened
+# The three layers a stack reads at a start (the plan of the first paper run with the stacks, B1 and B2, M2 of its note): they have
+# entries and are on no branch until they are placed beside the rows (step 5). The change that records the placing empties this
+# list and brings the counts up to the branches' new tips.
+NOT_PLACED_YET = ("stack-lines", "stack-calls", "stack-closes")
+# layer: (the time column, the place column, the other columns the plan names for it)
+STACK_LAYERS = {
+    "stack-lines": ("origin_received_ns", "origin_position_on_tape",
+                    ("table", "key", "kind", "side", "apart", "apart_free", "dipole_at_the_origin", "origin_own_quote_steps", "origin_other_quote_steps")),
+    "stack-calls": ("tick_received_ns", "tick_position_on_tape", ("call_line", "line", "hump", "way", "is_a_flip", "began_by", "seen_at_its_tick")),
+    "stack-closes": ("close_received_ns", "close_position_on_tape", ("table", "key", "way")),
+}
 
 
 @pytest.fixture(scope="module")
@@ -334,10 +375,11 @@ def three_days(footers):
 
 
 def test_every_layer_of_the_branch_has_entries_and_no_other_layer_does(footers, three_days):
-    assert len(footers) == 622 and set(footers) == set(SPLIT) and set(footers) <= set(ka.layers())
+    assert len(footers) == 647 and set(footers) == set(SPLIT) and set(footers) <= set(ka.layers())
     # and no entry names a layer that none of the three trade days holds, nor is a layer of any of them without one
     union = {layer for day in three_days.values() for layer in day}
-    assert set(ka.layers()) == union and len(union) == 738
+    assert set(ka.layers()) - set(NOT_PLACED_YET) == union and len(union) == 763
+    assert set(NOT_PLACED_YET) <= set(ka.layers()) and not set(NOT_PLACED_YET) & union      # not placed: on no branch
 
 
 def test_every_column_of_every_layer_of_the_three_trade_days_is_placed_once(three_days):
@@ -486,7 +528,8 @@ def test_the_table_is_the_one_of_the_markets_data_commit_it_names():
     # every layer the file names has an entry, and every one of this module's layers is a layer the file names
     named = {e["layer"] for e in doc["entries"]} | {l.strip() for c in doc["changes"] if c not in later for l in c["layer"].split(",")}
     first = set(ka.layers()) - added
-    assert doc["layers_counted"] == 63 and len(first) == 63 and len(set(ka.layers())) == 63 + 675 and len(added) == 675
+    assert doc["layers_counted"] == 63 and len(first) == 63 and len(set(ka.layers()) - set(NOT_PLACED_YET)) == 63 + 700 and len(added - set(NOT_PLACED_YET)) == 700
+    assert set(NOT_PLACED_YET) <= added                  # each of them is told as a layer that had no entry
     assert all(any(l in n or n.startswith("trade-legs-6pm-to-8pm") for n in named) for l in first)
     # the module's entries of an added layer are the file's lines: as many, in the packet or afterwards alike, the same columns by name
     for layer in added:
@@ -512,6 +555,24 @@ def test_the_table_is_the_one_of_the_markets_data_commit_it_names():
         if e["strict"]:
             assert any("STRICTLY" in c["placed"] and c["layer"].split(",")[0].split(" ")[0].startswith(e["layer"][:12])
                        for c in doc["changes"]), e["layer"]
+
+
+@pytest.mark.parametrize("layer", sorted(STACK_LAYERS))
+def test_the_three_stack_layers_resolve_and_are_placed_by_their_own_time_and_place(layer):
+    """The columns are those the plan names; where STACK_LAYERS_MADE names the folder root.stack_layers wrote into (one trade day),
+    every column of that file's footer as well."""
+    time_, place, named = STACK_LAYERS[layer]
+    sets = [list(named) + [time_, place]]
+    made = os.environ.get("STACK_LAYERS_MADE")
+    if made:
+        pq = pytest.importorskip("pyarrow.parquet")
+        (path,) = Path(made).glob(f"{layer}-*.parquet")
+        sets.append(pq.ParquetFile(path).schema_arrow.names)
+        assert set(sets[0]) <= set(sets[1])
+    for cols in sets:
+        assert ka.split(layer, cols)["known"] == cols
+    e = ka.placing_entry(layer)
+    assert (e["kind"], e["time"], e["pos"], e["columns"]) == ("known", time_, place, "ALL") and len(ka.entries_of(layer)) == 1
 
 
 # ---- cases the real record does not hold: a real footer with exactly one named thing changed -------------------------------
