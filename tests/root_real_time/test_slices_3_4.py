@@ -234,7 +234,7 @@ def test_12_the_rows_of_stack_lines(day, stack_calls):
         assert day["kept"]["position"][k] == line["origin_position_on_tape"] and day["kept"]["ends"][k], "(12) not at its origin's tick"
     identity = lambda x: (x["table"], x["key"])
     assert len(given) == len(stored), (f"(12) {len(given)} rows given back, {len(stored)} stored: missing "
-                                       f"{sorted(set(map(identity, stored)) - {identity(x) for _, x in given})[:20]}")
+                                       f"{sorted(set(map(identity, stored)) - {identity(x) for _, x in given})}")
     differences = []
     for (_, line), s in zip(given, stored):
         assert identity(line) == identity(s), f"(12) another row or another order: made {identity(line)}, stored {identity(s)}"
