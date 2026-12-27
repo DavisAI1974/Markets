@@ -148,6 +148,19 @@ unchanged.
   THE DAILY FILES (or, a record, in git) IN THE SESSION THAT MAKES IT, so a lost machine never makes a run be made again. The ledger is brought up to date in the same commit as
   the thing it records. NOT TOUCHED: nothing is left out and no limit cuts a reading short (a thing not yet done is done whole); a finding is still counted on the other trade
   days to see whether it carries (that is new data, not a repeat).
+- **EVERY PIECE IS ON OFFER, THE AGENTS CHOOSE, AND THE LINE IS USE (Greg, 2026-12-27, fiftieth session; the record: markets-data `ROOT_GAMEPLAN_DECISIONS.md`, the entries
+  from "NO POSSIBLE LAYER OR STRATEGY GETS DROPPED" on).** (1) "no possible layer or strategy gets dropped. Everything should be available and the agents decide which to
+  chose": what a run offers is EVERY piece, never a file of stacks the main session happened to name (the 86 stacks of the first paper run were such a narrowing, and so was
+  the real-time list cut to what they read). (2) "keep the pieces we're using in the stacks also as individual pieces too so a builder can create new different stacks if
+  needed or just to use as individual pieces": a stack is a combination of pieces on offer, never a sealed unit. (3) "we don't need all of our depth if nothing uses it ...
+  Now we only want to calc or consume what we need": made at the tick and given to a decider is what a piece reads; the depth NO piece reads is not made live and not handed
+  over (it stays in the daily files for research); a new piece that reads something not yet made at the tick has that calculation added then. This amends "get all of data
+  depth back in" of 2026-11-24 (ticket 38: its measure is every column a piece reads, not all 458). (4) THE REAL-TIME ROOT (`root_real_time/`, beside ROOT, never in its
+  place) makes the calculations at the tick; its list is widened to everything any piece reads AFTER its test on trade day 2023-10-02. (5) THE INTRADAY PIECE (entry N-29):
+  before going live, the agents fill the gaps met DURING a trade day ("Only doing it after the day ends loses a day potentially"); a stack made at a tick is used only on
+  ticks after it and, made from that trade day's own trades, is said to be fitted. (6) THE CLAIM MACHINERY ONLY WHERE NEEDED ("Only use if it's needed or it adds something
+  without taking too much time"): a trade's trace to the pieces that made it is kept; a claim is said in one line before its result is seen; the challenge by a second agent,
+  the adverse-evidence links and the refute wave are not built and not run unless a need shows. "keep the reviewer and auditor as they are".
 - **THE LOOP** (keep-if-better) is how a strategy is improved once the platform is in use, not the research: it works on a negative trade (a wrong decision),
   an undecided trade, and a trade skipped for want of a confident strategy for its type; one trade first, then whether the fix carries to other trades of its
   type and other trade days; judged on the type of trade it was made for. The skip criteria are worked out after the research.
@@ -313,6 +326,9 @@ Team: **Greg Davis** (founder, sets direction, owns the weather forecaster spec)
   `crypto_ng.tick.line` exactly as they are, so the live lines are the same formula and not a reinvention. Nothing
   else of the package is imported, and nothing of it is copied. Record: markets-data
   `paper-trading-20261123/RUNNER_PLAN_20261123.md`, point G2.
+  AMENDED 2026-12-27 (Greg, fiftieth session: "We can import from the crypto ng files as long as we aren't importing crypto data"): code of ours may import
+  the FORMULAS and functions of `crypto_ng/` (the real-time ROOT, `root_real_time/`, calls `crypto_ng.tick.reads` and `crypto_ng.tick.line` exactly as they are).
+  Read narrowly until he says more: nothing measured on a crypto market, and no setting tuned on crypto results, enters an analysis, a strategy or a sheet.
 
 - **DIPOLE AND EXHAUSTION MEAN THE CRYPTO FORMULAS. DO NOT REINVENT THEM (Greg, 2026-11-23: "We should not be
   reinventing the wheel! The instructions should have been explicit to follow the crypto formulas. That's why we
