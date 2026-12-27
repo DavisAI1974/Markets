@@ -15,10 +15,18 @@ Nothing of a row's text is cut to a length. The walk counts the rows of the stre
 The gate reads a whole stored part at a time (262,144 rows of 408 columns); the walk therefore first writes the rows of the
 stretch (and of a warm-up before it, when one is asked for) into a scratch folder OUTSIDE git and puts the gate on that: the
 rows are the stored rows, unchanged, the gate's own tape-order and trade-day tests run on them.
+
+THE WALK READS FORWARD IN PIECES, so that its memory does not grow with the span: the copy of the rows is written in parts of at
+most `part_rows` rows (the gate holds one part at a time); the per-tick layers are read a window of `window_ticks` ticks at a
+time, and a layer of facts whose file is in the order of its placing key a batch of `batch_rows` rows at a time, each stored file
+read forward once by batches. A layer whose file is not in the order of its key is read whole, as before, and is named in
+`read_whole`. `Walk(..., whole=True)` is the walk as it was (everything read before the first tick), kept for the proof.
+The layers of ONLY_WHEN_ASKED are opened and handed only when the run names them.
 """
 
 from __future__ import annotations
 
+import array
 import datetime as dt
 import os
 import re
@@ -32,6 +40,12 @@ from tools.kgraph import known_at as ka
 
 POSITION, RECEIVED, EXCHANGE, EVENT = "position_on_tape", "received_time_ns", "exchange_time_ns", "exchange_event"
 _NAME = re.compile(r"^(?P<layer>.*?)-(?P<day>\d{8})(?:-part\d+)?$")
+# the layers of the stacks: handed only to a run that asks for them, so a run that does not is what it was without them
+ONLY_WHEN_ASKED = ("stack-lines", "stack-calls", "stack-closes")
+NOT_ASKED = "not asked for by this run"
+PART_ROWS = 20_000          # rows of one part of the walk's own copy of the rows (what the gate holds at once)
+WINDOW_TICKS = 2_000        # ticks whose per-tick layer rows are held as Python rows at once
+BATCH_ROWS = 20_000         # rows of one batch read forward from a stored layer file
 
 
 def classify(name: str):
@@ -93,8 +107,24 @@ def _names(path):
     return pq.ParquetFile(path).schema_arrow.names
 
 
-def _stretch_rows(rows_folder, trade_day, lo_ns, hi_ns, warm_ns, dest):
-    """Write the stored rows with lo - warm <= received < hi into `dest` (same file names), whole rows, nothing changed.
+def _write_parts(path, idx, dest, part_rows):
+    """The rows `idx` (rising) of one stored rows file into files of at most `part_rows` rows whose names sort in the rows'
+    order; the stored file is read forward once by batches, never whole."""
+    import numpy as np
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    want, at, k = np.asarray(idx, dtype=np.int64), 0, 0
+    for batch in pq.ParquetFile(path).iter_batches(batch_size=part_rows):
+        a, z = np.searchsorted(want, [at, at + batch.num_rows])
+        if z > a:
+            pq.write_table(pa.Table.from_batches([batch.take(pa.array(want[a:z] - at))]), dest / f"{path.stem}-{k:06d}.parquet")
+            k += 1
+        at += batch.num_rows
+
+
+def _stretch_rows(rows_folder, trade_day, lo_ns, hi_ns, warm_ns, dest, part_rows=None):
+    """Write the stored rows with lo - warm <= received < hi into `dest`, whole rows, nothing changed: one file for each stored
+    file, under its name, or with `part_rows` in parts of at most that many rows.
     A warm-up starts on the first tick of an exchange event so a rule's state of the event is whole."""
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -115,12 +145,66 @@ def _stretch_rows(rows_folder, trade_day, lo_ns, hi_ns, warm_ns, dest):
             pos, ev, rc = (keys.column(c).to_pylist() for c in (POSITION, EVENT, RECEIVED))
             while idx and rc[idx[0]] < lo_ns and ev[idx[0]] != pos[idx[0]]:
                 idx.pop(0)
-        table = pq.read_table(path).take(pa.array(idx))
-        pq.write_table(table, Path(dest) / path.name)
+        if part_rows is None:
+            table = pq.read_table(path).take(pa.array(idx))
+            pq.write_table(table, Path(dest) / path.name)
+            del table
+        else:
+            _write_parts(path, idx, Path(dest), part_rows)
         wrote += len(idx)
-        del table
     if not wrote:
         raise ValueError(f"no stored row of {trade_day} has a received time before {hi_ns} in the warm-up and stretch")
+
+
+def _place(layer, row, tcols, later, pcols):
+    """The placing key of one fact row as `Walk._fact_rows` makes it, or None for a row with no such time (or place)."""
+    times = [row[c] for c in tcols]
+    places = [None if row[c] is None or row[c] != row[c] else row[c] for c in pcols]      # not a number: an empty cell
+    if any(t is None for t in times) or (not tcols and any(x is None for x in places)):
+        return None
+    p = None if not places or any(x is None for x in places) else max(places)
+    if p is not None:
+        if p != int(p):
+            raise ValueError(f"{layer}: a place that is not a whole number: {p}")
+        p = int(p)
+    if not tcols:
+        return (p, p)
+    return (max(times + [row[c] for c in later if row[c] is not None]), -1 if p is None else p)
+
+
+class _Forward:
+    """One per-tick layer, its stored files in part order, each opened once and read forward once by batches. The keys rise
+    (checked before this is made); a row with an empty key is at no tick."""
+
+    def __init__(self, spec, batch_rows):
+        import pyarrow.parquet as pq
+        self.key, self.columns = spec["key"], spec["columns"]
+        self._batches = (b for path in spec["paths"]
+                         for b in pq.ParquetFile(path).iter_batches(batch_size=batch_rows, columns=self.columns))
+        self._held = None                               # (batch, its keys) not yet passed
+
+    def window(self, lo, hi):
+        """{key: [rows]} of every row with lo <= key <= hi; called with rising windows."""
+        import numpy as np
+        got: dict = {}
+        while True:
+            if self._held is None:
+                batch = next(self._batches, None)
+                if batch is None:
+                    return got
+                batch = batch.select(self.columns)
+                if batch.column(self.key).null_count:
+                    batch = batch.filter(batch.column(self.key).is_valid())
+                self._held = batch, batch.column(self.key).to_numpy(zero_copy_only=False)
+            batch, keys = self._held
+            a, z = int(np.searchsorted(keys, lo, "left")), int(np.searchsorted(keys, hi, "right"))
+            if z > a:
+                for row in batch.slice(a, z - a).to_pylist():
+                    got.setdefault(row[self.key], []).append(row)
+            if z < len(keys):
+                self._held = batch.slice(z), keys[z:]
+                return got
+            self._held = None
 
 
 @dataclass
@@ -140,20 +224,43 @@ class Walk:
     gate gives them; `warm_ticks` the rows before it; `not_handed` {layer: reason}; `handed` the layers that are yielded;
     `kept_back` {layer: {kind: [columns]}} the columns the table keeps afterwards or out (never yielded)."""
 
-    def __init__(self, rows_folder, trade_day: dt.date, from_ns: int, to_ns: int, *, warm_ns=0, scratch=None):
+    def __init__(self, rows_folder, trade_day: dt.date, from_ns: int, to_ns: int, *, warm_ns=0, scratch=None, whole=False,
+                 only_layers=None, asked_layers=(), part_rows=PART_ROWS, window_ticks=WINDOW_TICKS, batch_rows=BATCH_ROWS):
         self.rows_folder, self.trade_day, self.from_ns, self.to_ns = Path(rows_folder), trade_day, from_ns, to_ns
+        for name, n in (("part_rows", part_rows), ("window_ticks", window_ticks), ("batch_rows", batch_rows)):
+            if type(n) is not int or n < 1:
+                raise ValueError(f"{name} is a whole number from 1, not {n!r}")
+        self.whole, self.window_ticks, self.batch_rows = whole, window_ticks, batch_rows
+        self.only_layers = None if only_layers is None else tuple(only_layers)
+        self.asked_layers = tuple(asked_layers)
+        other = [x for x in self.asked_layers if x not in ONLY_WHEN_ASKED]
+        if other:
+            raise ValueError(f"asked_layers names layers that are not handed only when asked for: {other}")
+        self.read_whole: dict = {}              # {layer: why it is read whole} (filled when the walk is first stepped)
         self._tmp = tempfile.mkdtemp(prefix="stretch-", dir=scratch)
-        _stretch_rows(self.rows_folder, trade_day, from_ns, to_ns, warm_ns, self._tmp)
+        _stretch_rows(self.rows_folder, trade_day, from_ns, to_ns, warm_ns, self._tmp, None if whole else part_rows)
         first = tape.stored_row_files(self._tmp, trade_day)[0]
         self.columns = [c for c in _names(first)]
-        self._order = [(p, r) for p, (r,) in tape.rows_for_calculations(self._tmp, trade_day, [RECEIVED])]
-        self.rows_in_stretch = sum(1 for _, r in self._order if from_ns <= r < to_ns)
+        gate = tape.rows_for_calculations(self._tmp, trade_day, [RECEIVED])
+        if whole:
+            self._order = [(p, r) for p, (r,) in gate]
+        else:                                   # (position, received) of every tick, two numbers each
+            import numpy as np
+            flat = array.array("q")
+            for p, (r,) in gate:
+                flat.extend((p, r))
+            self._order = np.frombuffer(flat, dtype=np.int64).reshape(-1, 2)
+        self.rows_in_stretch = int(sum(1 for _, r in self._order if from_ns <= r < to_ns))
         self.warm_ticks = len(self._order) - self.rows_in_stretch
         self.carried_in: dict = {}
         self.documents = []
         self.not_handed_columns: dict = {}      # {layer: [(column, kind)]} in-packet columns of another kind than the placing one
         self.row_kinds: dict = {}
-        self._plan()
+        try:
+            self._plan()
+        except BaseException:
+            self.close()
+            raise
 
     def close(self):
         shutil.rmtree(self._tmp, ignore_errors=True)
@@ -173,11 +280,22 @@ class Walk:
         self._row_columns = [c for c in self.columns if self.row_kinds[c] in ka.IN_PACKET]
         self.not_handed_columns["rows"] = [(c, k) for c, k in self.row_kinds.items() if k in ka.IN_PACKET and k != "tick"]
         files = layer_files(self.rows_folder, self.trade_day)
+        unknown = [x for x in (*(self.only_layers or ()), *self.asked_layers) if x not in files]
+        if unknown:
+            raise ValueError(f"layers asked for that are not stored beside the rows: {unknown}")
         for layer, (kind, paths) in sorted(files.items()):
             if layer == "rows":
                 continue
             if kind == "document":
-                self.documents = [p.name for p in paths]
+                self.documents = [p.name for p in paths]             # names only
+            if layer in ONLY_WHEN_ASKED:
+                wanted = layer in self.asked_layers or layer in (self.only_layers or ())
+            else:
+                wanted = self.only_layers is None or layer in self.only_layers
+            if not wanted:
+                self.not_handed[layer] = NOT_ASKED
+                continue
+            if kind == "document":
                 self.not_handed[layer] = "receipts, counts, logs and the file list: documents, not rows"
                 continue
             if kind == "picture":
@@ -262,8 +380,116 @@ class Walk:
             return key <= (received, position)
         return when <= received
 
+    # ------------------------------------------------------------------ reading the layers forward
+    def _key_order(self, spec):
+        """None when a per-tick layer's stored files, in part order, are in the order of its key; otherwise the reason it is
+        read whole. The key column alone is read, a batch at a time."""
+        import pyarrow.parquet as pq
+        last = None
+        for path in spec["paths"]:
+            for batch in pq.ParquetFile(path).iter_batches(batch_size=self.batch_rows, columns=[spec["key"]]):
+                col = batch.column(0)
+                if col.null_count:
+                    col = col.filter(col.is_valid())
+                keys = col.to_numpy(zero_copy_only=False)
+                if not len(keys):
+                    continue
+                if (last is not None and keys[0] < last) or (keys[1:] < keys[:-1]).any():
+                    return f"not in the order of `{spec['key']}`"
+                last = keys[-1]
+        return None
+
+    def _fact_forward(self, spec):
+        """(key, row handed) of a fact layer in key order, read a batch at a time where the file is in that order: the key
+        columns are read through first (the order checked, the rows with no time counted and named)."""
+        import pyarrow.parquet as pq
+        layer = spec["layer"]
+        tcols, later, pcols = ka.placing_columns(spec["entry"])
+        keys = list(dict.fromkeys([*tcols, *later, *pcols]))
+        need = list(dict.fromkeys([*keys, *spec["columns"]]))
+
+        def rows(columns):
+            for path in spec["paths"]:
+                for batch in pq.ParquetFile(path).iter_batches(batch_size=self.batch_rows, columns=columns):
+                    yield from batch.select(columns).to_pylist()
+
+        empty, last = 0, None
+        for row in rows(keys):
+            key = _place(layer, row, tcols, later, pcols)
+            if key is None:
+                empty += 1
+                continue
+            if last is not None and key < last:
+                self.read_whole[layer] = "not in the order of its placing key"
+                return ((k, handed) for k, _, handed in self._fact_rows(spec))
+            last = key
+        if empty:
+            self.not_handed[f"{layer} (rows)"] = f"no time on the row: {empty} rows"
+
+        def forward():
+            for row in rows(need):
+                key = _place(layer, row, tcols, later, pcols)
+                if key is not None:
+                    yield key, {c: row[c] for c in spec["columns"]}
+
+        return forward()
+
     # ------------------------------------------------------------------ the walk
     def __iter__(self):
+        return self._iter_whole() if self.whole else self._iter_forward()
+
+    def _iter_forward(self):
+        order, width = self._order, self.window_ticks
+        lo, hi = int(order[0, 0]), int(order[-1, 0])
+        readers, held = {}, {}                      # per-tick layers read forward; those read whole
+        for layer, spec in self._tick.items():
+            why = self._key_order(spec)
+            if why is None:
+                readers[layer] = _Forward(spec, self.batch_rows)
+            else:
+                self.read_whole[layer] = why
+                held[layer] = self._per_tick_rows(spec, lo, hi)
+        streams = {layer: self._fact_forward(spec) for layer, spec in self._fact.items()}
+        ahead = {layer: next(items, None) for layer, items in streams.items()}
+        before: dict = {}           # fact rows handed at the ticks before the stretch (the warm-up)
+        before_span = None
+        first_received = None
+        per: dict = {}
+        stream = tape.rows_for_calculations(self._tmp, self.trade_day, self.columns)
+        for n, (position, values) in enumerate(stream):
+            if not n % width:                       # the next window of ticks: the per-tick rows up to its last tick
+                first, last = int(order[n, 0]), int(order[min(n + width, len(order)) - 1, 0])
+                per = {layer: readers[layer].window(first, last) if layer in readers else held[layer] for layer in self._tick}
+            row = {c: v for c, v in zip(self.columns, values) if self.row_kinds[c] in ka.IN_PACKET}
+            received = row[RECEIVED]
+            tick = Tick(position, received, row[EXCHANGE], self.from_ns <= received < self.to_ns, row)
+            for layer, by_pos in per.items():
+                if position in by_pos:
+                    tick.per_tick[layer] = by_pos[position]
+            for layer, items in streams.items():
+                entry = self._fact[layer]["entry"]
+                item = ahead[layer]
+                while item is not None and self._known(entry, item[0], received, position):
+                    tick.facts.append((layer, item[1]))
+                    item = next(items, None)
+                ahead[layer] = item
+            handed_now = {}
+            for layer, _ in tick.facts:
+                handed_now[layer] = handed_now.get(layer, 0) + 1
+            if not tick.in_stretch:
+                for layer, k in handed_now.items():
+                    before[layer] = before.get(layer, 0) + k
+                if first_received is None:
+                    first_received = received
+                before_span = [first_received, received]
+            elif not self.carried_in:
+                if not before:                       # no warm-up: what the first tick of the stretch itself carries
+                    before, before_span = handed_now, [received, received]
+                tick.carried_in = dict(span=before_span, rows=dict(before))
+                self.carried_in = tick.carried_in
+            yield tick
+
+    def _iter_whole(self):
         ticks = [(p, r) for p, r in self._order]
         lo, hi = ticks[0][0], ticks[-1][0]
         per = {layer: self._per_tick_rows(spec, lo, hi) for layer, spec in self._tick.items()}
