@@ -87,7 +87,8 @@ def day():
     kept = {name: [] for name in ("position", "received", "ends", "action", "side", "size", "line20", "line60")}
     given = []                                         # (the row's place in the walk, the row given back)
     for k, (row, out) in enumerate(walk(real)):
-        assert set(out) == {"stack-lines", "stack-calls", "stack-closes"} and not out["stack-closes"]
+        assert set(out) == {"stack-lines", "stack-calls", "stack-closes"}
+        assert all(x["close_position_on_tape"] == row["position_on_tape"] for x in out["stack-closes"])
         assert all(c["tick_position_on_tape"] == row["position_on_tape"] for c in out["stack-calls"])
         given += [(k, line) for line in out["stack-lines"]]
         for name, column in (("position", "position_on_tape"), ("received", "received_time_ns"), ("ends", "ends_exchange_event"),

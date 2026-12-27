@@ -102,7 +102,8 @@ def day():
     kept = dict(position=[], received=[], ends=[])
     calls, lines, readings = [], [], []                # given back with the row's place in the walk; at every event's end
     for k, (row, out) in enumerate(walk(real)):
-        assert set(out) == {"stack-lines", "stack-calls", "stack-closes"} and not out["stack-closes"]
+        assert set(out) == {"stack-lines", "stack-calls", "stack-closes"}
+        assert all(x["close_position_on_tape"] == row["position_on_tape"] for x in out["stack-closes"])
         calls += [(k, c) for c in out["stack-calls"]]
         lines += [(k, x) for x in out["stack-lines"]]
         kept["position"].append(row["position_on_tape"]), kept["received"].append(row["received_time_ns"])

@@ -10,6 +10,7 @@ from .members import TEN, of_a_call, of_a_start, side as on_side
 from .names import BUY, CLEAR, FLIPS, KINDS, SELL, STANDS, STEP_UNIT, TRADE
 from .prints import Prints
 from .starts import Starts
+from .ways import Carried, Ways
 
 # the columns of section 0 of the list (the four check columns of the book among them)
 COLUMNS = ("position_on_tape", "received_time_ns", "exchange_event", "ends_exchange_event", "action", "side", "size",
@@ -40,12 +41,14 @@ class RealTimeRoot:
         self.walk = Starts()
         self.starts = []                               # every start and every line that is no start, by its number
         self.calls = Calls()
+        self.ways = Ways(self.prints)
         self._humps_called = {name: 0 for name in NAMES}
         self._waiting = []                             # the starts of the exchange event now open
         self._waiting_calls = []                       # its calls
         self.counted = dict(c=[], d=[])                # the list's second thing: (line, position, received)
         self.tallies = dict(clears_inside_the_trade_day=0, ticks_with_a_side_of_the_book_empty=0,
-                            most_starts_waiting=0, most_calls_waiting=0)
+                            most_starts_waiting=0, most_calls_waiting=0,
+                            most_lines_open=0, ways_open_at_the_end={})
         self.last_position = self.last_received = None
         self.ended = False
 
@@ -118,18 +121,25 @@ class RealTimeRoot:
         if is_print:
             self._print(len(self.prints.steps) - 1, steps, position, t)
         calls = self._the_calls(position, steps)       # the calls first: one at an origin's own tick is its last call
+        closes = self.ways.tick(is_print, position, t, on_side(self.lines["line20"].value, 1),
+                                on_side(self.lines["line60"].value, 1))
+        # the lines last: a line added at its origin's tick cannot close at it
         given = self._at_the_origin(position, t, bid, ask) if row["ends_exchange_event"] else []
-        return {"stack-lines": given, "stack-calls": calls, "stack-closes": []}
+        return {"stack-lines": given, "stack-calls": calls, "stack-closes": closes}
 
     def _print(self, p: int, steps: int, position: int, t: int) -> None:
         for start in self._waiting:                    # a later print of the start's own event beyond its level
             if start["sd"] * steps < start["level"]:
                 start["no_start"] = True
+            start["carried"].a_print(self.prints, p)
         for call in self._waiting_calls:               # the same for a call made at an earlier tick of the event
             self.calls.a_print(call, steps)
+            if "carried" in call:
+                call["carried"].a_print(self.prints, p)
         for prefix, sd, level in self.walk.step(p, steps):
             start = dict(number=len(self.starts), prefix=prefix, kind=KINDS[prefix], sd=sd, level=level, print=p,
-                         print_position=position, print_received=t, no_start=False, origin_position=None, origin_received=None)
+                         print_position=position, print_received=t, no_start=False, origin_position=None, origin_received=None,
+                         carried=Carried(sd, level, p, steps))
             self.starts.append(start)
             self._waiting.append(start)
         self.tallies["most_starts_waiting"] = max(self.tallies["most_starts_waiting"], len(self._waiting))
@@ -142,6 +152,9 @@ class RealTimeRoot:
                 call = self.calls.make(hump, self.prints, position, own.value)
                 if steps is not None:                  # the tick itself, where it is a print below the level
                     self.calls.a_print(call, steps)
+                if name == FROM_CALLS and call["flip"] and call["level"] is not None:
+                    p = len(self.prints.steps) - 1     # the print standing at the call's tick
+                    call["carried"] = Carried(call["sd"], call["level"], p, self.prints.steps[p])
                 self._waiting_calls.append(call)
                 given.append(self.calls.handed(call))
             self._humps_called[name] = len(own.humps)
@@ -174,11 +187,18 @@ class RealTimeRoot:
             start["words"], start["values"] = of_a_start(start, self.calls, e20, d60, readings)
             given.append(self._line(STARTS_TABLE, start["number"], start["kind"], start["sd"], start["no_start"],
                                     start["no_start"], d60, position, t, bid, ask, start["words"]))
+            carried = start.pop("carried")
+            if not start["no_start"]:
+                self.ways.add(STARTS_TABLE, start["number"], carried)
         for call in sorted((c for c in self._waiting_calls if c["line"] == FROM_CALLS and c["flip"]), key=lambda c: c["key"]):
             call["words"], call["values"] = of_a_call(call, self.calls, e20, readings)
             apart, apart_free = self.calls.apart(call)
             given.append(self._line(CALLS_TABLE, call["key"], FLIPS[FROM_CALLS], call["sd"], apart, apart_free, d60,
                                     position, t, bid, ask, call["words"]))
+            carried = call.pop("carried", None)
+            if not apart:
+                self.ways.add(CALLS_TABLE, call["key"], carried)
+        self.tallies["most_lines_open"] = self.ways.most_open
         self._waiting, self._waiting_calls = [], []
         return given
 
@@ -191,4 +211,5 @@ class RealTimeRoot:
             for own in self.lines.values():
                 own.leaving_before(until, None, prints)
         self.ended = True
+        self.tallies["ways_open_at_the_end"] = self.ways.still_open()
         return {"stack-lines": [], "stack-calls": [], "stack-closes": []}

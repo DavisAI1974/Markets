@@ -24,7 +24,7 @@ TAKEN = {"root.calendar": {"NS_PER_SECOND"},
          "root.swing_bails": {"STANDS"},
          "root.swing_fitting": {"FIGURES", "FORMS", "MEAN", "NO_LOW", "NOT_SEEN", "WITH"},
          "root.swing_lows": {"STEP_UNIT"},
-         "root.swing_trades": {"KINDS", "NO_START", "ORDER"},
+         "root.swing_trades": {"KINDS", "NO_START", "ORDER", "OUT_NAMES"},
          "root.swing_turns": {"LINES"}}
 OURS = {p.name if p.is_dir() else p.stem for p in REPO.iterdir()
         if (p.is_dir() and any(p.glob("*.py"))) or p.suffix == ".py"}

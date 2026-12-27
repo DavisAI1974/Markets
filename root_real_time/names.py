@@ -9,5 +9,5 @@ from root.look_ahead import CLEAR, LEVELS
 from root.swing_bails import STANDS
 from root.swing_fitting import FIGURES, FORMS, MEAN, NO_LOW, NOT_SEEN, WITH
 from root.swing_lows import STEP_UNIT
-from root.swing_trades import KINDS, NO_START, ORDER
+from root.swing_trades import KINDS, NO_START, ORDER, OUT_NAMES
 from root.swing_turns import LINES as TURN_LINES
