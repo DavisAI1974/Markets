@@ -9,15 +9,19 @@ every column made) and what was made inside against the stored line files, the r
 table and the fitting's two tables. CALLS ARE MATCHED by line, tick and way, then by their order inside the tick, never by
 the hump's number; the map of keys is written. Reads are matched by (moment, made by a trade or by trades leaving) and
 humps by (line, moment, side). A NUMBER THAT ONLY MOVED (a read's place in its line, a hump's number) is written once, where
-it moves, as `number`. A row made twice, or stored twice, is a difference. (b) With --stored-trades, the trader's records
-against it, field for field, the calls' keys translated by that map, and each stack's counts of the two headers
-(`stack_compare.COUNTS`). NOT COMPARED in (b): the order of the records, `stack-differences.jsonl`, the sums a header holds
+it moves, as `number`. A row made twice, or stored twice, is a difference. WHEN a made row of the three layers was handed
+is held too (its own section, `when handed`): at its origin's place, its call's tick or its close's place. (b) With
+--stored-trades, the trader's records against it, field for field, the calls' keys translated by that map, and each
+stack's counts of the two headers (all of `stack_trader.COUNT_NAMES`). NOT COMPARED in (b): the order of the records, `stack-differences.jsonl`, the sums a header holds
 and every other field of a header.
 
 EVERY DIFFERENCE is written whole in `differences.jsonl`, one a line, with its tick, its row and both values. THE FIRST OF
-EACH LINE, named in `compare.json`, is the earliest by place on the tape over all sections; a counted case of the list's
-second thing is attached only to differences at or after it. A run that stopped is said to have stopped. What the stored
-layers hold that is not made is listed with its counts.
+EACH LINE, named in `compare.json`, is the earliest by place on the tape over all sections, and ONE FIRST over all of
+them. A counted case of the list's second thing is attached only to differences at or after it: of its own line where the
+difference's label names a line, else (the stack lines and closes, the starts, the trades) the earliest of any line. A run
+that stopped is said to have stopped. NAMED, each under its own name: a stored column or way not made, a stored tick of a
+line's values with no made value, a call whose origin was not made, a column absent from a row (which is not an empty
+one), and a file made that has nothing stored to be held to.
 """
 from __future__ import annotations
 
@@ -32,10 +36,14 @@ import numpy as np
 
 from root import crypto_ng_tick as CT
 from root import tape
+from root_real_time.calls import KEY_ROOM, NAMES
 from root_real_time.ways import WAYS
-from tools.decider.stack_compare import COUNTS
-from tools.decider.stack_trader import refuse_afterwards
+from tools.decider.stack_trader import COUNT_NAMES, refuse_afterwards
 
+FLOW_LINE = "flow300"                                  # no stored reads of it
+NAMED_LINES = (*NAMES, FLOW_LINE)                      # a difference's label that names a line
+CASE_OF_ITS_LINE = "counted_case_of_the_lists_second_thing_on_this_line_at_or_before_it"
+CASE_OF_ANY_LINE = "counted_case_of_the_lists_second_thing_of_any_line_at_or_before_it"
 LINE_FILES = {"line20": "crypto-ng-tick-line-20s-{}.parquet", "line60": "crypto-ng-tick-lean-60s-{}.parquet"}
 RESEARCH_COLUMN = {"line20": "exhaustion_20s", "line60": "dipole_60s"}
 HUMP_COLUMNS = ["line", "hump", "direction", "began_received_ns", "began_by", "value_at_the_beginning", "print_position_on_tape"]
@@ -79,6 +87,8 @@ class Report:
         """`counted`: the counted cases of the list's second thing, {case: [(line, position, received)]}; `place_of`: the
         place on the tape of the first tick at or after a moment, for a row that holds a moment and no place."""
         self.differences, self.sections, self.first, self.counted, self.place_of = [], {}, {}, counted, place_of
+        self.overall = None
+        self.absent = {}                               # {section: {column: {"made" or "stored": rows without it}}}
 
     def differ(self, section: str, group: str, tick, row, column: str, made, stored, moment=None) -> None:
         if tick is None and moment is not None:
@@ -86,27 +96,45 @@ class Report:
         self.differences.append(dict(section=section, line=group, tick=tick, row=row, column=column, made=made, stored=stored))
 
     def finish(self) -> None:
-        """After every section: the first of each line is the earliest by place on the tape (a difference with no place
-        stands after those that have one); a counted case is attached only to differences at or after it."""
-        first = {}
+        """After every section: the first of each line, and the one first of all, are the earliest by place on the tape (a
+        difference with no place stands after those that have one); a counted case is attached only to differences at or
+        after it."""
+        first, overall = {}, None
         for k, d in enumerate(self.differences):
             order = (d["tick"] is None, d["tick"] if d["tick"] is not None else 0, k)
             if d["line"] not in first or order < first[d["line"]][0]:
                 first[d["line"]] = (order, d)
+            if overall is None or order < overall[0]:
+                overall = (order, d)
+        earliest = {}                                  # line -> the place of its first counted case
+        for case in self.counted.values():
+            for name, position, _ in case:
+                earliest[name] = min(position, earliest.get(name, position))
+        any_line = min(((p, name) for name, p in earliest.items()), default=None)
         for d in self.differences:
             d["after_the_first_of_its_line"] = d is not first[d["line"]][1]
-            cases = [p for case in self.counted.values() for name, p, _ in case
-                     if name == d["line"] and d["tick"] is not None and d["tick"] >= p]
-            if cases:
-                d["counted_case_of_the_lists_second_thing_on_this_line_at_or_before_it"] = min(cases)
-        self.first = {g: dict(tick=d["tick"], section=d["section"], row=d["row"], column=d["column"]) for g, (_, d) in first.items()}
+            if d["tick"] is None:
+                continue
+            if d["line"] in NAMED_LINES:
+                if d["line"] in earliest and d["tick"] >= earliest[d["line"]]:
+                    d[CASE_OF_ITS_LINE] = earliest[d["line"]]
+            elif any_line is not None and d["tick"] >= any_line[0]:
+                d[CASE_OF_ANY_LINE] = dict(line=any_line[1], position=any_line[0])
+        said = lambda d: dict(tick=d["tick"], section=d["section"], row=d["row"], column=d["column"])
+        self.first = {g: said(d) for g, (_, d) in first.items()}
+        self.overall = None if overall is None else dict(said(overall[1]), line=overall[1]["line"])
 
     def said(self, section: str, **figures) -> None:
+        figures["columns_absent_from_a_row"] = self.absent.get(section, {})
         figures["differences"] = sum(1 for d in self.differences if d["section"] == section)
         self.sections[section] = figures
 
     def values(self, section: str, group: str, tick, row, ours: dict, theirs: dict, columns) -> int:
         for c in columns:
+            for side, held in (("made", ours), ("stored", theirs)):
+                if c not in held:                      # absent is not empty: named apart
+                    rows = self.absent.setdefault(section, {}).setdefault(c, {})
+                    rows[side] = rows.get(side, 0) + 1
             if ours.get(c) != theirs.get(c):
                 self.differ(section, group, tick, row, c, ours.get(c), theirs.get(c))
         return len(columns)
@@ -175,9 +203,12 @@ def the_calls(rep: Report, run: Path, stored: Path, n: str, call_columns) -> dic
     for s in missing:
         rep.differ("stack-calls", s["line"], s["tick_position_on_tape"], f"stored call {s['call_line']}", "row", None, "stored")
     keys = {m["call_line"]: s["call_line"] for m, s in pairs}
-    order = [keys[k] for k in sorted(keys)]
+    ordered = sorted(keys)
+    order = [keys[k] for k in ordered]
     if order != sorted(order):
-        rep.differ("stack-calls", "line20", None, "the keys", "order", "real-time keys", "not in the stored order")
+        out_of_order = next(k for k, before, stored_number in zip(ordered[1:], order, order[1:]) if stored_number < before)
+        rep.differ("stack-calls", NAMES[out_of_order // KEY_ROOM], None, "the keys", "order", "real-time keys",
+                   "not in the stored order")
     stored_columns = columns_in(stored / f"stack-calls-{n}.parquet")
     rep.said("stack-calls", made=len(made), stored=len(theirs), matched=len(pairs), values_compared=values,
              not_made_columns=[c for c in stored_columns if c not in call_columns])
@@ -239,10 +270,29 @@ def the_closes(rep: Report, run: Path, stored: Path, n: str, keys: dict, lines: 
     by_way = collections.Counter((s["way"], kinds.get((s["table"], s["key"]), "no line")) for s in theirs)
     rep.said("stack-closes", made=len(made), stored=len(theirs), values_compared=values,
              not_made_ways=sorted({way for way, _ in by_way} - set(WAYS)),
+             not_made_columns=[c for c in columns_in(stored / f"stack-closes-{n}.parquet") if c not in close_columns],
              stored_rows_by_way_and_kind={f"{way} | {kind}": v for (way, kind), v in sorted(by_way.items())})
 
 
-def the_reads_and_values(rep: Report, run: Path, stored: Path, n: str) -> None:
+def the_hand_over(rep: Report, run: Path, n: str) -> None:
+    """When every made row of the three layers was handed: at its origin's place, its call's tick, its close's place."""
+    held = 0
+    of_a_table = lambda r: f"table {r['table']}"
+    for layer, own, identity, named, group in (
+            ("stack-lines", "origin_position_on_tape", ("table", "key"), (), of_a_table),
+            ("stack-calls", "tick_position_on_tape", ("call_line",), ("line",), lambda r: r["line"]),
+            ("stack-closes", "close_position_on_tape", ("table", "key", "way"), (), of_a_table)):
+        columns = [*identity, *named, own, "given_at_position_on_tape"]
+        for r in read(run / f"real-time-{layer}-{n}.parquet", columns):
+            held += 1
+            given = r["given_at_position_on_tape"]
+            if given is None or given != r[own]:
+                rep.differ("when handed", group(r), r[own], f"{layer} row {tuple(r[c] for c in identity)}",
+                           "given_at_position_on_tape", given, r[own])
+    rep.said("when handed", rows_held=held)
+
+
+def the_reads_and_values(rep: Report, run: Path, stored: Path, n: str, day: dt.date) -> None:
     for name, file in LINE_FILES.items():
         made = read(run / f"real-time-inside-reads-{name}-{n}.parquet")
         theirs = read(stored / "crypto-ng-tick" / file.format(n))
@@ -271,6 +321,7 @@ def the_reads_and_values(rep: Report, run: Path, stored: Path, n: str) -> None:
                 rep.differ("values line20", "line20", r["position_on_tape"], "tick", "row stored twice", "stored", "stored")
             research[r["position_on_tape"]] = r
     rep.keyed("values line20", made, lambda m: m["position_on_tape"], lambda m: "line20", lambda m: m["position_on_tape"], "made")
+    ticks = {p for p, _ in tape.rows_for_calculations(stored, day, [])}   # the stored rows that are ticks of the trade day
     for name, column in RESEARCH_COLUMN.items():
         values = 0
         for m in made:
@@ -280,7 +331,9 @@ def the_reads_and_values(rep: Report, run: Path, stored: Path, n: str) -> None:
                 continue
             values += rep.values(f"values {name}", name, m["position_on_tape"], f"tick {m['position_on_tape']}",
                                  {column: m[name]}, s, (column,))
-        rep.said(f"values {name}", ticks=len(made), values_compared=values)
+        with_a_value = {m["position_on_tape"] for m in made}
+        rep.said(f"values {name}", ticks=len(made), values_compared=values,
+                 stored_ticks_with_no_made_value=sorted(p for p in research if p in ticks and p not in with_a_value))
 
 
 def the_humps(rep: Report, run: Path, stored: Path, n: str) -> None:
@@ -354,7 +407,7 @@ def the_fitting_calls(rep: Report, run: Path, stored: Path, n: str, keys: dict) 
     origins = rep.keyed("fitting calls", read(run / f"real-time-inside-calls-at-the-origin-{n}.parquet"), lambda r: r["key"],
                         lambda r: r["line"], lambda r: r["origin_position"], "made")
     b1 = rep.keyed("fitting calls", [r for r in read(run / f"real-time-inside-b1-{n}.parquet") if r["table"] == 1],
-                   lambda r: r["key"], lambda r: "line20", lambda r: r["position"], "made")
+                   lambda r: r["key"], lambda r: NAMES[r["key"] // KEY_ROOM], lambda r: r["position"], "made")
     b1 = {k: r["position"] for k, r in b1.items()}
     columns = (["call_line", "line", "hump", "direction", "is_a_flip", "tick_position_on_tape", "seen_at_its_tick", "low_price",
                 "no_way_out_read", "origin_position_on_tape", "origin_line20", "origin_last_call_line", "b1_position_on_tape",
@@ -364,7 +417,7 @@ def the_fitting_calls(rep: Report, run: Path, stored: Path, n: str, keys: dict) 
     at = rep.keyed("fitting calls", table, lambda r: r["call_line"], lambda r: r["line"],
                    lambda r: r["tick_position_on_tape"], "stored")
     with_a_tick = {r["call_line"] for r in table if r["tick_position_on_tape"] is not None}
-    values, met, offsets = 0, set(), {}
+    values, met, offsets, unmade = 0, set(), {}, []
     for c in made:
         line, key = c["line"], c["key"]
         s = at.get(keys.get(key))
@@ -390,8 +443,13 @@ def the_fitting_calls(rep: Report, run: Path, stored: Path, n: str, keys: dict) 
             ours[column], theirs[column] = c[f"standing__{short}"], s[column]
         for form in FORMS[line]:
             name = f"flips_buying_less_selling_{form}"
-            ours[name], theirs[name] = c.get(f"count__{form}"), s[name]
+            theirs[name] = s[name]
+            if f"count__{form}" in c:                  # where it is not, `values` names it as absent
+                ours[name] = c[f"count__{form}"]
         o = origins.get(key)
+        if o is None and s["origin_position_on_tape"] is not None:
+            unmade.append(s["call_line"])
+            rep.differ("fitting calls", line, c["tick"], f"call {key}", "origin", None, s["origin_position_on_tape"])
         if o is not None:
             ours.update(no_way_out_read=o["no_way_out_read"], origin_position_on_tape=o["origin_position"])
             theirs.update(no_way_out_read=s["no_way_out_read"] or "", origin_position_on_tape=s["origin_position_on_tape"])
@@ -403,11 +461,12 @@ def the_fitting_calls(rep: Report, run: Path, stored: Path, n: str, keys: dict) 
             theirs.update({COUNT_MEMBER: v, "origin_line20": s["origin_line20"], **{m: s[m] for m in SIZES}})
             if o["no_way_out_read"] == "":
                 ours["b1_position_on_tape"], theirs["b1_position_on_tape"] = b1.get(key), s["b1_position_on_tape"]
-        values += rep.values("fitting calls", line, c["tick"], f"call {key}", ours, theirs, tuple(ours)) + 1
+        values += rep.values("fitting calls", line, c["tick"], f"call {key}", ours, theirs, tuple(theirs)) + 1
     for number in sorted(with_a_tick - met):
         rep.differ("fitting calls", at[number]["line"], at[number]["tick_position_on_tape"], f"stored call {number}", "row",
                    None, "stored")
-    rep.said("fitting calls", made=len(made), stored_with_a_tick=len(with_a_tick), values_compared=values)
+    rep.said("fitting calls", made=len(made), stored_with_a_tick=len(with_a_tick), values_compared=values,
+             calls_whose_origin_was_not_made=unmade)
 
 
 def the_trades(rep: Report, run: Path, stored_trades: Path, keys: dict) -> None:
@@ -443,7 +502,7 @@ def the_trades(rep: Report, run: Path, stored_trades: Path, keys: dict) -> None:
         if len(a) != len(b):
             rep.differ("trades", "stacks", None, "headers", "stacks", len(a), len(b))
         for k, (x, y) in enumerate(zip(a, b)):
-            counted += rep.values("trades", "stacks", None, f"stack {k}", x, y, COUNTS)
+            counted += rep.values("trades", "stacks", None, f"stack {k}", x, y, COUNT_NAMES)
     else:
         not_compared.append(f"each stack's counts: a header is missing ({[str(p) for p in headers if not p.exists()]})")
     rep.said("trades", made=len(made), stored=len(theirs), values_compared=values, counts_of_stacks_compared=counted,
@@ -489,13 +548,16 @@ def main(argv=None) -> int:
     keys = the_calls(rep, run, stored, n, CALL_COLUMNS)
     lines, kinds = the_lines(rep, run, stored, n, keys, LINE_COLUMNS)
     the_closes(rep, run, stored, n, keys, lines, kinds, CLOSE_COLUMNS)
-    the_reads_and_values(rep, run, stored, n)
+    the_hand_over(rep, run, n)
+    the_reads_and_values(rep, run, stored, n, day)
     the_humps(rep, run, stored, n)
     the_starts(rep, run, stored, n)
     the_fitting_calls(rep, run, stored, n, keys)
     if args.stored_trades:
         the_trades(rep, run, Path(args.stored_trades), keys)
     rep.finish()
+    not_compared = [f"{p.name}: no stored reads of the flow over 300 seconds"
+                    for p in sorted(run.glob(f"real-time-inside-reads-{FLOW_LINE}-{n}.parquet"))]
     out.mkdir(parents=True, exist_ok=True)
     (out / "key-map.json").write_text(json.dumps({str(k): v for k, v in keys.items()}) + "\n")
     with open(out / "differences.jsonl", "x", encoding="utf8") as f:
@@ -504,9 +566,10 @@ def main(argv=None) -> int:
     (out / "compare.json").write_text(json.dumps(dict(trade_day=day.isoformat(), run=str(run.resolve()),
                                                      stored=str(stored.resolve()), sections=rep.sections,
                                                      the_run_stopped=header.get("stop"),
-                                                     differences=len(rep.differences), first_difference_of_each_line=rep.first),
+                                                     differences=len(rep.differences), first_difference=rep.overall,
+                                                     first_difference_of_each_line=rep.first, not_compared=not_compared),
                                                 indent=1, default=str) + "\n")
-    print(json.dumps({s: {k: v for k, v in f.items() if not k.startswith("not_made")} for s, f in rep.sections.items()}))
+    print(json.dumps(dict(sections=rep.sections, not_compared=not_compared)))
     if "stop" in header:
         print(f"THE RUN STOPPED: what is compared is not a whole run: {header['stop']}")
     print(f"differences: {len(rep.differences)}")

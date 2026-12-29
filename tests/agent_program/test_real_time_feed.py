@@ -9,6 +9,8 @@ import datetime as dt
 import json
 import os
 import resource
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -135,10 +137,10 @@ def go_folder(tmp_path: Path) -> Path:
     return folder
 
 
-def write_go(path: Path, runs: dict, day: dt.date = TRADE_DAY, **more) -> Path:
+def write_go(path: Path, runs: dict, day: dt.date = TRADE_DAY, given_by: str = "a check of the build", **more) -> Path:
     from_ns, to_ns = trade_day_bounds(day)
     path.write_text(json.dumps(dict(
-        go_id=f"a-check-of-the-real-time-feed-{DAY}", given_by="a check of the build", his_words="none: a check's go",
+        go_id=f"a-check-of-the-real-time-feed-{DAY}", given_by=given_by, his_words="none: a check's go",
         given_at="2026-12-27", runs_allowed_by_mode=runs, **more,
         allows=dict(program=feed.PROGRAM, trade_day=day.isoformat(), stretch=dict(from_ns=from_ns, to_ns=to_ns),
                     answers=False))))
@@ -163,6 +165,58 @@ def test_18_a_go_whose_runs_are_used_up(tmp_path, capsys, wall, rows_of_the_day)
     said(f"the first run of the go ran in {time.monotonic() - began:.1f} s and is recorded")
     refused(capsys, args(wall, tmp_path / "out2", "the-book-alone", rows_of_the_day, go=go, platform=PLATFORM), "allows 1 run")
     assert runs.read_text().splitlines() == lines and not (tmp_path / "out2").exists()
+    copy = go.parent / "go-under-another-name.json"    # B-1 (i): the used go copied under another name in its folder
+    shutil.copy(go, copy)
+    refused(capsys, args(wall, tmp_path / "out3", "the-book-alone", rows_of_the_day, go=copy, platform=PLATFORM), "allows 1 run")
+    assert not (go.parent / (copy.name + ".runs.jsonl")).exists() and not (tmp_path / "out3").exists()
+    assert runs.read_text().splitlines() == lines
+    said("(B-1) the used go copied under another name is refused and writes no record")
+
+
+def git(tree: Path, *words) -> None:
+    subprocess.run(["git", "-C", str(tree), "-c", "user.name=a check", "-c", "user.email=check@localhost",
+                    "-c", "commit.gpgsign=false", *words], check=True, capture_output=True,
+                   env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+
+
+def test_b1_b2_a_go_that_is_no_checks_is_held_to_git(tmp_path):
+    """Only the go file is read (`read_run_go`): no row is read and no trader is built."""
+    tree = tmp_path / "tree"                           # the check's own scratch work tree
+    folder = tree / "paper-trading" / "go"
+    folder.mkdir(parents=True)
+    by = "the build's check of the pin, not a go"
+    stacks = tmp_path / "stacks.json"
+    stacks.write_text("[]")
+
+    def read(path: Path, mode: str = "the-book-alone") -> dict:
+        return feed.read_run_go(PLATFORM, path, TRADE_DAY, FROM_NS, TO_NS, mode)
+
+    plain = write_go(folder / "plain.json", {"the-book-alone": 1}, given_by=by)
+    with pytest.raises(feed.Stop, match="tracked there and equal"):          # no git work tree
+        read(plain)
+    git(tree, "init", "-q")
+    git(tree, "commit", "-q", "--allow-empty", "-m", "empty")
+    with pytest.raises(feed.Stop, match="tracked there and equal"):          # untracked
+        read(plain)
+    unnamed = write_go(folder / "trader.json", {"with-the-trader": 1}, given_by=by)
+    named = write_go(folder / "trader-named.json", {"with-the-trader": 1}, given_by=by,
+                     stacks_file_sha256=feed.sha256(stacks))
+    lower = tree / "lower" / "paper-trading" / "go"
+    lower.mkdir(parents=True)
+    below = write_go(lower / "plain.json", {"the-book-alone": 1}, given_by=by)
+    git(tree, "add", "-A")
+    git(tree, "commit", "-q", "-m", "the goes")
+    held = read(plain)
+    assert held["allowed"] == 1 and held["committed"]["path"] == "paper-trading/go/plain.json"
+    with pytest.raises(feed.Stop, match="tracked there and equal"):          # a folder of the name, not the tree's own
+        read(below)
+    with pytest.raises(feed.Stop, match="names no file of stacks"):          # B-2
+        read(unnamed, "with-the-trader")
+    assert read(named, "with-the-trader")["stacks_file_sha256"] == feed.sha256(stacks)
+    plain.write_text(plain.read_text() + "\n")
+    with pytest.raises(feed.Stop, match="tracked there and equal"):          # changed after its commit
+        read(plain)
+    said("(B-1, B-2) a go that is no check's is read only as HEAD holds it; a trader's go names its file of stacks")
 
 
 def test_20_the_hand_over_equals_what_the_walk_lays_from_the_placed_layers(tmp_path, wall):
@@ -338,3 +392,87 @@ def test_b1_b2_b5_b6_the_compares_difference_paths_on_real_differences(tmp_path)
     doubled = [d for d in found2 if d["column"] == "row made twice"]
     assert len(doubled) == 1 and doubled[0]["section"] == "stack-lines" and len(found2) == len(found) + 1
     said(f"(B5) a row written twice is one difference more: {len(found2)} against {len(found)}")
+    held_to_the_new_sections(tmp_path, header, doc, found, doc2, out)
+
+
+KEY_OF_A_LINE = "counted_case_of_the_lists_second_thing_on_this_line_at_or_before_it"
+KEY_OF_ANY = "counted_case_of_the_lists_second_thing_of_any_line_at_or_before_it"
+
+
+def attached_as_the_rule_says(differences: list, counted: dict) -> None:
+    cases = [(p, name) for case in counted.values() for name, p, _ in case]
+    for d in differences:
+        named = d["line"] in ("line20", "line60", "flow300")
+        before = [] if d["tick"] is None else [p for p, n in cases if d["tick"] >= p and (not named or n == d["line"])]
+        got = d.get(KEY_OF_A_LINE if named else KEY_OF_ANY)
+        assert (got if named or got is None else got["position"]) == (min(before) if before else None), d
+        assert (KEY_OF_ANY if named else KEY_OF_A_LINE) not in d, d
+
+
+def held_to_the_new_sections(tmp_path, header: dict, doc: dict, found: list, doc2: dict, out: list) -> None:
+    """B-3, B-4, B-5, B-7 on the run of the test above and on scratch copies of it."""
+    run = tmp_path / "run"
+    ticked = [d["tick"] for d in found if d["tick"] is not None]
+    assert doc["first_difference"]["tick"] == min(ticked)                                           # B-4
+    counted = header["counts"]["the_second_thing"]
+    attached_as_the_rule_says(found, counted)
+    first = min(found, key=lambda d: (d["tick"] is None, d["tick"] or 0))
+    # the compare's own rule on the run's real differences, handed one case at the place of the first of them
+    report = compare.Report({"c": [("line20", first["tick"], first["tick"])]})
+    report.differences = [{k: v for k, v in d.items() if not k.startswith("counted_case")} for d in found]
+    report.finish()
+    attached_as_the_rule_says(report.differences, report.counted)
+    unnamed = sum(KEY_OF_ANY in d for d in report.differences)
+    assert unnamed
+    rows = sum(header["given"].values())
+    assert doc["sections"]["when handed"] == dict(doc["sections"]["when handed"], rows_held=rows, differences=0)  # B-5
+    assert doc2["sections"]["when handed"]["rows_held"] == rows + 1
+    assert (run / f"real-time-inside-reads-flow300-{DAY}.parquet").exists()                          # B-3
+    assert any(f"reads-flow300-{DAY}" in said_ for said_ in doc["not_compared"])
+    assert doc["sections"]["stack-closes"]["not_made_columns"] == []                                 # B-7
+    # the sided trades left out of this run are stored ticks with no made value, and only they are
+    assert all(sorted(doc["sections"][f"values {n}"]["stored_ticks_with_no_made_value"]) == sorted(out) for n in ("line20", "line60"))
+    assert doc["sections"]["fitting calls"]["columns_absent_from_a_row"] == {}
+
+    copy, held = tmp_path / "short", tmp_path / "stored"
+    copy.mkdir(), held.mkdir()
+    keys = json.loads((tmp_path / "compare" / "key-map.json").read_text())
+    values = f"real-time-inside-values-{DAY}.parquet"
+    calls = f"real-time-inside-calls-{DAY}.parquet"
+    origins = f"real-time-inside-calls-at-the-origin-{DAY}.parquet"
+    left_out = {}
+    for path in run.iterdir():
+        if path.name == values:                        # one real row of the made values left out
+            t = pq.read_table(path)
+            left_out["tick"] = t.column("position_on_tape")[0].as_py()
+            pq.write_table(t.slice(1), copy / path.name)
+        elif path.name == calls:                       # one made column left out
+            t = pq.read_table(path)
+            pq.write_table(t.drop_columns(["count__the_mean_of_the_four_at_0_9"]), copy / path.name)
+        elif path.name == origins:                     # one real origin of a matched call left out
+            t = pq.read_table(path)
+            k = next(i for i, key in enumerate(t.column("key").to_pylist()) if str(key) in keys)
+            left_out["call"] = keys[str(t.column("key")[k].as_py())]
+            pq.write_table(pa.concat_tables([t.slice(0, k), t.slice(k + 1)]), copy / path.name)
+        else:
+            (copy / path.name).symlink_to(path)
+    closes = f"stack-closes-{DAY}.parquet"
+    for path in ROWS.iterdir():
+        if path.name == closes:                        # one stored column of its own again, under another name
+            t = pq.read_table(path)
+            pq.write_table(t.append_column("way_again", t.column("way")), held / path.name)
+        else:
+            (held / path.name).symlink_to(path.resolve())
+    assert compare.main(["--run", str(copy), "--stored", str(held), "--out", str(tmp_path / "compare-short")]) == 0
+    doc3 = json.loads((tmp_path / "compare-short" / "compare.json").read_text())
+    sections = doc3["sections"]
+    assert sections["stack-closes"]["not_made_columns"] == ["way_again"]
+    assert all(sorted(sections[f"values {n}"]["stored_ticks_with_no_made_value"]) == sorted([*out, left_out["tick"]])
+               for n in ("line20", "line60"))
+    assert left_out["call"] in sections["fitting calls"]["calls_whose_origin_was_not_made"]
+    absent = sections["fitting calls"]["columns_absent_from_a_row"]
+    assert list(absent) == ["flips_buying_less_selling_the_mean_of_the_four_at_0_9"] and absent[list(absent)[0]]["made"] > 0
+    said(f"(B-3, B-4, B-5, B-7) first difference at tick {doc['first_difference']['tick']}; counted (c) {len(counted['c'])}, "
+         f"(d) {len(counted['d'])} on this run; with one case handed to the compare's rule, {unnamed} differences of no named "
+         f"line carry it; rows held to when they were handed {rows}; a stored column, a stored tick, an origin and an absent "
+         "column are each named")

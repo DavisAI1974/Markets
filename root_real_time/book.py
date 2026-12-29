@@ -12,7 +12,9 @@ BOOK_COLUMNS = ("position_on_tape", "action", "side", "best_bid", "best_ask", "b
                 "left_line_size_before", "left_line_size_after", "bid_total_size", "ask_total_size", "bid_levels",
                 "ask_levels")
 NONE = -1                                              # an empty whole number of a row
-QUOTE, THREE = LEVELS.index(1), LEVELS.index(3)        # the two readings the pieces read, of the program's level counts
+# the two readings made here, at the quote and over the best 3 levels, of the program's level counts; `wide.py` makes those
+# over 2, 5 and 10 levels and of the whole book
+QUOTE, THREE = LEVELS.index(1), LEVELS.index(3)
 
 
 def _whole(value) -> int:

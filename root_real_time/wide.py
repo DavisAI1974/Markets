@@ -5,12 +5,14 @@ Everything is carried: nothing walks back over the rows, the prints or the calls
 member a line does not hold is said by the stored program's word for that (NOT_HERE); a stored empty cell by EMPTY.
 The door feeds it at each step; a call's words are made for every call, of any kind, at its origin."""
 from bisect import bisect_left, bisect_right
+from sys import intern
 
+from .errors import RealTimeRootError
 from .lines import Line
 from .members import _sign, side as on_side
-from .names import (BACK_OF, BACK_OF_NOT_CLOSED, EMPTY, EXTREME, FLOW_SECONDS, HALT_EASTERN, HOLD_STATES,
-                    LEVEL_WORDS, LEVELS, LOW_IS, NO_LOW_LINE, NO_LOW_OPENING, NOT_HERE, NS_PER_SECOND, OPEN_EASTERN,
-                    STANDS, TO, WITH)
+from .names import (A_TRADE, AT_THE_ORIGIN_WORDS, BACK_OF, BACK_OF_NOT_CLOSED, EMPTY, EXTREME, FLOW_SECONDS,
+                    HALT_EASTERN, HOLD_STATES, LEAVING, LEVEL_WORDS, LEVELS, LOW_IS, NO_LIFE, NO_LOW_LINE, NO_LOW_OPENING,
+                    NONE_YET, NOT_HERE, NS_PER_SECOND, OPEN_EASTERN, STANDS, TO, WITH)
 
 LINES_OF = ("line20", "line60")
 # held by the table of starts alone
@@ -36,7 +38,8 @@ BOTH = ("origin_own_quote_steps_from_the_bail_level", "origin_other_quote_steps_
         *(f"origin_{name}" for name in BOOK_NAMES + LINE_NAMES), "later_extreme_so_far",
         "start_steps_from_the_trade_days_first_print", "origin_hold_state")
 WIDE = STARTS_ONLY + CALLS_ONLY + BOTH
-assert all(k in LEVELS for k in SIZE_LEVELS)
+if not all(k in LEVELS for k in SIZE_LEVELS):
+    raise RealTimeRootError("the stored program's level counts do not hold the ones made here")
 
 
 def _truth(value) -> str:
@@ -156,7 +159,7 @@ class Wide:
                                                                         else LOW_IS[2])
             f = self.stay_first[low_at]
             why_no_low = NO_LOW_OPENING if f == 0 else None if sd * q[f - 1] > sd * q[f] else NO_LOW_LINE
-        call["wide"] = dict(p=len(q) - 1, began_by="trades leaving" if hump["leaving"] else "a trade", came_from=came_from,
+        call["wide"] = dict(p=len(q) - 1, began_by=LEAVING if hump["leaving"] else A_TRADE, came_from=came_from,
                             value=hump["value"], moved=moved, first=self.first[name], low_is=low_is, why_no_low=why_no_low)
 
     def closes(self, closes: list) -> None:
@@ -221,10 +224,10 @@ class Wide:
         words = self._so_far(sd, p)
         own, other = (bid, ask) if sd == 1 else (ask, bid)
         for name, quote in (("own", own), ("other", other)):
-            words[f"origin_{name}_quote_steps_from_the_bail_level"] = _sign(
+            words[intern(f"origin_{name}_quote_steps_from_the_bail_level")] = _sign(
                 None if quote is None or level is None else sd * quote - level)
         words["origin_line60"] = STANDS[on_side(d60, sd)]
-        words.update({f"origin_{name}": WITH[sd * state] for name, state in readings.items()})
+        words.update({intern(f"origin_{name}"): WITH[sd * state] for name, state in readings.items()})
         words["origin_hold_state"] = EMPTY
         if hold:
             q, last = self.prints.steps, len(self.prints.steps) - 1
@@ -238,22 +241,22 @@ class Wide:
         for line, value in zip(LINES_OF, (e20, d60)):
             call = self.calls.last(line)
             tail = dict.fromkeys(("is", "still_stands", "seen_at_its_tick", "began_by", "came_from", "is_a_flip"), EMPTY)
-            four, moved, first = "none yet", EMPTY, EMPTY
+            four, moved, first = NONE_YET, EMPTY, EMPTY
             if call is not None:
                 made = call["wide"]
                 with_ = call["sd"] * sd
                 stands = on_side(value, 1) == call["sd"]
                 tail.update({"is": WITH[with_], "still_stands": _truth(stands), "seen_at_its_tick": _truth(call["seen"]),
                              "began_by": made["began_by"], "came_from": made["came_from"], "is_a_flip": _truth(call["flip"])})
-                four = ("against the trade" if with_ == -1 else
+                four = (WITH[-1] if with_ == -1 else
                         "with the trade and still standing" if stands else "with the trade and gone")
                 if call["counts"] is not None:
                     moved = _sign(None if made["moved"] is None else sd * made["moved"])
                     first = WITH[made["first"] * sd]
-            words.update({f"{line}_last_call_{name}": word for name, word in tail.items()})
-            words[f"{line}_last_call_in_four_words"] = four
-            words[f"origin_{line}_steps_a_contract_moved_price_with_less_against"] = moved
-            words[f"origin_{line}_first_flip_is"] = first
+            words.update({intern(f"{line}_last_call_{name}"): word for name, word in tail.items()})
+            words[intern(f"{line}_last_call_in_four_words")] = four
+            words[intern(f"origin_{line}_steps_a_contract_moved_price_with_less_against")] = moved
+            words[intern(f"origin_{line}_first_flip_is")] = first
             if line == "line20":
                 words["line20_last_call_low_steps_from_the_bail_level"] = _sign(
                     None if call is None or call["level"] is None else sd * call["sd"] * call["level"] - start["level"])
@@ -277,7 +280,7 @@ class Wide:
         if b2 is not None and position > b2[0]:
             for name, now, then in (("own", bid if sd == 1 else ask, b2[1] if sd == 1 else b2[2]),
                                     ("other", ask if sd == 1 else bid, b2[2] if sd == 1 else b2[1])):
-                words[f"back_of_{name}_quote_steps_from_bail_2"] = _sign(
+                words[intern(f"back_of_{name}_quote_steps_from_bail_2")] = _sign(
                     None if now is None or then is None else sd * now - sd * then)
         return words
 
@@ -287,7 +290,7 @@ class Wide:
         own = bid if sd == 1 else ask
         words.update(other_kinds_at_this_print_side_and_bail_level=start["others"] or EMPTY,
                      low_level_at_the_event_end=self.low_level.get((start["low"], sd), EMPTY),
-                     life_at_the_quote=(EMPTY if apart else "no life at the quote" if own is not None and sd * own < level
+                     life_at_the_quote=(EMPTY if apart else AT_THE_ORIGIN_WORDS[NO_LIFE] if own is not None and sd * own < level
                                         else "life at the quote"),
                      the_first_second_after_the_open=("in the first second after 18:00"
                                                       if (t - self.opens) / NS_PER_SECOND < 1 else "after it"))

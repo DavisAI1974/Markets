@@ -18,7 +18,7 @@ OPENS = re.compile(r"(?<![\w.])open\(")
 TAKEN = {"root.calendar": {"NS_PER_SECOND", "OPEN_EASTERN", "HALT_EASTERN"},
          "root.crypto_ng_tick": {"BUY", "SELL", "TRADE"},
          "root.fitting_counts": {"EMPTY", "SIGN_WORDS", "BACK_OF_NOT_CLOSED"},
-         "root.fitting_walk": {"A_TRADE", "AT_ORIGIN", "FLIPS", "LEAVING", "NO_LIFE", "NOT_FLIPS", "NOT_HERE"},
+         "root.fitting_walk": {"A_TRADE", "AT_ORIGIN", "FLIPS", "LEAVING", "NO_LIFE", "NONE_YET", "NOT_FLIPS", "NOT_HERE"},
          "root.leg_renders": {"LINES"},
          "root.look_ahead": {"CLEAR", "LEVELS", "FLOW_SECONDS"},
          "root.stack_layers": {"AT_THE_ORIGIN_WORDS", "WAYS_AT_THE_ORIGIN"},

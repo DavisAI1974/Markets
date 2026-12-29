@@ -18,14 +18,18 @@ MODES: `the-book-alone` (no calculation); `facts-only` (no trader; every fact an
 the tick as the walk lays the three placed layers; needs a go).
 
 THE GO: a file in a folder named `go` under `paper-trading`, read by the platform's `read_go` for this program, trade day
-and stretch; beside it `runs_allowed_by_mode`, held here: one line a run in `<go file>.runs.jsonl`; where it names
-`stacks_file_sha256`, the file of stacks given must be that one. A go whose `given_by` begins "a check" runs only the book
-alone, on a build day. The rows are counted, the stretch checked and a file of stacks given is loaded BEFORE the go's run is
-recorded. Without a go only trade days 2023-10-03 and 2023-10-17 run, in the first two modes. Trade days 2023-10-18 and
+and stretch; beside it `runs_allowed_by_mode`, held here: one line a run in `<go file>.runs.jsonl`, and a go's runs of a
+mode are counted by its `go_id` over EVERY `*.runs.jsonl` of the go file's folder, whatever a file is named. Where it names
+`stacks_file_sha256`, the file of stacks given must be that one; in the mode with the trader it must name one. A go whose
+`given_by` begins "a check" runs only the book alone, on a build day. ANY OTHER GO IS HELD TO GIT: its file lies in the
+folder `paper-trading/go` of a git work tree, is tracked there and equals what that work tree's HEAD holds (one call,
+`git rev-parse`), and the run's header records the work tree, HEAD's commit, the path and the blob. The rows are counted,
+the stretch checked and a file of stacks given is loaded BEFORE the go's run is recorded. Without a go only trade days 2023-10-03 and 2023-10-17 run, in the first two modes. Trade days 2023-10-18 and
 2023-10-16 are refused with or without a go. Gross: no fee, fill or slippage.
 
 A STOP IN THE MIDDLE OF A RUN (a book row that does not hold, a row out of place, a stop of the trader) writes the facts
-made so far and a header that names the stop and its place, with `whole_run` false; the exit code is 1.
+made so far and a header that names the stop and its place, with `whole_run` false; the exit code is 1. So does a failure
+while the facts are written: the header names it and the files that were written.
 """
 from __future__ import annotations
 
@@ -34,8 +38,10 @@ import datetime as dt
 import fcntl
 import hashlib
 import json
+import os
 import re
 import resource
+import subprocess
 import sys
 import time
 import traceback
@@ -108,6 +114,25 @@ def go_folder_holds(path) -> bool:
     return folder.name == "go" and folder.parent.name == "paper-trading"
 
 
+def committed_go(path: Path, raw: bytes) -> dict:
+    """Where git holds this go file: it lies in `paper-trading/go` of a work tree, and what HEAD holds there is these very
+    bytes. One `git` call; stops otherwise."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    done = subprocess.run(["git", "-C", str(path.parent), "rev-parse", "--show-toplevel", "HEAD", f"HEAD:./{path.name}"],
+                          capture_output=True, text=True, env=env)
+    refusal = (f"refused: the go file {path} is no check's, so it must lie in the folder `paper-trading/go` of a git work "
+               "tree, tracked there and equal to what HEAD holds")
+    if done.returncode != 0:
+        raise Stop(f"{refusal} (git said: {' '.join(done.stderr.split())})")
+    tree, head, blob = done.stdout.splitlines()
+    if path.parent != Path(tree).resolve() / "paper-trading" / "go":
+        raise Stop(f"{refusal} (its work tree is {tree})")
+    if hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest() != blob:
+        raise Stop(f"{refusal} (the file differs from what HEAD {head} holds)")
+    return dict(work_tree=tree, head=head, path=f"paper-trading/go/{path.name}", blob=blob)
+
+
 def read_run_go(platform, path, day: dt.date, from_ns: int, to_ns: int, mode: str) -> dict:
     """The go read by the platform's own `read_go` for this program, trade day and stretch, and its runs of this mode."""
     if not go_folder_holds(path):
@@ -133,25 +158,34 @@ def read_run_go(platform, path, day: dt.date, from_ns: int, to_ns: int, mode: st
     if check and day not in BUILD_DAYS:
         raise Stop(f"refused: the go {go['go_id']!r} is a check's: it opens only the build days "
                    f"{[d.isoformat() for d in BUILD_DAYS]}")
+    committed = None if check else committed_go(Path(path).resolve(), raw)
     named = doc.get("stacks_file_sha256")
     if named is not None and not (isinstance(named, str) and re.fullmatch(r"[0-9a-f]{64}", named)):
         raise Stop(f"the go {go['go_id']!r}: stacks_file_sha256 is a sha256 in lower case hex")
-    return dict(go, allowed=runs[mode], stacks_file_sha256=named)
+    if mode == MODES[2] and named is None:
+        raise Stop(f"refused: the go {go['go_id']!r} names no file of stacks: a go of {mode!r} names its file")
+    return dict(go, allowed=runs[mode], stacks_file_sha256=named, committed=committed)
 
 
 def take_a_run(go: dict, mode: str, out: Path) -> None:
     """One line appended to `<go file>.runs.jsonl` before any row is read; refused, writing nothing, when the go's runs of
-    this mode are used up."""
-    path = Path(go["file"] + ".runs.jsonl")
-    with open(path, "a+", encoding="utf8") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        f.seek(0)
-        used = [json.loads(line) for line in f.read().splitlines() if line.strip()]
-        n = sum(1 for r in used if r["go_id"] == go["go_id"] and r["mode"] == mode)
+    this mode, counted over every record of runs in the go file's folder, are used up. The folder itself is locked."""
+    path = Path(go["file"]).resolve()
+    record = path.parent / (path.name + ".runs.jsonl")
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        used = [json.loads(line) for held in sorted(path.parent.glob("*.runs.jsonl"))
+                for line in held.read_text(encoding="utf8").splitlines() if line.strip()]
+        n = sum(1 for r in used if r.get("go_id") == go["go_id"] and r.get("mode") == mode)
         if n >= go["allowed"]:
-            raise Stop(f"refused: the go {go['go_id']!r} allows {go['allowed']} run(s) of {mode!r} and {n} are recorded in {path}")
-        f.write(json.dumps(dict(go_id=go["go_id"], go_file_sha256=go["sha256"], mode=mode,
-                                utc_start=dt.datetime.now(dt.timezone.utc).isoformat(), out=str(out.resolve()))) + "\n")
+            raise Stop(f"refused: the go {go['go_id']!r} allows {go['allowed']} run(s) of {mode!r} and {n} are recorded in "
+                       f"the folder {path.parent}")
+        with open(record, "a", encoding="utf8") as f:
+            f.write(json.dumps(dict(go_id=go["go_id"], go_file_sha256=go["sha256"], mode=mode,
+                                    utc_start=dt.datetime.now(dt.timezone.utc).isoformat(), out=str(out.resolve()))) + "\n")
+    finally:
+        os.close(folder)
 
 
 def stored_rows(rows: Path, day: dt.date):
@@ -264,7 +298,7 @@ def inside(real, values: dict) -> dict:
     """{kind: (rows, the columns)} of what was made inside, each row with the place on the tape it was made at (empty: a
     read, or a hump, of trades leaving after the trade day's last tick)."""
     out = {}
-    for name, own in real.lines.items():
+    for name, own in (*real.lines.items(), (real.wide.flow.name, real.wide.flow)):
         out[f"reads-{name}"] = ([dict(r, given_at_position_on_tape=r["seen"]) for r in own.reads],
                                 ("moment", "trade", "left", "bought", "sold", "flow", "nothing_traded", "position", "seen"))
     out["values"] = ([dict(position_on_tape=p, line20=a, line60=b, given_at_position_on_tape=p)
@@ -280,8 +314,8 @@ def inside(real, values: dict) -> dict:
         if s["origin_position"] is not None:
             origins.append(dict(number=s["number"], no_start=s["no_start"], origin_position=s["origin_position"],
                                 origin_received=s["origin_received"], given_at_position_on_tape=s["origin_position"],
-                                **{f"word__{m}": v for m, v in s.get("words", {}).items()},
-                                **{f"value__{m}": v for m, v in s.get("values", {}).items()}))
+                                **{sys.intern(f"word__{m}"): v for m, v in s.get("words", {}).items()},
+                                **{sys.intern(f"value__{m}"): v for m, v in s.get("values", {}).items()}))
     out["starts"] = (starts, ("number", "prefix", "kind", "sd", "level", "print", "print_position", "print_received"))
     out["starts-at-the-origin"] = (origins, ("number", "no_start", "origin_position", "origin_received"))
     at_tick, at_origin = [], []
@@ -297,8 +331,8 @@ def inside(real, values: dict) -> dict:
                 row = dict(key=c["key"], line=c["line"], hump=c["hump"], origin_position=c["origin_position"],
                            origin_received=c["origin_received"], no_way_out_read=c["no_way_out_read"], broke=c["broke"],
                            given_at_position_on_tape=c["origin_position"])
-                row.update({f"word__{m}": v for m, v in c.get("words", {}).items()})
-                row.update({f"value__{m}": v for m, v in c.get("values", {}).items()})
+                row.update({sys.intern(f"word__{m}"): v for m, v in c.get("words", {}).items()})
+                row.update({sys.intern(f"value__{m}"): v for m, v in c.get("values", {}).items()})
                 at_origin.append(row)
     out["calls"] = (at_tick, ("key", "line", "hump", "sd", "flip", "tick", "level", "seen_at_its_tick"))
     out["calls-at-the-origin"] = (at_origin, ("key", "line", "hump", "origin_position", "origin_received", "no_way_out_read",
@@ -308,13 +342,21 @@ def inside(real, values: dict) -> dict:
     return out
 
 
-def write_facts(out: Path, day: dt.date, feed: Feed) -> None:
+def write_facts(out: Path, day: dt.date, feed: Feed, written: list) -> None:
+    """Writes every fact and what was made inside; the name of each file goes into `written` once it stands. The rows of a
+    layer are let go as soon as their file is written."""
     n = f"{day:%Y%m%d}"
+
+    def write(kind: str, rows: list, columns) -> None:
+        name = f"real-time-{kind}-{n}.parquet"
+        _write(out / name, rows, columns)
+        written.append(name)
+
     for layer, columns in GIVEN:
-        _write(out / f"real-time-{layer}-{n}.parquet", feed.given[layer], [*columns, "given_at_position_on_tape"])
+        write(layer, feed.given[layer], [*columns, "given_at_position_on_tape"])
+        feed.given[layer] = []
     for kind, (rows, first) in inside(feed.real, feed.values).items():
-        _write(out / f"real-time-inside-{kind}-{n}.parquet", rows,
-               _columns_of(rows, (*first, "given_at_position_on_tape")))
+        write(f"inside-{kind}", rows, _columns_of(rows, (*first, "given_at_position_on_tape")))
 
 
 def counts(real) -> dict:
@@ -434,7 +476,9 @@ def main(argv=None) -> int:
                   package={p.name: sha256(p) for p in sorted(PACKAGE.glob("*.py"))}, trade_day=day.isoformat(),
                   rows_folder=str(rows.resolve()), folder_files={p.name: sha256(p) for p in files}, mode=args.mode,
                   from_ns=args.from_ns, to_ns=args.to_ns,
-                  go=NO_GO if go is None else dict(go_id=go["go_id"], sha256=go["sha256"]), rows_in_the_files=total)
+                  go=NO_GO if go is None else dict(go_id=go["go_id"], sha256=go["sha256"],
+                                                   **({"committed": go["committed"]} if go["committed"] else {})),
+                  rows_in_the_files=total)
     if args.mode == "the-book-alone":
         header.update(book_alone(rows, day))
         status = 1 if header["first_row_that_differs"] else 0
@@ -459,10 +503,17 @@ def main(argv=None) -> int:
                 walk.close()
         header["whole_run"] = "stop" not in header
         if feed is not None:
-            write_facts(out, day, feed)
+            given, written = {layer: len(feed.given[layer]) for layer, _ in GIVEN}, []
+            try:
+                write_facts(out, day, feed, written)
+            except Exception as e:                         # the header still stands, and names the stop and what was written
+                traceback.print_exc()
+                failed = dict(stop_of(e, feed), while_the_facts_were_written=True)
+                header["stop_while_writing" if "stop" in header else "stop"] = failed
+                header["whole_run"] = False
             header.update(seat=feed.seat_said, book_seat=feed.real.book.seated, rows_walked_of_the_trade_day=feed.ticks,
                           rows_walked_outside_it=feed.outside, warm_ticks_of_the_walk=walk.warm_ticks,
-                          given={layer: len(feed.given[layer]) for layer, _ in GIVEN}, counts=counts(feed.real))
+                          given=given, facts_written=written, counts=counts(feed.real))
         status = 0 if header["whole_run"] else 1
     header.update(seconds=round(time.time() - began, 3),
                   memory_at_most_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1))

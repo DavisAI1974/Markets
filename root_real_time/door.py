@@ -20,6 +20,9 @@ COLUMNS = ("position_on_tape", "received_time_ns", "exchange_event", "ends_excha
            "ask_total_size", "bid_levels", "ask_levels")
 STARTS_TABLE, CALLS_TABLE = 0, 1                       # `table` of a line in the stack lines
 MEMBERS = TEN + WIDE + OF_THE_FORMS                    # the members of a line of the stack lines, each its own column `m__`
+# (column, name) of a line of the stack lines, made once: every row handed shares these column names, none makes its own
+_AT_THE_ORIGIN_COLUMNS = tuple((f"at_the_origin__{x}", x) for x in WAYS)
+_MEMBER_COLUMNS = tuple((f"m__{name}", name) for name in MEMBERS)
 
 
 def _empty(value) -> bool:
@@ -121,6 +124,9 @@ class RealTimeRoot:
                     self.counted["d"].append((name, position, t))
 
         self.wide.read(t, position, sided)
+        # (c) or (d) of the flow over 300 seconds, counted as the two lines' are, under its own name
+        if is_print and self.wide.flow.last_leaving == t:
+            self.counted["c" if sided else "d"].append((self.wide.flow.name, position, t))
         if is_print:
             held = len(self.starts)
             self._print(len(self.prints.steps) - 1, steps, position, t)
@@ -178,8 +184,8 @@ class RealTimeRoot:
                "dipole_at_the_origin": STANDS[on_side(d60, sd)], "origin_position_on_tape": position, "origin_received_ns": t,
                "origin_own_quote_steps": None if own is None else sd * own,
                "origin_other_quote_steps": None if other is None else sd * other}
-        row.update({f"at_the_origin__{x}": closed.get(x) for x in WAYS})
-        row.update({f"m__{name}": words[name] for name in MEMBERS})
+        row.update({column: closed.get(x) for column, x in _AT_THE_ORIGIN_COLUMNS})
+        row.update({column: words[name] for column, name in _MEMBER_COLUMNS})
         return row
 
     def _to_the_ways(self, table: int, key: int, sd: int, carried, d60, bid, ask) -> dict:
@@ -228,6 +234,7 @@ class RealTimeRoot:
             prints = (self.prints.times, self.prints.positions)
             for own in self.lines.values():
                 own.leaving_before(until, None, prints)
+            self.wide.leaving_before(until, None)      # the flow over 300 seconds: its reads are written beside theirs
         self.ended = True
         self.tallies["ways_open_at_the_end"] = self.ways.still_open()
         return {"stack-lines": [], "stack-calls": [], "stack-closes": []}

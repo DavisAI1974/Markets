@@ -2,6 +2,8 @@
 `root.swing_fitting.the_starts`, `the_calls` and `_look_ahead_at`, `root.fitting_counts.calls_table` and
 `root.swing_trades`, forward. A member a table does not hold is said by the stored program's word for that. Each is given
 as its words (handed); the values of the ten are kept inside too."""
+from sys import intern
+
 from .names import EMPTY, FORMS, MEAN, NOT_HERE, SIGN_WORDS, STANDS, TURN_LINES, WITH
 
 DIPOLE_WITH = "dipole_with_at_the_origin"
@@ -46,7 +48,7 @@ def _of_the_forms(words: dict, values: dict, family: str, counts, turn: int) -> 
     """One family over every form: the count of that form in `counts` times `turn` (`counts` None: the count is not
     there), its word by its sign (a fraction's sign is its numerator's). The values of the members among the ten are kept."""
     for form in FORMS:
-        name = family.format(form)
+        name = intern(family.format(form))             # one string for a column's name, however many lines hold it
         words[name] = _sign(None if counts is None else turn * counts[form].numerator)
         if name in TEN:
             values[name] = None if counts is None else turn * counts[form]
