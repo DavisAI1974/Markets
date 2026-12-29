@@ -15,16 +15,17 @@ NEVER = ("pyarrow", "pandas", "pathlib", "os", "io", "glob", "shutil", "gzip", "
 WORDS = ("DBNStore", "read_week", "TapeFolder", ".ticks(", "tape.ticks", ".records", "dbn.zst", "parquet", "pyarrow",
          "read_table", "stored_row_files", "glob", "Path", "read_text", "read_bytes")
 OPENS = re.compile(r"(?<![\w.])open\(")
-TAKEN = {"root.calendar": {"NS_PER_SECOND"},
+TAKEN = {"root.calendar": {"NS_PER_SECOND", "OPEN_EASTERN", "HALT_EASTERN"},
          "root.crypto_ng_tick": {"BUY", "SELL", "TRADE"},
-         "root.fitting_counts": {"EMPTY", "SIGN_WORDS"},
+         "root.fitting_counts": {"EMPTY", "SIGN_WORDS", "BACK_OF_NOT_CLOSED"},
          "root.fitting_walk": {"A_TRADE", "AT_ORIGIN", "FLIPS", "LEAVING", "NO_LIFE", "NOT_FLIPS", "NOT_HERE"},
          "root.leg_renders": {"LINES"},
-         "root.look_ahead": {"CLEAR", "LEVELS"},
+         "root.look_ahead": {"CLEAR", "LEVELS", "FLOW_SECONDS"},
          "root.stack_layers": {"AT_THE_ORIGIN_WORDS", "WAYS_AT_THE_ORIGIN"},
          "root.swing_bails": {"STANDS"},
-         "root.swing_fitting": {"FIGURES", "FORMS", "MEAN", "NO_LOW", "NOT_SEEN", "WITH"},
-         "root.swing_lows": {"STEP_UNIT"},
+         "root.swing_fitting": {"FIGURES", "FORMS", "MEAN", "NO_LOW", "NOT_SEEN", "WITH", "BACK_OF", "EXTREME", "HOLD_STATES",
+                               "LOW_IS", "TO"},
+         "root.swing_lows": {"STEP_UNIT", "LEVEL_WORDS", "NO_LOW", "NO_LOW_OPENING"},
          "root.swing_trades": {"KINDS", "NO_START", "ORDER", "OUT_NAMES"},
          "root.swing_turns": {"LINES"}}
 OURS = {p.name if p.is_dir() else p.stem for p in REPO.iterdir()

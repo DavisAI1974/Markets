@@ -11,6 +11,7 @@ from .names import BUY, CLEAR, FLIPS, KINDS, NOT_FLIPS, SELL, STANDS, STEP_UNIT,
 from .prints import Prints
 from .starts import Starts
 from .ways import WAYS, Carried, Ways
+from .wide import WIDE, Wide
 
 # the columns of section 0 of the list (the four check columns of the book among them)
 COLUMNS = ("position_on_tape", "received_time_ns", "exchange_event", "ends_exchange_event", "action", "side", "size",
@@ -40,6 +41,7 @@ class RealTimeRoot:
         self.starts = []                               # every start and every line that is no start, by its number
         self.calls = Calls()
         self.ways = Ways(self.prints)
+        self.wide = Wide(self.sided, self.prints, self.book, self.lines, self.calls, self.closes)
         self._humps_called = {name: 0 for name in NAMES}
         self._waiting = []                             # the starts of the exchange event now open
         self._waiting_calls = []                       # its calls
@@ -55,7 +57,7 @@ class RealTimeRoot:
         of the first stored row; None where they begin at the cleared book. Before the first row."""
         if self.book.rows:
             raise RealTimeRootError("the book is seated before its first row")
-        self.book = Book(picture)
+        self.book = self.wide.book = Book(picture)
 
     def outside(self, row: dict) -> None:
         """A stored row that is not of the trade day: for the book alone, nothing is calculated on it."""
@@ -102,6 +104,7 @@ class RealTimeRoot:
         prints = (self.prints.times, self.prints.positions)
         for name, own in self.lines.items():
             own.leaving_before(t, position, prints)
+        self.wide.leaving_before(t, position)
         if sided:
             for name, own in self.lines.items():
                 if own.last_leaving == t:              # (c): the leaving was read at an earlier tick of this nanosecond
@@ -116,11 +119,17 @@ class RealTimeRoot:
                 if is_print and own.last_leaving == t:  # (d): a print with no side where trades leaving are read
                     self.counted["d"].append((name, position, t))
 
+        self.wide.read(t, position, sided)
         if is_print:
+            held = len(self.starts)
             self._print(len(self.prints.steps) - 1, steps, position, t)
+            self.wide.print_row(steps, bid, ask, self.starts[held:], self.walk.earliest)
         calls = self._the_calls(position, t, steps)       # the calls first: one at an origin's own tick is its last call
         closes = self.ways.tick(is_print, position, t, on_side(self.lines["line20"].value, 1),
                                 on_side(self.lines["line60"].value, 1), bool(row["ends_exchange_event"]), bid, ask)
+        self.wide.closes(closes)
+        if row["ends_exchange_event"]:
+            self.wide.event_end(bid, ask)
         # the lines last: a line added at its origin's tick cannot close at it
         given = self._at_the_origin(position, t, bid, ask) if row["ends_exchange_event"] else []
         return {"stack-lines": given, "stack-calls": calls, "stack-closes": closes}
@@ -148,6 +157,7 @@ class RealTimeRoot:
         for name, own in self.lines.items():
             for hump in own.humps[self._humps_called[name]:]:
                 call = self.calls.make(hump, self.prints, position, received, own.value)
+                self.wide.call_made(call, hump, own)
                 if steps is not None:                  # the tick itself, where it is a print below the level
                     self.calls.a_print(call, steps)
                 if call["level"] is not None:
@@ -168,7 +178,7 @@ class RealTimeRoot:
                "origin_own_quote_steps": None if own is None else sd * own,
                "origin_other_quote_steps": None if other is None else sd * other}
         row.update({f"at_the_origin__{x}": closed.get(x) for x in WAYS})
-        row.update({f"m__{name}": words[name] for name in TEN})
+        row.update({f"m__{name}": words[name] for name in TEN + WIDE})
         return row
 
     def _to_the_ways(self, table: int, key: int, sd: int, carried, d60, bid, ask) -> dict:
@@ -182,12 +192,15 @@ class RealTimeRoot:
             return []
         e20, d60 = self.lines["line20"].value, self.lines["line60"].value
         readings = self.book.readings()
+        wide = self.wide.readings()
         for call in self._waiting_calls:
             call.update(origin_position=position, origin_received=t, no_way_out_read=self.calls.why(call))
+            call["wide_words"] = self.wide.of_a_call(call, wide, e20, d60, bid, ask)
         given = []
         for start in self._waiting:
             start.update(origin_position=position, origin_received=t)
             start["words"], start["values"] = of_a_start(start, self.calls, e20, d60, readings)
+            start["words"].update(self.wide.of_a_start(start, wide, e20, d60, bid, ask, position, t))
             carried = start.pop("carried")
             closed = {} if start["no_start"] else self._to_the_ways(STARTS_TABLE, start["number"], start["sd"], carried,
                                                                    d60, bid, ask)
@@ -195,6 +208,7 @@ class RealTimeRoot:
                                     start["no_start"], d60, position, t, bid, ask, start["words"], closed))
         for call in sorted(self._waiting_calls, key=lambda c: c["key"]):
             call["words"], call["values"] = of_a_call(call, self.calls, e20, readings)
+            call["words"].update(call["wide_words"])
             apart, apart_free = self.calls.apart(call)
             carried = call.pop("carried", None)
             closed = {} if apart else self._to_the_ways(CALLS_TABLE, call["key"], call["sd"], carried, d60, bid, ask)

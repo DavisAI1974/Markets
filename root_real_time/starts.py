@@ -18,10 +18,10 @@ WAYS = (1, -1)                                         # a buy at a low first, t
 
 
 class Low:
-    __slots__ = ("level", "broken")
+    __slots__ = ("level", "print", "broken")
 
-    def __init__(self, level: int):
-        self.level = level
+    def __init__(self, level: int, number: int):
+        self.level, self.print = level, number
         self.broken = False
 
 
@@ -33,7 +33,7 @@ class Way:
         self.previous = None                           # the turned price of the print before
         self.unbroken = []                             # lows, price never falling from bottom to top
         self.pending = None                            # the low waiting for the first print at another price
-        self.broken = []                               # heap of (level, order, the print that broke it)
+        self.broken = []                               # heap of (level, order, the print that broke it, the low's print)
         self.groups = []                               # [highest, the print it first printed, heap of (level, order, low)]
         self.lowest_values, self.lowest_prints = [], []        # for "the lowest print from print b on"
         self.order = 0
@@ -42,21 +42,21 @@ class Way:
         return self.lowest_values[bisect_left(self.lowest_prints, print_number)]
 
     def step(self, p: int, steps: int, emit) -> bool:
-        """One print, number `p`. `emit(prefix, way, level)` for every start decided at it. True: the print is a low."""
+        """One print, number `p`. `emit(prefix, way, level, the low's print)` for every start decided at it. True: the print is a low."""
         q = self.sd * steps
         while self.unbroken and self.unbroken[-1].level > q:
             low = self.unbroken.pop()
             low.broken = True
             self.order += 1
-            heapq.heappush(self.broken, (low.level, self.order, p))
+            heapq.heappush(self.broken, (low.level, self.order, p, low.print))
         while self.broken and self.broken[0][0] <= q:
-            _, _, broke = heapq.heappop(self.broken)
-            emit("back", self.sd, self._lowest_from(broke))
+            _, _, broke, of = heapq.heappop(self.broken)
+            emit("back", self.sd, self._lowest_from(broke), of)
         self._higher(p, q, emit)
         if self.pending is not None and q != self.pending.level:
             low, self.pending = self.pending, None
             if q > low.level:
-                emit("above", self.sd, low.level)
+                emit("above", self.sd, low.level, low.print)
                 self.order += 1
                 if self.groups and self.groups[-1][0] == q and self.groups[-1][1] == p:
                     heapq.heappush(self.groups[-1][2], (low.level, self.order, low))
@@ -67,10 +67,10 @@ class Way:
         self.lowest_values.append(q), self.lowest_prints.append(p)
         is_low = self.previous is not None and q < self.previous
         if is_low:
-            low = Low(q)
+            low = Low(q, p)
             self.unbroken.append(low)
             self.pending = low
-            emit("at_the_low", self.sd, q)
+            emit("at_the_low", self.sd, q, p)
         self.previous = q
         return is_low
 
@@ -85,8 +85,8 @@ class Way:
                 while lows and lows[0][0] < dip:
                     _, _, low = heapq.heappop(lows)
                     if not low.broken:
-                        emit("higher_under_the_low", self.sd, low.level)
-                        emit("higher_under_the_higher_low", self.sd, dip)
+                        emit("higher_under_the_low", self.sd, low.level, low.print)
+                        emit("higher_under_the_higher_low", self.sd, dip, low.print)
             if passed is None or len(passed) < len(lows):
                 passed, lows = lows, passed or []
             for entry in lows:
@@ -101,11 +101,16 @@ class Starts:
     def __init__(self):
         self.ways = [Way(sd) for sd in WAYS]
         self.lows = []                                 # (print number, way +1 up or -1 down), in tape order
+        self.earliest = {}                             # of the last print: (kind, way, level) -> its earliest low's print
 
     def step(self, p: int, steps: int) -> list:
-        found = set()
-        emit = lambda prefix, sd, level: found.add((ORDER.index(prefix), -sd, level))
+        found = {}
+
+        def emit(prefix, sd, level, of):
+            key = (ORDER.index(prefix), -sd, level)
+            found[key] = min(of, found.get(key, of))
         for way in self.ways:
             if way.step(p, steps, emit):
                 self.lows.append((p, way.sd))
+        self.earliest = {(ORDER[kind], -minus, level): found[(kind, minus, level)] for kind, minus, level in found}
         return [(ORDER[kind], -minus, level) for kind, minus, level in sorted(found)]

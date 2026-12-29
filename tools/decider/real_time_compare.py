@@ -167,7 +167,7 @@ def the_calls(rep: Report, run: Path, stored: Path, n: str, call_columns) -> dic
     pairs, extra, missing = match_calls(made, theirs)
     values, offsets = 0, {}
     for m, s in pairs:
-        columns = [c for c in call_columns if c not in ("call_line", "hump") and (m["line"] == "line60" or not c.startswith("flips_"))]
+        columns = [c for c in call_columns if c not in ("call_line", "hump")]
         values += rep.values("stack-calls", m["line"], m["tick_position_on_tape"], f"call {m['call_line']}", m, s, columns) + 1
         rep.moved("stack-calls", m["line"], m["tick_position_on_tape"], f"call {m['call_line']}", offsets, m["hump"], s["hump"])
     for m in extra:

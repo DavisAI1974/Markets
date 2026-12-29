@@ -38,6 +38,7 @@ from root import swing_turns as ST
 from root import tape
 from root.calendar import parse_trade_day, trade_day_bounds
 from root_real_time import COLUMNS, RealTimeRoot, RealTimeRootError
+from root_real_time.wide import WIDE
 from stored_rows import all_rows, seated
 
 DAY = os.environ.get("RESEARCH_DAY", "20231003").replace("-", "")
@@ -251,7 +252,7 @@ def test_7_the_rows_given_back_equal_the_placed_stack_lines(day):
     later = {f"at_the_origin__{x}" for x in ("b1", "bq", "b2", "b3", "x1", "x2", "x3p", "x3q", "j1", "j2")}
     for _, line in day["given"]:
         members = {c for c in line if c.startswith("m__")}
-        assert len(members) == 10 and set(line) == set(columns) | later | members
+        assert len(members) == 10 + len(WIDE) and {f"m__{m}" for m in WIDE} <= members and set(line) == set(columns) | later | members
     assert len(ours) == len(stored), f"(7) {len(ours)} rows given back, {len(stored)} stored"
     for a, b in zip(ours, stored):
         assert a == b, f"(7) the first difference: made {a}, stored {b}"

@@ -201,9 +201,7 @@ def test_20_the_hand_over_equals_what_the_walk_lays_from_the_placed_layers(tmp_p
                     differences.append((tick.position, layer, "rows", len(a), len(b)))
                     continue
                 for m, s in zip(a, b):
-                    names = [c for c in columns[layer] if not (layer == "stack-calls" and m["line"] == "line20"
-                                                               and c.startswith("flips_"))]
-                    differences += [(tick.position, layer, c, m[c], s[c]) for c in names if m[c] != s[c]]
+                    differences += [(tick.position, layer, c, m[c], s[c]) for c in columns[layer] if m[c] != s[c]]
         assert next(through, None) is None
     finally:
         ours_walk.close()

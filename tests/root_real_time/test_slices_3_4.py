@@ -28,8 +28,10 @@ import pytest
 pq = pytest.importorskip("pyarrow.parquet")
 
 from root import look_ahead as LA
+from root.swing_fitting import FORMS as STORED_FORMS
 from root.calendar import parse_trade_day, trade_day_bounds
 from root_real_time import COLUMNS, RealTimeRoot
+from root_real_time.wide import WIDE
 from stored_rows import all_rows, first_row, seated
 
 DAY = os.environ.get("RESEARCH_DAY", "20231003").replace("-", "")
@@ -51,8 +53,7 @@ TEN = ("dipole_with_at_the_origin", "line60_last_call_low_steps_from_the_bail_le
 CALL_COLUMNS = ["hump", "line", "began_by", "way", "is_a_flip", "seen_at_its_tick", "tick_received_ns",
                 "tick_position_on_tape", "standing__prints", "standing__contracts", "standing__print_steps",
                 "standing__fall_into_the_low", "standing__the_mean_of_the_four"]
-COUNT_COLUMNS = ["flips_buying_less_selling_the_mean_of_the_four_at_0_9",
-                 "flips_buying_less_selling_fall_into_the_low_at_0_8"]
+COUNT_COLUMNS = [f"flips_buying_less_selling_{f}" for f in STORED_FORMS]     # every form, on the rows of both lines
 LINE_COLUMNS = (["table", "key", "kind", "side", "apart", "apart_free", "dipole_at_the_origin",
                  "origin_position_on_tape", "origin_received_ns", "origin_own_quote_steps", "origin_other_quote_steps"]
                 + [f"at_the_origin__{x}" for x in ("b1", "bq", "b2", "b3", "x1", "x2", "x3p", "x3q", "j1", "j2")]
@@ -192,7 +193,7 @@ def test_10_the_rows_of_stack_calls(day, stack_calls):
     assert len(given) == len(stored), f"(10) {len(given)} rows given back, {len(stored)} stored"
     differences = []
     for (k, row), s in zip(given, stored):
-        columns = CALL_COLUMNS + (COUNT_COLUMNS if row["line"] == "line60" else [])
+        columns = CALL_COLUMNS + COUNT_COLUMNS
         assert set(row) == set(columns) | {"call_line"}
         assert day["kept"]["position"][k] == row["tick_position_on_tape"], "(10) a call was given back at another tick than its own"
         differences += [(row["tick_position_on_tape"], f"{c}: made {row[c]!r}, stored {s[c]!r}") for c in columns if row[c] != s[c]]
@@ -201,8 +202,7 @@ def test_10_the_rows_of_stack_calls(day, stack_calls):
     in_stored_order = [keys[n] for n in sorted(keys)]
     assert in_stored_order == sorted(in_stored_order), "(10) the real-time keys do not keep the stored order of two calls"
     not_made = [c for c in names_of(stack_calls["path"]) if c not in ["call_line"] + CALL_COLUMNS + COUNT_COLUMNS]
-    said(f"(10) not made of stack-calls: {len(not_made)} columns {not_made}; on line20's rows also {COUNT_COLUMNS} "
-         f"({sum(r['line'] == 'line20' for _, r in given)} rows)")
+    said(f"(10) not made of stack-calls: {len(not_made)} columns {not_made}")
     settle(day, "(10) rows of stack-calls, each at its own tick, keys in the stored order", differences, len(stored))
 
 
@@ -230,7 +230,7 @@ def test_12_the_rows_of_stack_lines(day, stack_calls):
             s["key"] = stack_calls["keys"][s["key"]]   # the stored number of a call to the real-time key (check 10's match)
     given = day["lines"]
     for k, line in given:
-        assert set(line) == set(LINE_COLUMNS)
+        assert set(line) == set(LINE_COLUMNS) | {f"m__{m}" for m in WIDE}      # the wider members: test_widening_3a.py
         assert day["kept"]["position"][k] == line["origin_position_on_tape"] and day["kept"]["ends"][k], "(12) not at its origin's tick"
     identity = lambda x: (x["table"], x["key"])
     assert len(given) == len(stored), (f"(12) {len(given)} rows given back, {len(stored)} stored: missing "

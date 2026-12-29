@@ -45,7 +45,9 @@ from pathlib import Path
 from root import tape
 from root_real_time import COLUMNS, RealTimeRoot, RealTimeRootError
 from root_real_time.book import Book
+from root_real_time.forms import COUNT_COLUMNS
 from root_real_time.ways import WAYS
+from root_real_time.wide import WIDE
 from tools.decider import feed_rows as fr
 from tools.decider.stack_trader import REFUSED_DAYS, day_end_ns, refuse_afterwards
 
@@ -67,12 +69,12 @@ LINE_COLUMNS = ("table", "key", "kind", "side", "apart", "apart_free", "dipole_a
                                       "origin_line20_flips_with_less_against_print_steps_at_0_3",
                                       "origin_line60_flips_with_less_against_the_mean_of_the_four_at_0_9",
                                       "count_at_the_origin_with_less_against_the_mean_of_the_four_at_0_9", "origin_line20",
-                                      "origin_size_at_the_best_quote", "origin_size_of_the_best_3_levels")))
+                                      "origin_size_at_the_best_quote", "origin_size_of_the_best_3_levels")),
+                *(f"m__{m}" for m in WIDE))
 CALL_COLUMNS = ("call_line", "hump", "line", "began_by", "way", "is_a_flip", "seen_at_its_tick", "tick_received_ns",
                 "tick_position_on_tape", "standing__prints", "standing__contracts", "standing__print_steps",
                 "standing__fall_into_the_low", "standing__the_mean_of_the_four",
-                "flips_buying_less_selling_the_mean_of_the_four_at_0_9",
-                "flips_buying_less_selling_fall_into_the_low_at_0_8")
+                *COUNT_COLUMNS)
 CLOSE_COLUMNS = ("table", "key", "way", "close_position_on_tape", "close_received_ns")
 GIVEN = (("stack-lines", LINE_COLUMNS), ("stack-calls", CALL_COLUMNS), ("stack-closes", CLOSE_COLUMNS))
 
