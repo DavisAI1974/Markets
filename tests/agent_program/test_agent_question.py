@@ -47,13 +47,23 @@ def said(what: str) -> None:
     print(f"\n[{DAY}] {what}; memory at most so far {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024} MB")
 
 
+REPO = Path(__file__).resolve().parents[2]
+
+
+class Held(list):
+    """A list that holds `why` texts: no dump of a failing check prints what it holds."""
+
+    def __repr__(self):
+        return f"<held: {len(self)} items, not shown>"
+
+
 def why_sentences(stacks: list) -> list:
     """Every `why` of the file, whole and by its sentences (held, never printed)."""
     out = set()
     for why, _ in stacks:
         out.add(why)
         out.update(s.strip() for s in re.split(r"(?<=[.!?])\s+", why) if s.strip())
-    return sorted(x for x in out if x)
+    return Held(sorted(x for x in out if x))
 
 
 def strings_of(v, into: set) -> None:
@@ -190,7 +200,7 @@ def hold_stacks(W: Walk, content: dict, line: dict, n: int, stacks: list, held: 
 def walked(cuts):
     began = time.monotonic()
     OUT.mkdir(parents=True, exist_ok=True)
-    loaded = st.load_stacks(STACKS)
+    loaded = Held(st.load_stacks(STACKS))
     stacks = [s for _, s in loaded]
     W = Walk(stacks)
     whys, strings = why_sentences(loaded), set()
@@ -341,6 +351,13 @@ def test_a1_the_fixed_part_says_what_each_family_is(walked):
     calls = {n: w for n, w, _ in FW.SF.CALL_OWN}
     for layout in aq.LAYOUTS:
         fixed = walked["fixed_first"][layout]
+        for sentence in ("A take whose way out holds one of the ten is recorded with its reason and not laid where the line's `apart` is true",
+                         "a take whose way out holds none of the ten is recorded and not laid where the line's `apart_free` is true",
+                         "a take is likewise not laid where the line is closed at the origin for the way out you name, or a quote is missing at the origin",
+                         "On a line that is `apart` none of the ten is read at the origin and no close of the ten comes; its row still carries its quotes, its dipole's word and its members"):
+            assert sentence in fixed, (sentence, layout)
+        assert "for an apart line nothing is read at the origin and no close comes" not in fixed, layout
+        assert "; empty: " + FW.SF.NO_LOW in fixed, f"a call with no low is not said ({layout})"
         for name, words in FW.STR.WAYS_OUT:
             assert f"{name}: {no_entry(words)}" in fixed, f"the way out {name} ({layout})"
         for form in aq.FORMS:
@@ -396,6 +413,166 @@ def test_b10_a_row_handed_at_another_tick_stops(walked):
     said("(B-10) a real call row and a real close row, each handed at a later tick, stop the run")
 
 
+def test_b1_none_yet_in_last_call(walked):
+    for layout in aq.LAYOUTS:
+        assert "in last_call, no call of that line to that way has been handed" in walked["fixed_first"][layout], layout
+
+
+def test_b2_both_tables_words(walked):
+    join = {n: w for n, w, _ in FW.STR.OWN}
+    calls = {n: w for n, w, _ in FW.SF.CALL_OWN}
+    two = [m for m in MEMBERS if m in join and m in calls and join[m] != calls[m]]
+    assert two == ["start_steps_from_the_bail_level", "origin_own_quote_steps_from_the_bail_level",
+                   "start_steps_above_the_trade_days_low_so_far", "start_place_in_the_trade_days_range_so_far"], two
+    for layout in aq.LAYOUTS:
+        for m in two:
+            assert f"table 0: {join[m]}; table 1: {calls[m]}" in walked["fixed_first"][layout], (m, layout)
+    said(f"(B-2) both tables' words handed for {two}")
+
+
+def test_b3_words_keep_what_they_point_at(walked):
+    join = {n: w for n, w, _ in FW.STR.OWN}
+    for layout in aq.LAYOUTS:
+        fixed = walked["fixed_first"][layout]
+        assert f"m__origin_line20: {join['origin_line20']} | m__origin_line60: " in fixed, layout
+        assert "where `low_line` is empty, that file's own reason (`low_line` is not handed) (that file is not handed)" in fixed, layout
+        for name in ("level_at_the_event_end", "back_of_is", "back_in_own_quote_steps_from_bail_2",
+                     "back_in_other_quote_steps_from_bail_2", "root.look_ahead"):
+            assert f"(`{name}` is not handed)" in fixed, (name, layout)
+        assert "NOT_HERE" not in fixed and "the very columns a decider is handed" not in fixed, layout
+        assert "(of several at one tick the one with the highest hump number)" in fixed, layout
+        assert "THE BAIL LEVEL: THE BAIL LEVEL" not in fixed and "read.);" not in fixed and "cannot be read);" in fixed, layout
+
+
+def test_b4_what_a_name_is_in_the_fixed_part(walked):
+    for layout in aq.LAYOUTS:
+        fixed = walked["fixed_first"][layout]
+        for words in ("with or without the `m__` it carries", "A layer no stack holds is named by its pieces (the member, the form, the line).",
+                      '`turning` or "the count turning"', '`print across` or "the print across the trade day\'s first print"',
+                      '`flip against` or "the next flip of <line> at or above 0.<tenth> in `<standing>`, against the trade"',
+                      '("the count is with the trade (line, `form`, read as: reading)" among them)'):
+            assert words in fixed, (words, layout)
+    assert "standing__prints, standing__contracts" in walked["fixed_first"]["tables"]
+
+
+# ====================================================================================================================
+# the sentences typed from a stored program, held to their source (B-8 of review 1126)
+# ====================================================================================================================
+def stored(path: str, first: int, last: int, strings: bool) -> str:
+    """The words of those lines of a stored program: of its string literals joined, or of its text, the comment marks out."""
+    lines = (REPO / path).read_text().splitlines()[first - 1:last]
+    if strings:
+        text = "".join(m.group(2) for x in lines for m in re.finditer(r"""(["'])((?:\\.|(?!\1).)*)\1""", x))
+    else:
+        text = " ".join(re.sub(r"^\s*#\s?", "", x) for x in lines)
+    return " ".join(text.split())
+
+
+WALKF, TRADESF, FITF, COUNTF, LOOKF = ("root/fitting_walk.py", "root/swing_trades.py", "root/swing_fitting.py",
+                                       "root/fitting_counts.py", "root/look_ahead.py")
+
+
+def typed_sentences() -> list:
+    """(label, the typed words, file, first line, last line, string literals?, cuts (stored, put in its place),
+    added punctuation (typed, without it))."""
+    w = aq._member_words()
+    both = "; ".join(repr(x) for x in aq.FOUR_WORDS)
+    four = w["line20_last_call_in_four_words"]
+    assert four.endswith(": " + both)
+    return [
+        ("turned over", aq.TURNED_OVER, TRADESF, 13, 14, False, [], []),
+        ("two lines", aq.TWO_LINES, TRADESF, 18, 20, False, [(", the very columns a decider is handed", "")], []),
+        ("one line", aq.ONE_LINE, TRADESF, 23, 26, False,
+         [('; the lows it stands for are named on it, the earliest of them gives the readings "at the low"', "")], []),
+        ("the guard", aq.THE_GUARD, TRADESF, 45, 47, False, [], []),
+        ("two readings", aq.TWO_READINGS, WALKF, 27, 29, False,
+         [(": the fitting's stored columns, made again here for every line of both tables and held equal to them by the check", "")], []),
+        ("not with", aq.NOT_WITH_WORDS.rstrip("."), WALKF, 325, 327, False, [], []),
+        ("calls and flips", aq.CALLS_AND_FLIPS, FITF, 19, 22, False,
+         [(' one line for every line of step 3\'s table of kind "a line came over" (', ": "),
+          (": step 2's humps table), in step 3's order", "")], []),
+        ("H1", aq.HOLD_WORDS["H1"], FITF, 118, 121, True, [], []),
+        ("H2", aq.HOLD_WORDS["H2"], FITF, 118, 121, True, [], []),
+        ("look ahead", aq.THE_LOOK_AHEAD, LOOKF, 13, 27, False,
+         [("Greg allowed it beside the 60-second line; ", "")],
+         [("size_at_the_best_quote: the", "size_at_the_best_quote the"),
+          ("best ask. size_of_the_best_K_levels, K", "best ask size_of_the_best_K_levels K"),
+          ("no mid price. size_of_the_whole_book: every level of each side. The", "no mid price size_of_the_whole_book every level of each side The"),
+          ("line_60s_side: the stored", "line_60s_side the stored"), ("below zero. flow_300s_side: THE", "below zero flow_300s_side THE"),
+          ("the exhaustion). ..._turn: which", "the exhaustion) ..._turn which"), ("not used).", "not used)")]),
+        ("the members", aq.THE_MEMBERS_SAID, WALKF, 585, 587, False, [("NOT_HERE", "'not on this table'")], []),
+        ("apart", "apart: no start under a way out that holds one of the ten; apart_free: no start under a way out that holds none of them.",
+         WALKF, 122, 124, False, [("`", ""), ("`", ""), ("`", ""), ("`", ""), ("one of the ten. apart_free", "one of the ten; apart_free")],
+         [("none of them.", "none of them")]),
+        ("four words", four[:-len(": " + both)], COUNTF, 182, 182, True, [(" (S2)", ""), ("the last call of {line}", "the last call of <line>")], []),
+        ("life at the quote", w["life_at_the_quote"].split(": '")[0], COUNTF, 212, 212, True,
+         [("; S6", "")], []),
+        ("first second", w["the_first_second_after_the_open"].split(": '")[0], COUNTF, 223, 223, True,
+         [("Greg's choice 3: ", ""), (" (S4)", "")], []),
+        ("back of, own", "on a line of kind 'back': `back_in_own_quote_steps_from_bail_2` of the start at the low it is the way back in of",
+         COUNTF, 229, 229, True, [("back_in_{tail}", "back_in_own_quote_steps_from_bail_2"), (" (S7)", "")], []),
+        ("back of, other", "on a line of kind 'back': `back_in_other_quote_steps_from_bail_2` of the start at the low it is the way back in of",
+         COUNTF, 229, 229, True, [("back_in_{tail}", "back_in_other_quote_steps_from_bail_2"), (" (S7)", "")], []),
+        ("back of is", w["back_of_is_at_the_origin"].split('"')[0], COUNTF, 232, 233, True, [(" (S7)", "")], []),
+        ("contract figure", w["contract_figure_with_less_against"], COUNTF, 269, 269, True, [], []),
+        ("count with", "the count of flips of the call's own line at the call, form `<form>`, the call's way counted up",
+         COUNTF, 256, 256, True, [("form `{form}`", "form `<form>`")], []),
+        ("count at origin", "the count of flips of the call's own line AT THE CALL'S ORIGIN, form `<form>`, the call's way counted up "
+         "(the count turning is read from this one)", COUNTF, 265, 266, True,
+         [("form `{form}`", "form `<form>`"), (": the count on the line `origin_last_call_line` names", "")], []),
+    ]
+
+
+WORD_LISTS = [(aq.FOUR_WORDS, COUNTF, 178, 181), (aq.FIRST_SECOND, COUNTF, 222, 222), (aq.AT_QUOTE, COUNTF, 210, 210),
+              (aq.CAME_FROM, FITF, 221, 221)]
+# typed with NO stored source: (the words, where they come from)
+NO_SOURCE = [
+    ("THE COUNT'S SIGN: 1: more flips to buying; -1: to selling; 0: zero or empty.", "the brief of run 1125 (B-9)"),
+    (f"'{FW.OURS}' is OURS, '{FW.HIS}' is THE ARCHITECT'S.", "which reading's word is whose (the walk's two constants)"),
+    ("A take whose way out holds one of the ten is recorded with its reason and not laid where the line's `apart` is true",
+     "states the code: root/fitting_walk.py 122-124, 343-345; tools/decider/stack_trader.py 268-269"),
+    ("On a line that is `apart` none of the ten is read at the origin and no close of the ten comes", "the same"),
+    ("several kinds of start are written joined by '; '", "the value's form; the checks split it the same way"),
+    ("THE TWO LINES: line20 is the exhaustion line (the last 20 seconds), line60 the dipole line (the last 60 seconds).",
+     "the plan of the question"),
+    ("`turning` closes a trade at the first call of the count's line after the origin at which the count has turned.", "the plan of the question"),
+    ("`turning` can be named only on a count that is with the trade at this line in the reading named", "the brief of run 1125 (A-3)"),
+    ("A numeric member is handed as its sign: ", "a label"),
+    ("side: 1 a buy, -1 a sell.", "the row's own coding"),
+    ("dipole_at_the_origin: the 60-second dipole read beside the trade's side", "states the code (root_real_time/door.py)"),
+    ("origin_own_quote_steps and origin_other_quote_steps: in whole price steps, signed by the side", "states the code (the door)"),
+    ("at_the_origin__<way>: a word where that one of the ten already stands closed at the origin", "states the code (the door, the trader)"),
+]
+
+
+def test_b8_of_review_1126_typed_sentences_held_to_their_source():
+    loaded = Held(st.load_stacks(STACKS))
+    fixed = {layout: aq.fixed_part(loaded, layout) for layout in aq.LAYOUTS}
+    typed = typed_sentences()
+    for label, words, path, first, last, strings, cuts, added in typed:
+        assert words, label
+        for layout in aq.LAYOUTS:
+            assert words in fixed[layout], (label, layout)
+        source = stored(path, first, last, strings)
+        for old, new in cuts:
+            assert old in source, (label, "a listed cut is not in the stored lines", old)
+            source = source.replace(old, new, 1)
+        held = words
+        for have, without in added:
+            assert have in held, (label, "a listed punctuation is not in the typed words", have)
+            held = held.replace(have, without, 1)
+        assert " ".join(held.split()) in source, (label, path, first, last)
+    for words, path, first, last in WORD_LISTS:
+        source = stored(path, first, last, True)
+        for x in words:
+            assert x in source and all(f"'{x}'" in fixed[layout] for layout in aq.LAYOUTS), (x, path)
+    for words, _ in NO_SOURCE:
+        for layout in aq.LAYOUTS:
+            assert words in fixed[layout], (words, layout)
+    said(f"(B-8, review 1126) {len(typed)} typed sentences and {sum(len(x[0]) for x in WORD_LISTS)} typed words held to their stored "
+         f"lines; {len(NO_SOURCE)} listed with no stored source")
+
+
 def answer(entries) -> str:
     return json.dumps(entries)
 
@@ -433,7 +610,12 @@ def test_q9_the_answers_reader(walked):
     for good in ([take(lines[0], [ten[0]])], [take(lines[0], [ten[1], ["flip against", "line20", "prints", 5]])],
                  [take(lines[0], [with_count])], [take(lines[0], ["print across"])],
                  [entry(lines[0])], [dict(entry(lines[0]), rests_on=["stack 0", "stack 85"])],
-                 [dict(entry(lines[0]), rests_on=[FW.layer_words(first_layer), member, "came_over_at_own_call", "call_line"])]):
+                 [dict(entry(lines[0]), rests_on=[FW.layer_words(first_layer), member, "came_over_at_own_call", "call_line"])],
+                 [dict(entry(lines[0]), rests_on=["the count turning", "turning", "the print across the trade day's first print",
+                                                  "print across", "flip against"])],
+                 [dict(entry(lines[0]), rests_on=["the next flip of <line> at or above 0.<tenth> in `<standing>`, against the trade",
+                                                  "the count is with the trade (line, `form`, read as: reading)"])],
+                 [dict(entry(lines[0]), rests_on=[member[3:], "life_at_the_quote", "standing__prints"])]):
         got = verdicts(good + rest)
         assert got["why_not"] is None and all(x["why_not"] is None for x in got["lines"]) and not got["not_asked"], got
     faults = {
@@ -449,7 +631,7 @@ def test_q9_the_answers_reader(walked):
         "a stack that is not there": [dict(entry(lines[0]), rests_on=["stack 86"])],
     }
     for name in ("5", "1", "-1", "stacks", "lines", "calls", "state", "closes", "push", "brought", "member",
-                 "life_at_the_quote", "sign after the last call"):
+                 "sign after the last call", "turned", "the count", "the print"):
         faults[f"not a name: {name}"] = [dict(entry(lines[0]), rests_on=[name])]
     for name, first in faults.items():
         got = verdicts(first + rest)
@@ -465,4 +647,4 @@ def test_q9_the_answers_reader(walked):
         assert got["why_not"] and all(x["why_not"] for x in got["lines"])
     assert "count that is not with the trade" in verdicts([take(lines[0], [against_count])] + rest)["lines"][0]["why_not"]
     said(f"(Q-9) on one real question of {len(lines)} lines: the answers are FORMS written by this check from the question's own "
-         f"names (no market data, nothing laid): 7 readable forms and {len(faults) + 6} faults each said and none mended")
+         f"names (no market data, nothing laid): 10 readable forms and {len(faults) + 6} faults each said and none mended")

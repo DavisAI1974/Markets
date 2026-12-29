@@ -47,7 +47,9 @@ PRICES = {
 }
 FILES = ("header.json", "sizes.jsonl", "records.jsonl")
 NOT_IN_THE_SUM = ("a failed request with no usage seen is not in the sum of the charges; one whose stream broke after usage was "
-                  "seen is in it by that usage")
+                  "seen is in it by that usage; a broken stream's output is counted only as far as the stream reported it, which can "
+                  "be the count at the message's start (the SDK brings the output count up to date near the end of a message), so the "
+                  "true charge of a broken request can be higher than the sum by that request's output")
 NO_GO = "no go: a build day's dry run"
 
 

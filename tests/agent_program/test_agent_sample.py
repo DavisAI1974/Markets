@@ -21,7 +21,7 @@ import pytest
 from tools.decider import agent_question as aq
 from tools.decider import agent_sample as sample
 from tools.decider import stack_trader as st
-from .test_agent_question import OUT, QUESTIONS, STACKS, WALL, said, why_sentences
+from .test_agent_question import Held, OUT, QUESTIONS, STACKS, WALL, said, why_sentences
 from .test_real_time_cut_tape import DAY, FROM_NS, ROWS, TO_NS, TRADE_DAY
 
 REPO = Path(__file__).resolve().parents[2]
@@ -80,7 +80,7 @@ def test_q8_the_questions_of_the_sample(dry):
         assert [aq.read(t, layout)["tick"]["position_on_tape"] for t in texts] == [w[0] for w in taken]
         fixed = (out / f"fixed-part-{layout}.txt").read_text()
         assert fixed == aq.fixed_part(st.load_stacks(STACKS), layout)
-        whys = why_sentences(st.load_stacks(STACKS))
+        whys = why_sentences(Held(st.load_stacks(STACKS)))
         assert not [1 for w in whys if w in fixed or any(w in t for t in texts)]
         assert header["fixed_part"][layout]["bytes"] == len(fixed.encode())
         total = sorted(sum(v[0] for v in s["parts"][layout].values()) for s in sizes)
@@ -219,7 +219,7 @@ def test_b2_b3_b4_b7_with_a_stand_in(dry, tmp_path):
     out = dry[0]
     texts = (out / "sample-tables.jsonl").read_text().splitlines()[:3]
     three = [(aq.read(t, "tables")["tick"]["position_on_tape"], t) for t in texts]
-    loaded = st.load_stacks(STACKS)
+    loaded = Held(st.load_stacks(STACKS))
     client = Client({MODELS[0]: [None, "fine", "fine"], MODELS[1]: ["fine", "broke", "fine"], MODELS[2]: ["refusal", None, "fine"]})
     with (tmp_path / "records.jsonl").open("x") as sink:
         records, stopped = sample.send(client, list(MODELS), three, "FIXED", "tables", loaded, "low", 64000, 25.0, sink)
@@ -287,6 +287,54 @@ def test_b5_the_header_is_written_before_the_first_request(dry, monkeypatch):
     assert header["state"].startswith("written before the first request") and header["questions"] == QUESTIONS[DAY]
     assert (out / "records.jsonl").read_text() == ""
     said("(B-5) the client is made before the walk and the header stands before the first request (a stand-in raised there)")
+
+
+def test_b5_of_review_1126_the_words_on_a_broken_stream():
+    assert "a broken stream's output is counted only as far as the stream reported it" in sample.NOT_IN_THE_SUM
+    assert "can be higher than the sum by that request's output" in sample.NOT_IN_THE_SUM
+
+
+def test_b6_main_runs_to_its_end_with_a_stand_in(dry, monkeypatch):
+    """`main()` through `send` to the header written at the end: a stand-in client, no network, the names set to a dummy word."""
+    count = dry[3]
+    out, sent = OUT / f"finished-{DAY}", []
+    assert not out.exists(), f"{out} holds an earlier run: a record is never written over"
+
+    class Answers:
+        messages = property(lambda self: self)
+
+        def stream(self, **kw):
+            sent.append(kw["model"])
+            return Stream("fine")
+
+    def refused(*a, **k):
+        raise AssertionError("a client of the SDK or a socket was made")
+
+    monkeypatch.setattr(anthropic, "Anthropic", refused)
+    monkeypatch.setattr(socket, "socket", refused)
+    monkeypatch.setattr(socket, "create_connection", refused)
+    monkeypatch.setattr(sample, "make_client", lambda: Answers())
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a-word-set-by-the-check")
+    for name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"):
+        monkeypatch.delenv(name, raising=False)
+    assert sample.main(arguments(out, count, "--layout", "tables")) == 0
+    header = json.loads((out / "header.json").read_text())
+    taken = header["sample"]["questions"]
+    assert taken > 0 and header["questions"] == QUESTIONS[DAY]
+    assert sent == [m for m in MODELS for _ in range(taken)]
+    assert header["state"] == "written again at the end of the run; this header is the one file that is written again"
+    assert header["stopped"] == [] and header["note_on_the_charges"] == sample.NOT_IN_THE_SUM
+    assert header["sent"] == "the sample" and header["go"] == "no go: a build day's sample" and header["layout"] == "tables"
+    assert header["seconds"] > 0 and header["memory_at_most_mb"] > 0 and header["anthropic_version"] == anthropic.__version__
+    assert list(header["models"]) == list(MODELS)
+    for m, got in header["models"].items():
+        assert (got["requests_sent"], got["failed"], got["readable"]) == (taken, 0, 0), m
+        assert got["charge_dollars"] > 0 and got["failed_with_usage_seen"] == 0, m
+        assert got["the_whole_trade_day"]["questions"] == QUESTIONS[DAY], m
+        assert got["the_whole_trade_day"]["charge_dollars"] > 0, m
+    assert len((out / "records.jsonl").read_text().splitlines()) == taken * len(MODELS)
+    said(f"(B-6) main() ran to its end with a stand-in: {taken} questions to each of {len(MODELS)} models, the end header with every "
+         "model's summary")
 
 
 def test_b11_the_walk_is_held_to_the_count_it_proved(dry):
