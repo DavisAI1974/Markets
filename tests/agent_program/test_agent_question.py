@@ -26,13 +26,15 @@ import numpy as np
 import pytest
 
 from root import fitting_walk as FW
+from root_real_time.door import MEMBERS
 from tools.decider import agent_question as aq
 from tools.decider import agent_sample as sample
+from tools.decider import real_time_feed as rtf
 from tools.decider import stack_trader as st
 from .test_real_time_cut_tape import CUTS, DAY, ROWS, TRADE_DAY, cuts  # noqa: F401  (the cut check's own cuts)
 
 WALL = Path(os.environ.get("AQ_WALL", "/home/user/out/s52/wall")) / DAY
-OUT = Path(os.environ.get("AQ_OUT", "/home/user/out/r1122/outputs/q"))
+OUT = Path(os.environ.get("AQ_OUT", "/home/user/out/r1125/outputs/q"))
 DATA = Path(os.environ.get("MARKETS_DATA", "/home/user/markets-data"))
 STACKS = Path(os.environ.get("AQ_STACKS", DATA / "tasks/family-research-20261022/research-union-current/scratch-kept-s49-20261227/"
                              "main-session/first-paper-run/first-paper-run-stacks.json"))
@@ -196,7 +198,8 @@ def walked(cuts):
     scratch.mkdir(parents=True, exist_ok=True)
     R = dict(questions=0, lines=0, handed_lines={}, asked_lines={}, unmatched=[], bad_state=[], bad_stacks=[], held=[0] * len(stacks),
              passing=[0] * len(stacks), closes_handed=[], closes_in=[], two_ways=[], fixed_first={}, fixed_last={}, texts_with_why=0,
-             stacks=stacks, loaded=loaded, sample_content=None, whys=whys, strings=strings)
+             stacks=stacks, loaded=loaded, sample_content=None, whys=whys, strings=strings, words=set(), family_words=0,
+             row_words=0, moved={}, later=None)
     for layout in aq.LAYOUTS:
         R["fixed_first"][layout] = aq.fixed_part(loaded, layout)
     cut_at = {what: last for what, (last, _) in cuts.items()}
@@ -208,6 +211,9 @@ def walked(cuts):
             for row in out["stack-lines"]:
                 R["handed_lines"].setdefault((row["table"], row["key"]), []).append(place)
             R["closes_handed"] += [(int(c["table"]), int(c["key"]), c["way"], int(c["close_position_on_tape"])) for c in out["stack-closes"]]
+            for layer in ("stack-calls", "stack-closes"):       # one real row of each, to be handed at a later tick (B-10)
+                if layer not in R["moved"] and out[layer]:
+                    R["moved"][layer] = (place, dict(out[layer][0]))
             if content is None:
                 continue
             number, R["questions"] = R["questions"], R["questions"] + 1
@@ -220,6 +226,19 @@ def walked(cuts):
                 if place <= last:
                     cut_text[what] = dict(position_on_tape=place, **texts)
             strings_of(content, strings)
+            for line in content["lines"]:                       # every word a dipole or a member takes (A-2)
+                R["words"].add(line["dipole_at_the_origin"])
+                for name, v in line.items():
+                    if name.startswith("m__") and isinstance(v, str):
+                        R["words"].update(v.split("; ") if name == "m__other_kinds_at_this_print_side_and_bail_level" else [v])
+                    elif name.startswith("m__") and v is None:
+                        R["words"].add(None)
+            if '"none yet"' in texts["named"]:
+                R["words"].add("none yet")
+            R["family_words"] += sum(isinstance(v, str) for _, families in json.loads(texts["tables"])["lines"] for v in families)
+            R["row_words"] += texts["tables"].count('"=')
+            if R["later"] is None and len(R["moved"]) == 2 and number > 2000:
+                R["later"] = (tick, {layer: list(rows) for layer, rows in out.items()})
             if number % 500 == 0:
                 R["texts_with_why"] += sum(1 for t in texts.values() for w in whys if w in t)
             R["closes_in"].append((place, [(c["table"], c["key"], c["way"], c["close_position_on_tape"]) for c in content["closes"]]))
@@ -260,6 +279,7 @@ def test_q1_the_count(walked):
 
 def test_q2_no_why(walked):
     R = walked
+    assert len(R["loaded"]) == 86 and len(R["whys"]) >= 86, "there are not the 86 texts to look for"
     for layout in aq.LAYOUTS:
         assert not sum(1 for w in R["whys"] if w in R["fixed_first"][layout]), f"a why stands in the fixed part ({layout})"
     hit = [i for i, w in enumerate(R["whys"]) if any(w in s for s in R["strings"])]
@@ -309,6 +329,73 @@ def test_q6_the_two_ways(walked):
          f"{ {k: len(v.encode()) for k, v in R['fixed_first'].items()} }")
 
 
+NOTES = (r"entry [A-Z]+-\d+", r"\b[SM]\d\b", r"[Ss]ession", r"[Cc]hoice \d", r"reviewer run", r"the page's")
+
+
+def no_entry(text: str) -> str:
+    """The check's own leaving out of an entry's id from a stored table's words."""
+    return re.sub(r" \(entry [^)]*\)", "", text)
+
+
+def test_a1_the_fixed_part_says_what_each_family_is(walked):
+    calls = {n: w for n, w, _ in FW.SF.CALL_OWN}
+    for layout in aq.LAYOUTS:
+        fixed = walked["fixed_first"][layout]
+        for name, words in FW.STR.WAYS_OUT:
+            assert f"{name}: {no_entry(words)}" in fixed, f"the way out {name} ({layout})"
+        for form in aq.FORMS:
+            assert f"{form}: {FW.SF._count_form_said(form)}" in fixed, f"the form {form} ({layout})"
+        for standing in aq.STANDINGS:
+            assert calls[FW.SF.STANDING_COLUMN[standing]] in fixed, f"the standing {standing} ({layout})"
+        for words in FW.SL.START_WORDS.values():
+            assert words in fixed
+        for member in MEMBERS:
+            if not any(member == p + f for p in aq.FAMILIES for f in aq.FORMS):
+                assert f"m__{member}" in fixed, f"the member {member} is not said ({layout})"
+        for family in aq.FAMILIES:
+            assert f"{family}<form>: " in fixed, f"the family {family} is not said ({layout})"
+        hits = [(p, fixed[max(0, m.start() - 40):m.end() + 40]) for p in NOTES for m in re.finditer(p, fixed)]
+        assert not hits, hits[:5]
+        for sentence in ("is recorded with its reason and not laid", "can be named only on a count that is with the trade",
+                         "A flip against is a list inside `out`", "1: more flips to buying; -1: to selling; 0: zero or empty",
+                         "NOT names:", "no words stand for it in the stored programs"):
+            assert sentence in fixed, (sentence, layout)
+    said(f"(A-1) both fixed parts hold the stored words of the ten ways out, the {len(aq.FORMS)} forms, the five standings, "
+         f"the kinds of start, every member and the five families; no entry id or page note")
+
+
+def test_a2_every_word_is_named(walked):
+    words = walked["words"]
+    assert {"at zero or empty", "with the trade", "against the trade"} <= words
+    for layout in aq.LAYOUTS:
+        fixed = walked["fixed_first"][layout]
+        missing = sorted(str(w) for w in words if w is not None and f"'{w}'" not in fixed and f'"{w}"' not in fixed)
+        assert not missing, (layout, missing)
+        assert "(with the trade, against the trade, or empty)" not in fixed
+        assert "no flip of that line at or above that tenth has been handed" in fixed
+    assert None not in words, "a member's empty is a word: none was null"
+    said(f"(A-2) over {walked['questions']} questions the dipole, the members and the none-yet values take {len(words)} words, "
+         f"each named in both fixed parts: {sorted(map(str, words))}")
+
+
+def test_b8_the_tables_way_is_shorter_and_loses_nothing(walked):
+    assert walked["family_words"] > 0 and walked["row_words"] > 0, (walked["family_words"], walked["row_words"])
+    assert not walked["two_ways"]
+    said(f"(B-8) over all the questions: {walked['family_words']} family values written as one word and {walked['row_words']} "
+         f"rows written as a word that names a row (held equal from both ways by Q-6)")
+
+
+def test_b10_a_row_handed_at_another_tick_stops(walked):
+    tick, out = walked["later"]
+    for layer, column in (("stack-calls", "tick_position_on_tape"), ("stack-closes", "close_position_on_tape")):
+        earlier, row = walked["moved"][layer]
+        assert earlier != tick.position and row[column] == earlier
+        broken = dict(out, **{layer: [*out[layer], row]})
+        with pytest.raises(st.StackStop, match=f"alignment error: a row of {layer} "):
+            aq.Questions(walked["loaded"], TRADE_DAY.isoformat()).tick(tick, broken)
+    said("(B-10) a real call row and a real close row, each handed at a later tick, stop the run")
+
+
 def answer(entries) -> str:
     return json.dumps(entries)
 
@@ -316,7 +403,7 @@ def answer(entries) -> str:
 def test_q9_the_answers_reader(walked):
     content = walked["sample_content"]
     assert content is not None
-    n = len(walked["stacks"])
+    stacks = walked["loaded"]
     lines = [[x["table"], x["key"]] for x in content["lines"]]
     ten = list(FW.TEN)
 
@@ -325,15 +412,28 @@ def test_q9_the_answers_reader(walked):
 
     def verdicts(entries_or_text):
         text = entries_or_text if isinstance(entries_or_text, str) else answer(entries_or_text)
-        return aq.read_answer(content, text, n)
+        return aq.read_answer(content, text, stacks)
 
     def take(line, out):
         return dict(entry(line), action="take", out=out)
 
     rest = [entry(x) for x in lines[1:]]
+    side = int(content["lines"][0]["side"])
+
+    def counts(with_it: bool):
+        for line in aq.LINES:
+            held = content["state"]["count"][line]
+            for form in aq.FORMS:
+                value = 0 if held == FW.NONE_YET else held["sign_after_the_last_call"][form]
+                if (value * side > 0) == with_it:
+                    yield ["turning", line, form, FW.OURS]
+    with_count, against_count = next(counts(True)), next(counts(False))
+    first_layer = next(s["layers"][0] for _, s in stacks if s["layers"])
+    member = next(c for c in rtf.LINE_COLUMNS if c.startswith("m__"))
     for good in ([take(lines[0], [ten[0]])], [take(lines[0], [ten[1], ["flip against", "line20", "prints", 5]])],
-                 [take(lines[0], [["turning", "line60", "every_flip", FW.OURS]])], [take(lines[0], ["print across"])],
-                 [entry(lines[0])]):
+                 [take(lines[0], [with_count])], [take(lines[0], ["print across"])],
+                 [entry(lines[0])], [dict(entry(lines[0]), rests_on=["stack 0", "stack 85"])],
+                 [dict(entry(lines[0]), rests_on=[FW.layer_words(first_layer), member, "came_over_at_own_call", "call_line"])]):
         got = verdicts(good + rest)
         assert got["why_not"] is None and all(x["why_not"] is None for x in got["lines"]) and not got["not_asked"], got
     faults = {
@@ -345,7 +445,12 @@ def test_q9_the_answers_reader(walked):
         "skip with out": [dict(entry(lines[0]), out=[ten[0]])],
         "why of two lines": [dict(entry(lines[0]), why="one\ntwo")],
         "empty rests_on": [dict(entry(lines[0]), rests_on=[])],
+        "turning on a count not with the trade": [take(lines[0], [against_count])],
+        "a stack that is not there": [dict(entry(lines[0]), rests_on=["stack 86"])],
     }
+    for name in ("5", "1", "-1", "stacks", "lines", "calls", "state", "closes", "push", "brought", "member",
+                 "life_at_the_quote", "sign after the last call"):
+        faults[f"not a name: {name}"] = [dict(entry(lines[0]), rests_on=[name])]
     for name, first in faults.items():
         got = verdicts(first + rest)
         assert got["lines"][0]["why_not"] and all(x["why_not"] is None for x in got["lines"][1:]), (name, got)
@@ -358,5 +463,6 @@ def test_q9_the_answers_reader(walked):
     for text in ("not json", "{}", "```json\n" + answer([entry(x) for x in lines]) + "\n```"):
         got = verdicts(text)
         assert got["why_not"] and all(x["why_not"] for x in got["lines"])
+    assert "count that is not with the trade" in verdicts([take(lines[0], [against_count])] + rest)["lines"][0]["why_not"]
     said(f"(Q-9) on one real question of {len(lines)} lines: the answers are FORMS written by this check from the question's own "
-         f"names (no market data, nothing laid): 5 readable forms and {len(faults) + 6} faults each said and none mended")
+         f"names (no market data, nothing laid): 7 readable forms and {len(faults) + 6} faults each said and none mended")

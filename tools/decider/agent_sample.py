@@ -1,7 +1,7 @@
 """THE SENDER OF THE TIMED SAMPLE (the plan of the question, section 5 as sections 7 and 8 correct it). It makes a line for NO
 trade: nothing is laid and no answer is held to how any line ended.
 
-  python3 -m tools.decider.agent_sample --rows <wall> --trade-day YYYY-MM-DD --from-ns N --to-ns N --expect-rows N --stacks <file>
+  env -u ANTHROPIC_BASE_URL python3 -m tools.decider.agent_sample --rows <wall> --trade-day YYYY-MM-DD --from-ns N --to-ns N --expect-rows N --stacks <file>
       --out <folder outside git> [--every 72] [--layout named|tables|both] [--models m1,m2,...] [--effort low] [--max-tokens N]
       [--stop-at-dollars 25] [--dry]
 
@@ -9,8 +9,9 @@ BUILD DAYS ONLY (2023-10-03, 2023-10-17), with no go file, as the feed's `facts-
 the real-time feed and `agent_question.Questions`; the size of EVERY question is written, in both ways, and the sample is every
 `--every`-th tick at which a line begins, by place, from the first, all of them. `--dry` writes the sample's questions and sends
 nothing, makes no client and needs no key. WITHOUT `--dry` the key must be in the environment (looked at by its name only; the SDK
-reads it its own way; this program never reads, prints or writes it) and `ANTHROPIC_BASE_URL` must not be set; both are looked at
-before anything is walked. `--layout both` is for `--dry` alone.
+reads it its own way; this program never reads, prints or writes it; an empty one is refused as no key), and
+`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_CUSTOM_HEADERS` must not be set (looked at by name): all are looked at,
+and the package imported and the client made, before anything is walked. `--layout both` is for `--dry` alone.
 """
 from __future__ import annotations
 
@@ -21,6 +22,8 @@ import os
 import resource
 import time
 from pathlib import Path
+
+import pyarrow.parquet as pq
 
 from root import tape
 from root.calendar import trade_day_bounds
@@ -43,6 +46,8 @@ PRICES = {
                             prompts_up_to_tokens=None, read_at=f"{_README} (input, output); {_CACHING} (cache)"),
 }
 FILES = ("header.json", "sizes.jsonl", "records.jsonl")
+NOT_IN_THE_SUM = ("a failed request with no usage seen is not in the sum of the charges; one whose stream broke after usage was "
+                  "seen is in it by that usage")
 NO_GO = "no go: a build day's dry run"
 
 
@@ -103,21 +108,32 @@ def charge(model: str, usage: dict) -> float:
     return (p["input"] * (fresh + p["cache_write_5m_of_input"] * written + p["cache_read_of_input"] * read) + p["output"] * out) / 1e6
 
 
+def _said(x):
+    return x.to_dict() if hasattr(x, "to_dict") else x
+
+
 def one_request(client, model: str, fixed: str, question: str, effort: str, max_tokens: int) -> dict:
-    """One request, streamed: what came back and the seconds. A failure is said by its kind and status alone (no error text)."""
-    began, first = time.monotonic(), None
+    """One request, streamed: what came back and the seconds. A failure is said by its class, status and `type` (a fixed word of
+    the SDK), never by its message text; where the stream broke after usage was seen, that usage is kept."""
+    began, first, stream = time.monotonic(), None, None
     try:
         with client.messages.stream(**request_args(model, fixed, question, effort, max_tokens)) as stream:
             for _ in stream.text_stream:
                 if first is None:
                     first = time.monotonic() - began
             message = stream.get_final_message()
+        return dict(failed=False, stop_reason=message.stop_reason, stop_details=_said(getattr(message, "stop_details", None)),
+                    answering_model=message.model, request_id=getattr(stream, "request_id", None),
+                    seconds_to_the_first_word=first, seconds_to_the_end=time.monotonic() - began,
+                    usage=message.usage.to_dict(), answer="".join(b.text for b in message.content if b.type == "text"))
     except Exception as e:                                      # recorded and not sent again
-        return dict(failed=True, kind=type(e).__name__, status=getattr(e, "status_code", None),
+        try:
+            seen = stream.current_message_snapshot.usage.to_dict()
+        except Exception:                                       # nothing of the answer came: no usage was seen
+            seen = None
+        return dict(failed=True, kind=type(e).__name__, status=getattr(e, "status_code", None), type=getattr(e, "type", None),
+                    request_id=getattr(stream, "request_id", None) or getattr(e, "request_id", None), usage_seen=seen,
                     seconds_to_the_first_word=first, seconds_to_the_end=time.monotonic() - began)
-    return dict(failed=False, stop_reason=message.stop_reason, seconds_to_the_first_word=first,
-                seconds_to_the_end=time.monotonic() - began, usage=message.usage.to_dict(),
-                answer="".join(b.text for b in message.content if b.type == "text"))
 
 
 def spread(values: list) -> dict:
@@ -126,7 +142,8 @@ def spread(values: list) -> dict:
     return dict(least=v[0], middle=v[len(v) // 2], most=v[-1]) if v else dict(least=None, middle=None, most=None)
 
 
-def model_summary(model: str, records: list, fixed_bytes: int, day_question_bytes: int, day_questions: int) -> dict:
+def model_summary(model: str, records: list, fixed_bytes: int, day_question_bytes: int, day_questions: int,
+                  day_largest_question_bytes: int) -> dict:
     """What one model's requests give, and the whole trade day's charge as a projection with how it was made."""
     ok = [r for r in records if not r["failed"]]
     tokens = {k: sum(r["usage"].get(k) or 0 for r in ok) for k in
@@ -135,20 +152,26 @@ def model_summary(model: str, records: list, fixed_bytes: int, day_question_byte
                not_end_turn=[r["stop_reason"] for r in ok if r["stop_reason"] != "end_turn"],
                seconds_to_the_first_word=spread([r["seconds_to_the_first_word"] for r in ok if r["seconds_to_the_first_word"] is not None]),
                seconds_to_the_end=spread([r["seconds_to_the_end"] for r in ok]), tokens=tokens,
-               charge_dollars=sum(r["charge_dollars"] for r in ok))
+               charge_dollars=sum(r.get("charge_dollars", 0.0) for r in records),
+               failed_with_usage_seen=sum(1 for r in records if r["failed"] and r["usage_seen"]), note=NOT_IN_THE_SUM,
+               largest_question_of_the_trade_day_bytes=day_largest_question_bytes,
+               largest_question_of_the_sample_bytes=max((r["question_bytes"] for r in records), default=None))
     if not ok:
         return dict(got, the_whole_trade_day="no request came back: nothing to project from")
     cached = max(max(r["usage"].get("cache_read_input_tokens") or 0, r["usage"].get("cache_creation_input_tokens") or 0) for r in ok)
     sent_bytes = sum(r["question_bytes"] for r in ok)
+    each = [(r["usage"].get("input_tokens") or 0) / (r["question_bytes"] + (0 if cached else fixed_bytes)) for r in ok]
     if cached:
         per_byte = tokens["input_tokens"] / sent_bytes
         how = ("the fixed part's tokens are the cached prefix measured; a question's tokens are the uncached input per byte of the "
                "questions sent; an answer's output is the output tokens per request; one cache write, then a read for every question "
-               "(requests less than five minutes apart); ratios of totals: a projection, not a measurement")
+               "(one request after another, each started less than five minutes after the one before); ratios of totals: a "
+               "projection, not a measurement; beside each mean, the least, the middle one and the most over the requests")
     else:
         per_byte = tokens["input_tokens"] / (sent_bytes + fixed_bytes * len(ok))
         how = ("nothing was read from or written to the cache: the input per byte of fixed part and question sent, every question "
-               "paying both fresh; output per request; ratios of totals: a projection, not a measurement")
+               "paying both fresh; output per request; ratios of totals: a projection, not a measurement; beside each mean, the "
+               "least, the middle one and the most over the requests")
     question_tokens = per_byte * (day_question_bytes if cached else day_question_bytes + fixed_bytes * day_questions)
     out_tokens = tokens["output_tokens"] / len(ok) * day_questions
     usage = dict(input_tokens=question_tokens, output_tokens=out_tokens,
@@ -156,48 +179,68 @@ def model_summary(model: str, records: list, fixed_bytes: int, day_question_byte
     over = PRICES[model]["prompts_up_to_tokens"]
     biggest = max(sum(r["usage"].get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")) for r in ok)
     return dict(got, the_whole_trade_day=dict(charge_dollars=charge(model, usage), questions=day_questions, how=how,
-                                              tokens_per_byte=per_byte, output_tokens_per_answer=tokens["output_tokens"] / len(ok)),
-                a_prompt_above_the_stated_price=bool(over and biggest > over))
+                                              tokens_per_byte=per_byte, tokens_per_byte_by_request=spread(each),
+                                              output_tokens_per_answer=tokens["output_tokens"] / len(ok),
+                                              output_tokens_by_answer=spread([r["usage"].get("output_tokens") or 0 for r in ok])),
+                largest_prompt_of_the_sample_tokens=biggest, a_prompt_above_the_stated_price=bool(over and biggest > over))
 
 
-def send(client, models: list, sample: list, fixed: str, layout: str, n_stacks: int, effort: str, max_tokens: int, stop_at: float,
+def send(client, models: list, sample: list, fixed: str, layout: str, stacks: list, effort: str, max_tokens: int, stop_at: float,
          sink) -> tuple:
-    """One request at a time, cheapest model first; each record flushed before the next is sent. (records, why it stopped)."""
-    records, spent, stopped = [], 0.0, None
+    """One request at a time, cheapest model first; each record flushed before the next is sent. A model whose FIRST request fails
+    (whatever the kind) is stopped and the next one is taken. (records, the list of why anything stopped)."""
+    records, spent, stopped = [], 0.0, []
     for model in models:
-        for place, text in sample:
+        for number, (place, text) in enumerate(sample):
             if spent > stop_at:
-                return records, f"the sum of the charges passed {stop_at} dollars"
+                return records, stopped + [f"the sum of the charges passed {stop_at} dollars"]
             got = one_request(client, model, fixed, text, effort, max_tokens)
             record = dict(model=model, position_on_tape=place, question_bytes=len(text.encode()), **got)
             if not got["failed"]:
-                said = aq.read_answer(aq.read(text, layout), got["answer"], n_stacks)
+                said = aq.read_answer(aq.read(text, layout), got["answer"], stacks)
                 record["reader"] = said
                 record["readable"] = (got["stop_reason"] == "end_turn" and said["why_not"] is None and not said["not_asked"]
                                       and all(x["why_not"] is None for x in said["lines"]))
                 record["charge_dollars"] = charge(model, got["usage"])
-                spent += record["charge_dollars"]
+            elif got["usage_seen"]:
+                record["charge_dollars"] = charge(model, got["usage_seen"])
+            spent += record.get("charge_dollars", 0.0)
+            first_failed = number == 0 and got["failed"]
+            if first_failed:
+                record["stopped_this_model"] = (f"the first request of {model} failed: {got['kind']} (status {got['status']}, type "
+                                                f"{got['type']}): nothing of this model can be measured")
+                stopped.append(record["stopped_this_model"])
             sink.write(json.dumps(record) + "\n")
             sink.flush()
             os.fsync(sink.fileno())
             records.append(record)
-            if len(records) == 1 and got["failed"] and got["kind"] in ("AuthenticationError", "PermissionDeniedError"):
-                return records, f"the first request was refused: {got['kind']} (status {got['status']}): nothing can be measured"
+            if first_failed:
+                break
     return records, stopped
+
+
+def proved(ticks: int, outside: int, total: int, received: int) -> None:
+    """The walk held to the count it proved, as the feed holds its own."""
+    if ticks != received or ticks + outside != total:
+        raise Stop(f"{ticks} ticks and {outside} other rows were handed; the files hold {total}, the trade day {received}")
 
 
 # ====================================================================================================================
 # the run
 # ====================================================================================================================
-def _refuse(args, day: dt.date, rows: Path, out: Path) -> list:
-    """Every refusal that stands before anything of the trade day is walked; the wall's files."""
+def _refuse(args, day: dt.date, rows: Path, out: Path) -> tuple:
+    """Every refusal that stands before anything of the trade day is walked; (the wall's files, the trade day's rows, the rows in
+    the files)."""
     if day not in rtf.BUILD_DAYS:
         raise Stop(f"refused: only trade days {[d.isoformat() for d in rtf.BUILD_DAYS]} run")
     if not args.dry:
-        if "ANTHROPIC_API_KEY" not in os.environ:
-            raise Stop("ANTHROPIC_API_KEY is not in the environment: nothing is sent and nothing is walked")
+        if not os.environ.get("ANTHROPIC_API_KEY"):               # its presence alone: the value is never kept or written
+            raise Stop("ANTHROPIC_API_KEY is not in the environment or is empty: nothing is sent and nothing is walked")
         if "ANTHROPIC_BASE_URL" in os.environ:
             raise Stop("ANTHROPIC_BASE_URL is set: the session's base url is not ours to use: nothing is sent")
+        for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"):
+            if name in os.environ:
+                raise Stop(f"{name} is set: the sample is sent by the key alone: nothing is sent and nothing is walked")
         if args.layout == "both":
             raise Stop("--layout both is for --dry: a send names one way")
     for path in (args.rows, args.out, args.stacks):
@@ -216,7 +259,10 @@ def _refuse(args, day: dt.date, rows: Path, out: Path) -> list:
         raise Stop(f"the stretch holds {counted} rows, not the {args.expect_rows} it was told to hold: nothing is started")
     if (args.from_ns, args.to_ns) != trade_day_bounds(day):
         raise Stop("--from-ns and --to-ns are not the trade day's own bounds: the sample is of the whole trade day")
-    return files
+    if any(r >= args.to_ns for r in received):
+        raise Stop("rows of the trade day are received at or after --to-ns: the stretch does not hold the trade day's rows")
+    total = sum(pq.ParquetFile(p).metadata.num_rows for p in tape.stored_row_files(rows, day))
+    return files, len(received), total
 
 
 def main(argv=None) -> int:
@@ -246,10 +292,14 @@ def main(argv=None) -> int:
         if args.every < 1:
             raise Stop("--every takes a whole number from 1")
         rows, out = Path(args.rows), Path(args.out)
-        files = _refuse(args, day, rows, out)
+        files, received, total = _refuse(args, day, rows, out)
         stacks = st.load_stacks(args.stacks)
     except (Stop, rtf.Stop, st.StackStop, fr.GoRefused, FileNotFoundError) as e:
         a.error(str(e))
+    client = None
+    if not args.dry:                                            # the package and the client before the walk
+        import anthropic
+        client = make_client()
     print(f"count proved before the start: {args.expect_rows} rows in the stretch", flush=True)
     out.mkdir(parents=True, exist_ok=True)
     layouts = list(aq.LAYOUTS) if args.layout == "both" else [args.layout]
@@ -287,6 +337,10 @@ def main(argv=None) -> int:
             closes.append(record["closes"])
     for s in sinks.values():
         s.close()
+    try:
+        proved(walk.ticks, walk.outside, total, received)
+    except Stop as e:
+        a.error(str(e))
 
     def summed(values):
         out_ = {}
@@ -312,16 +366,18 @@ def main(argv=None) -> int:
         sizes=sizes_said,
         note="bytes and characters only: tokens are not known without the key and none are guessed")
     if not args.dry:
-        import anthropic
-        client = make_client()
-        with (out / "records.jsonl").open("x", encoding="utf8") as sink:
-            records, stopped = send(client, models, sample, fixed[args.layout], args.layout, len(stacks), args.effort,
-                                    args.max_tokens, args.stop_at_dollars, sink)
-        day_bytes = sizes_said[args.layout]["whole_question"]["sum"]
         header.update(anthropic_version=anthropic.__version__, effort=args.effort, max_tokens=args.max_tokens,
-                      stop_at_dollars=args.stop_at_dollars, stopped=stopped, prices=PRICES,
+                      stop_at_dollars=args.stop_at_dollars, prices=PRICES,
+                      state="written before the first request; this header is the one file that is written again, at the end")
+        (out / "header.json").write_text(json.dumps(header, indent=1) + "\n")
+        with (out / "records.jsonl").open("x", encoding="utf8") as sink:
+            records, stopped = send(client, models, sample, fixed[args.layout], args.layout, stacks, args.effort,
+                                    args.max_tokens, args.stop_at_dollars, sink)
+        whole = sizes_said[args.layout]["whole_question"]
+        header.update(state="written again at the end of the run; this header is the one file that is written again",
+                      stopped=stopped, note_on_the_charges=NOT_IN_THE_SUM,
                       models={m: model_summary(m, [r for r in records if r["model"] == m], header["fixed_part"][args.layout]["bytes"],
-                                               day_bytes, number) for m in models})
+                                               whole["sum"], number, whole["most"]) for m in models})
     header.update(seconds=round(time.time() - began, 3),
                   memory_at_most_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1))
     (out / "header.json").write_text(json.dumps(header, indent=1) + "\n")

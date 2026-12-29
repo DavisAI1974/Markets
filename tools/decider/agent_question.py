@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
-from root.fitting_walk import (FLIP_AGAINST, HIS, KIND_WORDS, NONE_YET, OURS, PRINT_ACROSS, READINGS, SF, TEN, TURNING,
-                               layer_words, spec, why_not_said, words_of)
+from root.fitting_walk import (A_TRADE, FC, FLIP_AGAINST, HIS, KIND_WORDS, LEAVING, NONE_YET, NOT_HERE, OURS, PRINT_ACROSS,
+                               READINGS, SF, SL, STR, TEN, TURNING, layer_words, layers_words, part_words, spec, why_not_said,
+                               words_of)
 from root_real_time.door import MEMBERS
 from root_real_time.forms import COUNT_COLUMNS
 from tools.decider import real_time_feed as rtf
@@ -31,6 +33,7 @@ NOT_HANDED = "not handed"
 NEVER_BEGUN = "the line was never seen to begin"
 SIGN, KEPT, EMPTY_CELL = "sign_after_the_last_call", "last_side_kept_through_zero", "last_cell_was_empty"
 OF_THE_LINE = ("kind", "side", "origin_position_on_tape", "origin_own_quote_steps", "origin_other_quote_steps")
+STATE_PIECES = ("count", "last_flip_to", "last_flip_at_or_above", "came_over_at_own_call", SIGN, KEPT, EMPTY_CELL)
 
 FAMILIES = tuple(m[:-len("every_flip")] for m in MEMBERS
                  if m.endswith("every_flip") and all(m[:-len("every_flip")] + f in MEMBERS for f in FORMS))
@@ -40,7 +43,9 @@ _IN_A_FAMILY = {f"m__{p}{f}" for p in FAMILIES for f in FORMS}
 LINE_OTHER = tuple(c for c in rtf.LINE_COLUMNS if c not in _IN_A_FAMILY)
 CALL_STANDINGS = tuple(f"standing__{s}" for s in STANDINGS)
 CALL_FIELDS = tuple(c for c in rtf.CALL_COLUMNS if c not in CALL_STANDINGS and c not in COUNT_COLUMNS)
-LAYER_KINDS = ("count", "dipole", "push", "brought", "member", "last flip at or above", "came over")
+TEMPLATE_LAYERS = (("dipole",), ("push", "<line>", "<standing>", "<tenth>"), ("brought", "<line>", "<what began it>"),
+                   ("member", "<name>", "<value>"),
+                   ("last flip at or above", "<line>", "<standing>", "<tenth>", "<with or against or none yet>"), ("came over",))
 
 
 def dumps(v) -> str:
@@ -117,8 +122,10 @@ class Questions:
         lines = []
         for layer, row in rtf.laid(out):
             if layer == "stack-calls":
+                st.Trader.aligned("stack-calls", "tick_position_on_tape", row, tick.position)
                 self.call(_row(row, rtf.CALL_COLUMNS))
             elif layer == "stack-closes":
+                st.Trader.aligned("stack-closes", "close_position_on_tape", row, tick.position)
                 self.pending.append(_row(row, rtf.CLOSE_COLUMNS))
             elif layer == "stack-lines":
                 lines.append(_row(row, rtf.LINE_COLUMNS))
@@ -213,12 +220,28 @@ def _bits(v) -> list:
 
 def _pack(content: dict) -> dict:
     t, c, state = content["tick"], content["calls"], content["state"]
-    lines = [[[x[n] for n in LINE_OTHER], [[x[f"m__{p}{f}"] for f in FORMS] for p in FAMILIES]] for x in content["lines"]]
+    def family(x, p):
+        values = [x[f"m__{p}{f}"] for f in FORMS]
+        return NOT_HERE if all(v == NOT_HERE for v in values) else values
+
+    lines = [[[x[n] for n in LINE_OTHER], [family(x, p) for p in FAMILIES]] for x in content["lines"]]
+    seen = {}                                             # a call row's writing: the word that names where it first stands
+
+    def row(x, name):
+        if isinstance(x, str):
+            return x
+        packed = _pack_call(x)
+        text = dumps(packed)
+        if text in seen:
+            return seen[text]
+        seen[text] = "=" + name
+        return packed
+
     calls = dict(
-        at_this_tick=[_pack_call(x) for x in c["at_this_tick"]],
-        own_calls=[[x["line"], _pack_call(x["call"])] for x in c["own_calls"]],
-        last_call=[[_pack_call(c["last_call"][line][str(w)]) for w in WAYS] for line in LINES],
-        last_flip=[[_pack_call(c["last_flip"][line][str(w)]) for w in WAYS] for line in LINES])
+        at_this_tick=[row(x, f"at_this_tick {i}") for i, x in enumerate(c["at_this_tick"])],
+        own_calls=[[x["line"], row(x["call"], f"own_calls {i}")] for i, x in enumerate(c["own_calls"])],
+        last_call=[[row(c["last_call"][line][str(w)], f"last_call {line} {w}") for w in WAYS] for line in LINES],
+        last_flip=[[row(c["last_flip"][line][str(w)], f"last_flip {line} {w}") for w in WAYS] for line in LINES])
     count = [NONE_YET if state["count"][line] == NONE_YET else
              [[state["count"][line][SIGN][f] for f in FORMS], [state["count"][line][KEPT][f] for f in FORMS],
               _bits(state["count"][line][EMPTY_CELL][f] for f in FORMS)] for line in LINES]
@@ -244,13 +267,25 @@ def _unpack(w: dict) -> dict:
     for other, families in w["lines"]:
         got = dict(zip(LINE_OTHER, other))
         for p, values in zip(FAMILIES, families):
+            values = [values] * len(FORMS) if isinstance(values, str) else values
             got.update((f"m__{p}{f}", v) for f, v in zip(FORMS, values))
         lines.append({c: got[c] for c in rtf.LINE_COLUMNS})
     c, s = w["calls"], w["state"]
-    held = lambda v: {line: {str(way): _unpack_call(x) for way, x in zip(WAYS, v[i])} for i, line in enumerate(LINES)}
-    calls = dict(at_this_tick=[_unpack_call(x) for x in c["at_this_tick"]],
-                 own_calls=[dict(line=k, call=_unpack_call(x)) for k, x in c["own_calls"]],
-                 last_call=held(c["last_call"]), last_flip=held(c["last_flip"]))
+    rows = {}
+
+    def row(x, name):
+        if isinstance(x, str):
+            return dict(rows[x[1:]]) if x.startswith("=") else x
+        rows[name] = _unpack_call(x)
+        return rows[name]
+
+    at_this_tick = [row(x, f"at_this_tick {i}") for i, x in enumerate(c["at_this_tick"])]
+    own_calls = [dict(line=k, call=row(x, f"own_calls {i}")) for i, (k, x) in enumerate(c["own_calls"])]
+    held = lambda v, part: {line: {str(way): row(x, f"{part} {line} {way}") for way, x in zip(WAYS, v[i])}
+                            for i, line in enumerate(LINES)}
+    last_call = held(c["last_call"], "last_call")
+    calls = dict(at_this_tick=at_this_tick, own_calls=own_calls, last_call=last_call,
+                 last_flip=held(c["last_flip"], "last_flip"))
     count = {line: v if v == NONE_YET else {SIGN: dict(zip(FORMS, v[0])), KEPT: dict(zip(FORMS, v[1])),
                                             EMPTY_CELL: {f: bool(b) for f, b in zip(FORMS, v[2])}}
              for line, v in zip(LINES, s["count"])}
@@ -290,6 +325,172 @@ def read(text: str, layout: str) -> dict:
 
 
 # ====================================================================================================================
+# what each family is, in the stored programs' own words
+# ====================================================================================================================
+# Where a stored program holds the words in a table or a function, its output is used. Where they stand only in a comment, a
+# docstring or inside a function, they are written here WORD FOR WORD with the file and the lines beside them. Left out of a
+# sentence, and only this: an entry's id or a page note; a clause on something known only afterwards or on a member that is not
+# handed; a sentence that says how a way out, a form, a member or a stack did.
+NO_WORDS = "no words stand for it in the stored programs"
+_CALL = {n: w for n, w, _ in SF.CALL_OWN}
+_START = {n: w for n, w, _ in SF.START_COLUMNS}
+_JOIN = {n: w for n, w, _ in STR.OWN}
+_LOWS = {n: w for n, w, _ in SL.COLUMNS}
+_THE_FORM = "<the form>"
+
+
+def _no_entry(text: str) -> str:
+    return re.sub(r" \(entry [A-Z]+-\d+\)", "", text)
+
+
+# root/swing_trades.py lines 13-14
+TURNED_OVER = ("Everything is said for a BUY AT A LOW; a SELL AT A HIGH is the same trade turned over (for it low, below, above, "
+               "higher, bid, buyers mean high, above, below, lower, ask, sellers; the two lines' signs are turned with it).")
+# root/swing_trades.py lines 18-20
+TWO_LINES = ("THE TWO LINES AT A TICK are the columns `exhaustion_20s` and `dipole_60s` of the daily files' `calc-research_columns`, "
+             "the very columns a decider is handed: WITH a buy above zero, AGAINST it below zero, neither at zero or empty.")
+# root/swing_trades.py lines 23-26 (line 22's note of the lows table and line 24's clause on the lows the line stands for are left out)
+ONE_LINE = ("ONE LINE is one kind of start, one start print, one side and one bail level's price. ITS ORIGIN is the last row of the "
+            "start print's own exchange event. Where a print of that event, after the start print, is below the bail level, the "
+            "line is kept and says so: no way out is read on it.")
+# root/swing_trades.py lines 45-47
+THE_GUARD = ("THE GUARD begins at the bail level. The trade keeps its highest print (from the start print on) and, since that "
+             "highest print, its lowest print below it (the dip). At a print above the highest print: where there was a dip and its "
+             "lowest print is above the guard, that lowest print becomes the guard; then the print becomes the highest print and "
+             "the dip is empty.")
+# root/fitting_walk.py lines 27-29 (the clause on the stored columns and the check is left out)
+TWO_READINGS = ("THE COUNT'S SIDE HAS TWO READINGS, both laid: OURS (the count stands above zero; it turns at the first call after "
+                "which it is no longer above zero) and THE ARCHITECT'S (the count's last side, kept through zero; it turns only "
+                "when the count stands on the other side).")
+# root/fitting_walk.py line 327
+NOT_WITH_WORDS = "where the count turning is a part, a line whose count is not with the trade cannot be read."
+# root/swing_fitting.py lines 19-22 (the notes of steps 2 and 3 are left out)
+CALLS_AND_FLIPS = ("THE CALLS: every hump of the stored 20-second line and of the stored 60-second line, at its first read. A call "
+                   "before which the line stood on the other side since it was last on this side is A FLIP.")
+# root/swing_fitting.py lines 118-121
+HOLD_WORDS = dict(H1="H1 (a print above every print of the trade before it, at whose tick both lines are against the trade)",
+                  H2="H2 (a print below the trade's highest print, that highest above the bail level, the 20-second line with the "
+                     "trade, price back half or less: highest less print at most print less bail level; EVERY such print, one at "
+                     "the price of the print before too)")
+# root/look_ahead.py lines 13-27 (the note of his allowing the 300-second span is left out)
+THE_LOOK_AHEAD = (
+    "THE READINGS, each its own, each +1 (leans up), -1 (leans down) or 0 (no reading: equal, zero or empty): THE BOOK, read at the "
+    "settled quote only (the last row of an exchange event: the book after the whole event): size_at_the_best_quote: the size at "
+    "the best bid against the size at the best ask. size_of_the_best_K_levels, K = 2, 3, 5, 10: the size of the K best price levels "
+    "of the bids against the asks (all of a side's levels where it has fewer); no weighting, no mid price. size_of_the_whole_book: "
+    "every level of each side. The levels are walked from the stored rows themselves (what each tick did to the line it touched) "
+    "and checked on EVERY row against the row's own stored totals, level count, best price and best size. THE LINES, read at every "
+    "read of the line (a trade received, or the moment trades leave its span): line_20s_side, line_60s_side: the stored exhaustion "
+    "(20 seconds) and dipole (60 seconds) lines: above or below zero. flow_300s_side: THE FLOW OVER 300 SECONDS, under its own "
+    "name: the same figure made by the same two functions (`crypto_ng.tick.reads`, `crypto_ng.tick.line`) with a span of 300 "
+    "seconds (it is not the dipole and not the exhaustion). ..._turn: which way the line last moved (it rose: up; it fell: down), "
+    "of any size: NO TURN AMOUNT IS SET (the stored program's turn amount was tuned on crypto and is not used).")
+# root/fitting_walk.py lines 585-587 (the sentence on members with only a third or a tenth is left out)
+THE_MEMBERS_SAID = ("EVERY MEMBER OF THE TWO TABLES KNOWN AT THE ORIGIN, LAID BY ITS WORDS OR ITS SIGN: its group on every line (a "
+                    "line of the table that does not hold the member: NOT_HERE).")
+FOUR_WORDS = ("none yet", "against the trade", "with the trade and still standing", "with the trade and gone")  # fitting_counts.py 178-181
+FIRST_SECOND = ("in the first second after 18:00", "after it")                                                # fitting_counts.py 222
+AT_QUOTE = ("no life at the quote", "life at the quote")                                                      # fitting_counts.py 210
+CAME_FROM = ("the other side", "zero or empty", "the first read")                              # swing_fitting.py 221
+
+# EVERY WORD A DIPOLE, A MEMBER OR A "none yet" VALUE CAN BE, from the stored programs' own tables where they hold them
+WORDS = tuple(dict.fromkeys((
+    *FC.SIGN_WORDS, FC.EMPTY, NOT_HERE, NONE_YET, *STR.STANDS.values(), *SF.WITH.values(), *SF.TO.values(), *SF.LOW_IS,
+    *SF.HOLD_STATES, *SF.EXTREME, SF.BACK_OF[0], SF.BACK_OF[1], FC.BACK_OF_NOT_CLOSED, SF.BACK_OF[4], *SL.LEVEL_WORDS, SL.NO_LOW,
+    SL.NO_LOW_OPENING, *STR.KINDS.values(), A_TRADE, LEAVING, *FOUR_WORDS, *FIRST_SECOND, *AT_QUOTE, "true", "false", *CAME_FROM)))
+
+
+def _member_words() -> dict:
+    """{member outside the five families: its words}, every one from a stored table or written word for word."""
+    got = {}
+    for m in MEMBERS:
+        if m in _IN_A_FAMILY_NAMES:
+            continue
+        if m.startswith(("origin_size_", "origin_line_", "origin_flow_")):
+            reading = m[len("origin_"):]                     # said once for every reading, the name in its place
+            got[m] = _no_entry(_START[m].replace(f"`{reading}`", "`<reading>`"))    # swing_fitting.py 157-159
+        elif m in _CALL:
+            got[m] = _CALL[m]
+        elif m in _JOIN:
+            got[m] = _JOIN[m]
+        elif m in _START:
+            got[m] = _START[m]
+    for line in LINES:                                       # fitting_counts.py 182
+        got[f"{line}_last_call_in_four_words"] = f"the last call of <line> at the origin, in four words: " + "; ".join(repr(w) for w in FOUR_WORDS)
+    got["life_at_the_quote"] = ("whether the own-side quote stood at or above the bail level at the origin (the quote bail's own word): "
+                                + "; ".join(repr(w) for w in AT_QUOTE))                                    # fitting_counts.py 212
+    got["the_first_second_after_the_open"] = ("the lines whose origin lies in the first second after 18:00 are laid apart: "
+                                              + "; ".join(repr(w) for w in FIRST_SECOND))                   # fitting_counts.py 222
+    for tail in ("own_quote_steps_from_bail_2", "other_quote_steps_from_bail_2"):
+        got[f"back_of_{tail}"] = (f"on a line of kind 'back': `back_in_{tail}` of the start at the low it is the way back in of: "
+                                  + _START[f"back_in_{tail}"])                                              # fitting_counts.py 229
+    got["back_of_is_at_the_origin"] = ("`back_of_is` in words known at the back start's origin: 'it had not closed' and 'it never "
+                                       "closed' are one word, " + repr(FC.BACK_OF_NOT_CLOSED) + ". The words: "   # fitting_counts.py 232-233
+                                       + "; ".join(repr(w) for w in (SF.BACK_OF[0], SF.BACK_OF[1], FC.BACK_OF_NOT_CLOSED, SF.BACK_OF[4])))
+    got["contract_figure_with_less_against"] = "the contract figure at the call, the call's way counted up"    # fitting_counts.py 269
+    got["low_level_at_the_event_end"] += ". " + _LOWS["level_at_the_event_end"].replace(" (`print_stood`)", "")
+    for m in MEMBERS:
+        if m not in _IN_A_FAMILY_NAMES and m not in got:
+            got[m] = NO_WORDS
+    return got
+
+
+_IN_A_FAMILY_NAMES = frozenset(f"{p}{f}" for p in FAMILIES for f in FORMS)
+
+
+def meanings() -> list:
+    """The paragraphs of the fixed part that say what each family is: a function of the stored programs alone."""
+    call_bail = _CALL["low_price"].split("; empty: ")[0]
+    kinds = []
+    for prefix, start, under in SL.SETS:
+        kinds.append(f"{STR.KINDS[prefix]}: {SL.START_WORDS[start]} | {under}")
+    standings = []
+    for s in STANDINGS:
+        column = dict(SF.FIGURES).get(s)
+        said = [_CALL[column]] if column else []
+        standings.append(f"the standing `{s}`: " + ". ".join(said + [_CALL[SF.STANDING_COLUMN[s]]]))
+    forms = "; ".join(f"{f}: {SF._count_form_said(f)}" for f in FORMS)
+    the_form = lambda text: text.replace(SF._count_form_said(SF.EVERY), _THE_FORM)
+    families = [
+        "origin_line20_flips_with_less_against_<form>: " + the_form(_START[f"origin_line20_flips_with_less_against_{SF.EVERY}"]),
+        "origin_line60_flips_with_less_against_<form>: " + the_form(_START[f"origin_line60_flips_with_less_against_{SF.EVERY}"]),
+        "flips_buying_less_selling_<form>: " + the_form(_CALL[f"flips_buying_less_selling_{SF.EVERY}"]),
+        # fitting_counts.py 256
+        "count_with_less_against_<form>: the count of flips of the call's own line at the call, form `<form>`, the call's way counted up",
+        # fitting_counts.py 265-266 (the clause on the column that is not handed is left out)
+        "count_at_the_origin_with_less_against_<form>: the count of flips of the call's own line AT THE CALL'S ORIGIN, form `<form>`, "
+        "the call's way counted up (the count turning is read from this one)"]
+    grouped = {}
+    for name, text in _member_words().items():
+        grouped.setdefault(text, []).append("m__" + name)
+    members = [", ".join(names) + ": " + text for text, names in grouped.items()]
+    return [
+        "THE TEN WAYS OUT, each by its name: " + "; ".join(f"{name}: {_no_entry(words)}" for name, words in STR.WAYS_OUT) + ".",
+        THE_GUARD,
+        TURNED_OVER,
+        "THE BAIL LEVEL: " + _JOIN["bail_level_price"] + ". For a call: " + call_bail + ".",
+        "THE OTHER PARTS OF A WAY OUT: " + "; ".join((part_words(TURNING), part_words((FLIP_AGAINST, "<line>", "<standing>", "<tenth>")),
+                                                     part_words(PRINT_ACROSS))) + ".",
+        TWO_READINGS + " " + f"'{OURS}' is OURS, '{HIS}' is THE ARCHITECT'S. THE COUNT'S SIGN: 1: more flips to buying; -1: to "
+        "selling; 0: zero or empty.",
+        "THE KINDS OF LINE, each in the stored programs' words: " + "; ".join(kinds) + ". " + ONE_LINE + " " + CALLS_AND_FLIPS
+        + " " + _CALL["line"] + ". " + _CALL["is_a_flip"] + ".",
+        TWO_LINES,
+        "THE FIVE STANDINGS: " + " | ".join(standings),
+        f"THE {len(FORMS)} FORMS OF THE COUNT: " + forms + ".",
+        "THE FIVE FAMILIES OF MEMBERS: " + " | ".join(families),
+        THE_MEMBERS_SAID + " A numeric member is handed as its sign: " + ", ".join(repr(w) for w in FC.SIGN_WORDS) + ".",
+        "THE LAST CALL: " + _START["line20_last_call_line"].split(": its `call_line`")[0].replace(SF.LINES["line20"], "<line>") + ".",
+        "THE COLUMNS OF A CALL the members copy: " + "; ".join(f"{n}: {_CALL[n]}" for n in ("began_by", "came_from", "is_a_flip", "seen_at_its_tick")) + ".",
+        THE_LOOK_AHEAD,
+        "THE HOLD STATES: " + HOLD_WORDS["H1"] + "; " + HOLD_WORDS["H2"] + "; 'the ride exit's state': " + NO_WORDS
+        + "; 'none of them': " + NO_WORDS + ".",
+        "THE MEMBERS, by column name, several with the same words said once: " + " | ".join(members),
+        "THE WORDS A VALUE CAN BE: " + ", ".join(f"'{w}'" for w in WORDS) + " (several kinds of start are written joined by '; ').",
+    ]
+
+
+# ====================================================================================================================
 # the fixed part
 # ====================================================================================================================
 ANSWER_FORM = ('For EACH line of the question, one entry: {"line": [table, key], "action": "take" | "skip", "out": [...], '
@@ -304,30 +505,40 @@ def fixed_part(stacks: list, layout: str) -> str:
         "WHAT YOU ARE ASKED. A question is put to you at a tick at which one line or more begins (a line: a start of a trade to take "
         "or not; its side is the line's own). For each line, say take or skip, and, where you take it, which way out. Everything in "
         "the question was known at its tick; nothing later is in it and nothing later is known to you. A line you take is laid at its "
-        "origin at the quote, in both readings (own; across), and closed by its way out. Gross: no fee, no fill, no slippage, no mid "
-        "price.",
+        "origin at the quote, in both readings (own; across), and closed by its way out. A take on a line that is apart, closed at "
+        "the origin for the way out you name, or with a quote missing at the origin, is recorded with its reason and not laid; for "
+        "an apart line nothing is read at the origin and no close comes. Gross: no fee, no fill, no slippage, no mid price.",
         "FRAMES. The stacks are the base, options never answers. Every piece apart too: a piece may be used alone or joined into a "
         "new stack. Gross. Nothing known later. \"no possible layer or strategy gets dropped. Everything should be available and the "
         "agents decide which to chose\". No fixed count of ticks, trades or seconds is a start, a hold or an exit.",
         "THE ANSWER. Answer with ONE JSON LIST and no other text. " + ANSWER_FORM,
-        '`out` (only with take) is a way out IN THE WALK\'S OWN FORM, the form a stack\'s way out has: one or more of the ten (by name), '
+        '`out` (only with take) is a LIST, a way out IN THE WALK\'S OWN FORM, the form a stack\'s way out has: one or more of the ten (by name), '
         f'["turning", line, form, reading] (the count turning, with the count it turns on; reading is "{OURS}" or "{HIS}"), '
         f'["{FLIP_AGAINST}", line, standing, tenth] (the next flip of the line at or above the tenth in the standing, against the trade), '
-        f'or "{PRINT_ACROSS}". At most one of the ten. So an answer is a stack of one line. With skip there is no `out`. '
-        "`rests_on` names the pieces or base stacks you rested on, one at least: a stack as its number (an integer), a piece by its "
-        "name (a string) as it stands in this text or in the question. `why` is one line. An answer that cannot be read is kept as it "
-        "came and the line counts as not answered; it is never mended.",
+        f'or "{PRINT_ACROSS}". At most one of the ten. So an answer is a stack of one line. With skip there is no `out`. A flip '
+        'against is a list inside `out`. The form, with placeholders: "out": ["<one of the ten>", ["turning", "<line>", "<form>", '
+        '"<reading>"], ["flip against", "<line>", "<standing>", <tenth>]]. `turning` can be named only on a count that is with the '
+        "trade at this line in the reading named (" + NOT_WITH_WORDS + "); a take that names another is not laid. "
+        "`rests_on` names the pieces or base stacks you rested on, one at least, and holds NOTHING BUT THESE: a stack by its number "
+        'as an integer (or "stack N" as a string, the same thing); a member or any other column of a line\'s row by its column name '
+        "(m__<name> for a member); a column of a call's row by its name; a line (line20, line60), a form, a standing or a way out by "
+        "its name; a piece of the state by its name (" + ", ".join(STATE_PIECES) + "); a layer by its own words as they stand in "
+        "this text. NOT names: a number-like key (a way, a tenth), a container word (stacks, lines, calls, state, closes), a word "
+        "that stands only inside another word. `why` is one line. An answer that cannot be read is kept as it came and the line "
+        "counts as not answered; it is never mended.",
         "THE QUESTION'S PARTS. tick: its place on the tape, its received time, the trade day. lines: each line that begins at the "
         "tick, every column of its row. calls: every call handed at this tick; for each line of table 1 its own call's row; the last "
         "call and the last flip of each of the two lines and each way (1 and -1). state: the count of each line in every form, the "
         "last flip to each way, the last flip at or above every standing and tenth, and for each line of table 1 whether the count came "
         "over at its own call. stacks: for each line, the base stacks that name its kind as a start, read on it. closes: the closes of "
         "earlier lines handed since the question before, each once.",
-        "A VALUE. null is an empty cell. \"none yet\": no call or flip has been handed. \"not on this table\": the line's table does "
-        "not hold the member. \"not handed\": the line's own call was not handed.",
+        "A VALUE. null is an empty cell and stands only where a null is written. \"none yet\": no flip of that line at or above that "
+        "tenth has been handed (and, for a line with no call yet, that no call has been handed; in last_flip and last_flip_to, no "
+        "flip of that line to that way). A member's empty is a word: 'empty', 'no reading', 'at zero or empty' or 'not on this "
+        "table' (the line's table does not hold the member). \"not handed\": the line's own call was not handed.",
         "A LINE'S ROW. table 0: the starts' lines; table 1: the calls' lines. kind: the kind of line. side: 1 a buy, -1 a sell. apart: "
         "no start under a way out that holds one of the ten; apart_free: no start under a way out that holds none of them. "
-        "dipole_at_the_origin: the 60-second dipole read beside the trade's side (with the trade, against the trade, or empty). origin_own_quote_steps and origin_other_quote_steps: in "
+        "dipole_at_the_origin: the 60-second dipole read beside the trade's side ('with the trade', 'against the trade' or 'at zero or empty'). origin_own_quote_steps and origin_other_quote_steps: in "
         "whole price steps, signed by the side (side 1: the best bid and the best ask; side -1: minus the best ask and minus the best "
         "bid). at_the_origin__<way>: a word where that one of the ten already stands closed at the origin; only bq and x3q can hold a "
         "word at the origin, and an empty cell of the other eight says nothing about a later close. m__<name>: the member <name> of "
@@ -335,16 +546,13 @@ def fixed_part(stacks: list, layout: str) -> str:
         "THE KINDS OF LINE: " + "; ".join(KIND_WORDS) + ".",
         "THE TWO LINES: line20 is the exhaustion line (the last 20 seconds), line60 the dipole line (the last 60 seconds). THE "
         "STANDINGS (five): " + ", ".join(STANDINGS) + ". THE TENTHS: " + ", ".join(str(t) for t in TENTHS) + ".",
+        "THE PIECES OF THE STATE, by name: " + ", ".join(STATE_PIECES) + ".",
         f"THE COUNT: flips buying less selling, in {len(FORMS)} forms, listed here: " + ", ".join(FORMS) + ". A count is read as: "
         + " or ".join(f"'{r}'" for r in READINGS) + ". A layer on a count reads: the count is with the trade (line, `form`, read as: reading). "
         "`turning` closes a trade at the first call of the count's line after the origin at which the count has turned.",
         "THE MEMBERS THAT RUN OVER EVERY FORM are five families, each <prefix><form>: " + ", ".join(FAMILIES) + ".",
-        "THE LAYERS OF A STACK, in the walk's own words: " + "; ".join(
-            layer_words(layer) for layer in (("dipole",), ("push", "<line>", "<standing>", "<tenth>"),
-                                             ("brought", "<line>", "<what began it>"), ("member", "<name>", "<value>"),
-                                             ("last flip at or above", "<line>", "<standing>", "<tenth>", "<with or against or none yet>"),
-                                             ("came over",))) + ".",
-        "THE TEN WAYS OUT, each by its name: " + ", ".join(TEN) + ".",
+        "THE LAYERS OF A STACK, in the walk's own words: " + "; ".join(layer_words(layer) for layer in TEMPLATE_LAYERS) + ".",
+        *meanings(),
         "THE BASE STACKS. Each stands by its number and its own words (starts | layers, the count first | way out). All of them were "
         "fitted on trade days that include the one asked. `passes` is the stack's layers read on the line, not \"the stack traded "
         "it\". The readings of a stack on a line stand in the order of the layers in its words, the count first. `apart`, "
@@ -364,8 +572,11 @@ def fixed_part(stacks: list, layout: str) -> str:
             "standings; counts, in the order of the forms.",
             "calls: at_this_tick [call rows]; own_calls [[line, call row or \"not handed\"]]; last_call and last_flip: for line20 then "
             "line60, [the row of way 1, the row of way -1].",
-            "state: count: for line20 then line60, [sign after the last call, last side kept through zero, last cell was empty], each in "
-            "the order of the forms (or \"none yet\"). last_flip_to: for each line, [way 1, way -1], each the five standings and "
+            "A family row of a line that is \"not on this table\" for every one of its names is written as that one word. A call row "
+            "equal to a call row already written in the question is written as a short word that names it: \"=at_this_tick N\" or "
+            "\"=own_calls N\" (the N-th, from 0), \"=last_call line way\", \"=last_flip line way\".",
+            "state: count: for line20 then line60, [" + ", ".join((SIGN, KEPT, EMPTY_CELL)) + "], each in the order of the forms (or "
+            "\"none yet\"). last_flip_to: for each line, [way 1, way -1], each the five standings and "
             "began_by. last_flip_at_or_above: for each line, for each standing, the tenths 1 to 9, each the way (1, -1) or \"none "
             "yet\". came_over_at_own_call: [line, the call's line, one row of the forms read as '" + OURS + "', one row read as '"
             + HIS + "'] (or [line, \"not handed\"]).",
@@ -379,30 +590,25 @@ def fixed_part(stacks: list, layout: str) -> str:
 # ====================================================================================================================
 # the answer's reader
 # ====================================================================================================================
-_FIXED_NAMES = frozenset((*FORMS, *STANDINGS, *LINES, *TEN, *MEMBERS, *rtf.LINE_COLUMNS, *rtf.CALL_COLUMNS, *rtf.CLOSE_COLUMNS,
-                          *KIND_WORDS, *READINGS, *LAYER_KINDS, TURNING, PRINT_ACROSS, FLIP_AGAINST, *FAMILIES, "stacks", "lines",
-                          "calls", "state", "closes"))
+NAMED_BY_ITS_NAME = frozenset((*rtf.LINE_COLUMNS, *rtf.CALL_COLUMNS, *LINES, *FORMS, *STANDINGS, *TEN, TURNING, PRINT_ACROSS,
+                               FLIP_AGAINST, *STATE_PIECES))
+NOT_WITH_SAID = "`turning` names a count that is not with the trade on this line, in the reading named: the walk cannot read it"
 ENTRY_KEYS = ("line", "action", "out", "rests_on", "why")
 
 
-def names_of(content: dict) -> set:
-    """Every name that stands in the question or its fixed part."""
-    names = set(_FIXED_NAMES)
-
-    def keys(v):
-        if isinstance(v, dict):
-            names.update(v)
-            for x in v.values():
-                keys(x)
-        elif isinstance(v, list):
-            for x in v:
-                keys(x)
-
-    keys(content)
-    return names
+def names_of(stacks: list) -> frozenset:
+    """Every name `rests_on` may hold as a string, as the fixed part lists them."""
+    names = set(NAMED_BY_ITS_NAME)
+    names.update(f"stack {n}" for n in range(len(stacks)))
+    for _, s in stacks:
+        if s["count"]:
+            names.add(layers_words(dict(count=s["count"], layers=[])))
+        names.update(layer_words(layer) for layer in s["layers"])
+    names.update(layer_words(layer) for layer in TEMPLATE_LAYERS)
+    return frozenset(names)
 
 
-def _why_not_entry(entry: dict, kind: str, names: set, n_stacks: int):
+def _why_not_entry(entry: dict, kind: str, side: int, state: dict, names: frozenset, n_stacks: int):
     extra = [k for k in entry if k not in ENTRY_KEYS]
     if extra:
         return f"a key that is not of the form: {extra}"
@@ -439,13 +645,24 @@ def _why_not_entry(entry: dict, kind: str, names: set, n_stacks: int):
         said = why_not_said(spec((kind,), count=count, out=parts))
     except TypeError:
         return "a part of `out` cannot be read"
-    return None if said is None else f"the walk refuses the way out: {said}"
+    if said is not None:
+        return f"the walk refuses the way out: {said}"
+    if count is not None:
+        line, form, reading = count
+        held = state["count"][line]
+        value = 0 if held == NONE_YET else held[SIGN if reading == OURS else KEPT][form]
+        if value * side <= 0:
+            return NOT_WITH_SAID
+    return None
 
 
-def read_answer(content: dict, text: str, n_stacks: int) -> dict:
-    """For each line asked, whether its entry can be read and why not. Nothing of the answer is changed."""
+def read_answer(content: dict, text: str, stacks: list) -> dict:
+    """For each line asked, whether its entry can be read and why not. `stacks` is `stack_trader.load_stacks`'s. Nothing of the
+    answer is changed."""
     asked = [(x["table"], x["key"]) for x in content["lines"]]
     kind = {(x["table"], x["key"]): x["kind"] for x in content["lines"]}
+    side = {(x["table"], x["key"]): int(x["side"]) for x in content["lines"]}
+    n_stacks = len(stacks)
 
     def whole(why):
         return dict(why_not=why, lines=[dict(line=list(k), entry=None, why_not=why) for k in asked], not_asked=[])
@@ -456,7 +673,7 @@ def read_answer(content: dict, text: str, n_stacks: int) -> dict:
         return whole("the text is not JSON")
     if not isinstance(got, list):
         return whole("the text is not one JSON list")
-    names, entries, not_asked = names_of(content), {}, []
+    names, entries, not_asked = names_of(stacks), {}, []
     for e in got:
         key = e.get("line") if isinstance(e, dict) else None
         key = tuple(key) if isinstance(key, list) and len(key) == 2 and all(type(x) is int for x in key) else None
@@ -472,5 +689,5 @@ def read_answer(content: dict, text: str, n_stacks: int) -> dict:
         elif len(had) > 1:
             lines.append(dict(line=list(k), entry=had, why_not="the line was answered more than once"))
         else:
-            lines.append(dict(line=list(k), entry=had[0], why_not=_why_not_entry(had[0], kind[k], names, n_stacks)))
+            lines.append(dict(line=list(k), entry=had[0], why_not=_why_not_entry(had[0], kind[k], side[k], content["state"], names, n_stacks)))
     return dict(why_not=None, lines=lines, not_asked=not_asked)
