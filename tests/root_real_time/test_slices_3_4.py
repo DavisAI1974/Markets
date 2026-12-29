@@ -31,6 +31,7 @@ from root import look_ahead as LA
 from root.swing_fitting import FORMS as STORED_FORMS
 from root.calendar import parse_trade_day, trade_day_bounds
 from root_real_time import COLUMNS, RealTimeRoot
+from root_real_time.members import OF_THE_FORMS
 from root_real_time.wide import WIDE
 from stored_rows import all_rows, first_row, seated
 
@@ -230,7 +231,7 @@ def test_12_the_rows_of_stack_lines(day, stack_calls):
             s["key"] = stack_calls["keys"][s["key"]]   # the stored number of a call to the real-time key (check 10's match)
     given = day["lines"]
     for k, line in given:
-        assert set(line) == set(LINE_COLUMNS) | {f"m__{m}" for m in WIDE}      # the wider members: test_widening_3a.py
+        assert set(line) == set(LINE_COLUMNS) | {f"m__{m}" for m in WIDE + OF_THE_FORMS}     # the wider members: test_widening_3a.py, 3b.py
         assert day["kept"]["position"][k] == line["origin_position_on_tape"] and day["kept"]["ends"][k], "(12) not at its origin's tick"
     identity = lambda x: (x["table"], x["key"])
     assert len(given) == len(stored), (f"(12) {len(given)} rows given back, {len(stored)} stored: missing "

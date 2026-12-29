@@ -6,7 +6,7 @@ from .book import BOOK_COLUMNS, Book
 from .calls import Calls
 from .errors import RealTimeRootError
 from .lines import NAMES, Line, Sided
-from .members import TEN, of_a_call, of_a_start, side as on_side
+from .members import OF_THE_FORMS, TEN, of_a_call, of_a_start, side as on_side
 from .names import BUY, CLEAR, FLIPS, KINDS, NOT_FLIPS, SELL, STANDS, STEP_UNIT, TRADE
 from .prints import Prints
 from .starts import Starts
@@ -19,6 +19,7 @@ COLUMNS = ("position_on_tape", "received_time_ns", "exchange_event", "ends_excha
            "touched_line_size_after", "left_price", "left_line_size_before", "left_line_size_after", "bid_total_size",
            "ask_total_size", "bid_levels", "ask_levels")
 STARTS_TABLE, CALLS_TABLE = 0, 1                       # `table` of a line in the stack lines
+MEMBERS = TEN + WIDE + OF_THE_FORMS                    # the members of a line of the stack lines, each its own column `m__`
 
 
 def _empty(value) -> bool:
@@ -178,7 +179,7 @@ class RealTimeRoot:
                "origin_own_quote_steps": None if own is None else sd * own,
                "origin_other_quote_steps": None if other is None else sd * other}
         row.update({f"at_the_origin__{x}": closed.get(x) for x in WAYS})
-        row.update({f"m__{name}": words[name] for name in TEN + WIDE})
+        row.update({f"m__{name}": words[name] for name in MEMBERS})
         return row
 
     def _to_the_ways(self, table: int, key: int, sd: int, carried, d60, bid, ask) -> dict:
